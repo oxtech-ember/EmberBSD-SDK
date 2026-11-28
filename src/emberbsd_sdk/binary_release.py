@@ -356,8 +356,13 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
             signed = stream.read(8) == b'!<arch>\n'
         if signed:
             crypto.verify_package(path, trust)
-        if inspect_package(path, spec['target'], require_native_relocation=role == 'host',
-                           forbidden_prefixes=forbidden_prefixes) > size:
+        try:
+            payload_size = inspect_package(path, spec['target'], require_native_relocation=role == 'host',
+                                           forbidden_prefixes=forbidden_prefixes)
+        except SDKError as exc:
+            root = node['root'].removesuffix('@native')
+            raise SDKError(f'{root} {name}: {exc}') from exc
+        if payload_size > size:
             raise SDKError('package payload exceeds its declared unpacked size')
         verify_stable(path, before)
         old = previous.get(node['root'])

@@ -254,6 +254,18 @@ class BinaryReleaseTests(BinaryReleaseFixture):
                         self.leaf, self.ca.certificate, forbidden_prefixes=['/producer/work'])
             sign.assert_not_called()
 
+    def test_composition_reports_root_and_pkgname_for_build_path(self):
+        from emberbsd_sdk.binary_release import compose
+        self.repository(app_options={'payload': b'panic at /producer/work/vendor/src/lib.rs'})
+        with patch.object(self.crypto, 'sign_package', wraps=self.crypto.sign_package) as sign:
+            with self.assertRaisesRegex(
+                    SDKError,
+                    r'net/app app-1\.0: package member contains a producer path: payload'):
+                compose(self.crypto, self.spec, self.ports, self.work / 'release',
+                        self.leaf, self.ca.certificate, forbidden_prefixes=['/producer/work'])
+            sign.assert_not_called()
+        self.assertFalse((self.work / 'release' / 'release.p7m').exists())
+
     def test_sign_package_command_checks_public_metadata(self):
         from emberbsd_sdk import release_cli
         archive = self.package('devel/cli', extra_build_info='CONFIGURE_ENV=CC=cc\n')
