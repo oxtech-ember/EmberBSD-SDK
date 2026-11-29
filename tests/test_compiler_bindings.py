@@ -481,6 +481,34 @@ class NativeCxxRuntimeBindingTests(TemporaryCase):
         finally:
             os.chdir(old)
 
+    def test_large_cargo_response_file_is_inspected_with_bounded_budget(self):
+        # A Cargo link can contain thousands of object paths. Keep this
+        # representative fixture independent of any retained build tree.
+        response = self.root / 'cargo-3607.rsp'
+        words = [f'/objects/{index:04d}/' + ('x' * 280) + '.o' for index in range(3607)]
+        response.write_text(' '.join(words))
+        self.assertGreater(response.stat().st_size, 1024 * 1024)
+        self.assertEqual(compiler_bindings._operation_words(['@' + str(response)]), words)
+
+    def test_response_file_aggregate_budget_remains_bounded(self):
+        first = self.root / 'aggregate-a.rsp'
+        second = self.root / 'aggregate-b.rsp'
+        payload = ' '.join('/objects/' + ('x' * 280) + '.o' for _ in range(3607))
+        first.write_text(payload)
+        second.write_text(payload)
+        with patch.object(compiler_bindings, '_RESPONSE_TOTAL_MAX_BYTES', first.stat().st_size + 1), \
+                self.assertRaisesRegex(SDKError, 'aggregate inspection limit'):
+            compiler_bindings._operation_words(['@' + str(first), '@' + str(second)])
+
+    def test_response_file_budget_counts_utf8_bytes(self):
+        response = self.root / 'multibyte.rsp'
+        response.write_text('ééé')
+        self.assertEqual(len(response.read_text()), 3)
+        self.assertEqual(response.stat().st_size, 6)
+        with patch.object(compiler_bindings, '_RESPONSE_FILE_MAX_BYTES', 4), \
+                self.assertRaisesRegex(SDKError, 'file exceeds inspection limit'):
+            compiler_bindings._operation_words(['@' + str(response)])
+
     def test_native_abi_identity_and_legacy_mismatch(self):
         directory = self.sdk/'usr/include/c++/v1'; directory.mkdir(parents=True)
         for name in ('cxxabi.h', '__cxxabi_config.h'):

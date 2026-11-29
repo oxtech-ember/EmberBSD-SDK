@@ -34,6 +34,12 @@ _COMPILE_ONLY = {'-c', '-S', '-E', '-M', '-MM', '-fsyntax-only', '--analyze', '-
 # The C++ driver links its standard library unless one of these drops it.
 _NO_CXX_LIBRARY = {'-nostdlib', '-nodefaultlibs', '-nostdlib++', '-static'}
 _LIBRARY_NAME = re.compile(r'lib[A-Za-z0-9_+-]+')
+# Cargo can emit linker response files larger than the historical 1 MiB cap.
+# Keep both per-file and aggregate expansion bounded; cycle and nesting checks
+# remain independent of these resource limits.
+_RESPONSE_FILE_MAX_BYTES = 8 * 1024 * 1024
+_RESPONSE_TOTAL_MAX_BYTES = 64 * 1024 * 1024
+_RESPONSE_MAX_WORDS = 1_000_000
 # A binding runs execute() from its own copy of these modules, never from
 # the SDK tree that generated it, so a later checkout cannot change it.
 _SNAPSHOT = 'sdk'
@@ -51,8 +57,12 @@ def _words(value):
 def _operation_words(arguments, seen=()):
     """Inspect Clang response files, including options crossing their boundaries."""
     result = []
+    budget = {'bytes': 0, 'words': 0}
 
     def visit(words, active):
+        budget['words'] += len(words)
+        if budget['words'] > _RESPONSE_MAX_WORDS:
+            raise SDKError('compiler response words exceed inspection limit')
         for word in words:
             if not word.startswith('@'):
                 result.append(word)
@@ -71,11 +81,14 @@ def _operation_words(arguments, seen=()):
             path = paths.canonical_existing(word[1:])
             if path in active or len(active) >= 32:
                 raise SDKError('compiler response-file cycle or nesting limit')
-            with open(path, encoding='utf-8') as stream:
-                content = stream.read(1024 * 1024 + 1)
-            if len(content) > 1024 * 1024:
+            with open(path, 'rb') as stream:
+                content_bytes = stream.read(_RESPONSE_FILE_MAX_BYTES + 1)
+            if len(content_bytes) > _RESPONSE_FILE_MAX_BYTES:
                 raise SDKError('compiler response file exceeds inspection limit')
-            visit(shlex.split(content), (*active, path))
+            budget['bytes'] += len(content_bytes)
+            if budget['bytes'] > _RESPONSE_TOTAL_MAX_BYTES:
+                raise SDKError('compiler response files exceed aggregate inspection limit')
+            visit(shlex.split(content_bytes.decode('utf-8')), (*active, path))
 
     visit(arguments, seen)
     return result

@@ -38,7 +38,10 @@ arguments, including spaces and quotes inside a word, are preserved without
 shell evaluation. Link flags follow input arguments and are omitted for
 compile-only, preprocess, syntax-only and analyzer operations. POSIX compiler
 response files are inspected for these operation switches and passed unchanged;
-cyclic response files, more than 32 nested files and files over 1 MiB are refused.
+cyclic response files, more than 32 nested files, files over 8 MiB, and
+response expansions over 64 MiB or one million words are refused. These limits
+allow normal Cargo linker response files while bounding inspection memory and
+work.
 Link commands with a `--` option terminator and bound linker flags are refused,
 including when the terminator is in a response file: appending flags after it
 would turn them into filenames, while moving libraries earlier can change
