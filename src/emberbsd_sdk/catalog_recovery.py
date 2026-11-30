@@ -104,24 +104,40 @@ def _available(crypto, live, candidates, sysroot):
     return {root: item for root, item in candidates.items() if item['artifact'] not in blocked}
 
 
-def recover_catalogs(crypto, current, events, sysroots):
+def recover_catalogs(crypto, current, events, sysroots, *, roots=()):
     """Keep current selections and add only recoverable members lost to these withdrawals."""
     repositories = current[1]
     for name, root in sysroots.items():
         if name not in repositories or not repositories[name]['target'] or not root.is_dir():
             raise SDKError('select an installed sysroot for an existing target repository: ' + name)
     candidates, memberships = _event_selections(current, events)
+    requested_roots = defaultdict(set)
+    for name, root in roots:
+        if name not in repositories:
+            raise SDKError('unknown recovery repository: ' + name)
+        if repositories[name]['target'] and name not in sysroots:
+            raise SDKError('select a target sysroot to recover packages from ' + name)
+        if root not in candidates.get(name, {}) and root not in repositories[name]['entries']:
+            raise SDKError('no retained package selection for ' + name + ': ' + root)
+        requested_roots[name].add(root)
     changed = set()
     for name in candidates.keys() | memberships.keys():
         live = repositories[name]
         if live['target'] and name not in sysroots:
             continue
-        recovered = _available(crypto, live, candidates.get(name, {}), sysroots.get(name))
+        eligible = candidates.get(name, {})
+        if requested_roots:
+            if name not in requested_roots:
+                continue
+            eligible = {root: item for root, item in eligible.items() if root in requested_roots[name]}
+        recovered = _available(crypto, live, eligible, sysroots.get(name))
         live['entries'].update(recovered)
         if recovered:
             changed.add(name)
             live['catalog']['packages'].extend(dict(root=root, artifact=item['artifact'], pkgname=item['name'])
                                                for root, item in recovered.items())
+        if requested_roots:
+            continue  # An explicit package recovery preserves the current sets.
         for group, members in memberships.get(name, {}).items():
             selected = live['catalog']['sets'][group]
             for root, ident in members:
@@ -131,7 +147,7 @@ def recover_catalogs(crypto, current, events, sysroots):
     return changed
 
 
-def recover(crypto, current, pairs, sysroots, output, identity, trust, release_id):
+def recover(crypto, current, pairs, sysroots, output, identity, trust, release_id, *, roots=()):
     output = Path(output).absolute()
     if output.exists() or output.is_symlink():
         raise SDKError('release output already exists')
@@ -143,7 +159,7 @@ def recover(crypto, current, pairs, sysroots, output, identity, trust, release_i
         return cache[key]
     live = snapshot(current)
     events = [(snapshot(before), snapshot(after)) for before, after in pairs]
-    names = recover_catalogs(crypto, live, events, sysroots)
+    names = recover_catalogs(crypto, live, events, sysroots, roots=roots)
     if not names:
         return live[0]
     spec = dict(release_id=release_id, created_at=int(time.time()), sources=live[0]['sources'])

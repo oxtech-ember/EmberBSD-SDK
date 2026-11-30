@@ -160,6 +160,11 @@ closure. Supply a sysroot for each target repository to restore. The producer
 checks the exact base library paths that a fresh `pkg_add` requires.
 Target repositories without a selected sysroot keep their current selections. This operation reuses signed archive bytes.
 
+To restore one package, add `--root REPOSITORY PKGPATH`. Repeat the option
+for each required root. This mode preserves the current sets. Each selected
+package must have its runtime dependencies in the current catalog or in the
+same selection.
+
 ```sh
 python3 scripts/binary-catalog.py --host-prefix "$HOST_PREFIX" recover-selections \
   --current "$CURRENT" --withdrawal "$BEFORE" "$AFTER" \

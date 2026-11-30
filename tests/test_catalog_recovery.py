@@ -30,6 +30,48 @@ def snapshot(items, catalogs, revoked=()):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_default_restores_sets_in_both_repositories(self):
+        base = entry('base', 'a'*64)
+        font = entry('font', 'b'*64, dependencies=['base'])
+        old = dict(base=base, font=font)
+        before = snapshot(old, repository(old, {'desktop': ['font']}))
+        after = snapshot({'font': font}, repository({}, {'desktop': []}), [('base', 'a'*64)])
+        replacement = entry('base', 'f'*64)
+        live = snapshot(dict(base=replacement, font=font),
+                        repository({'base': replacement}, {'desktop': []}), [('base', 'a'*64)])
+        for state in (before, after, live):
+            state[1]['second'] = copy.deepcopy(state[1]['test'])
+            state[1]['second']['catalog']['repository'] = 'second'
+        with tempfile.TemporaryDirectory() as directory:
+            sysroots = {name: Path(directory) for name in live[1]}
+            changed = recover_catalogs(None, live, [(before, after)], sysroots)
+        self.assertEqual(changed, {'test', 'second'})
+        for repo in live[1].values():
+            self.assertEqual(repo['catalog']['sets']['desktop'], ['font'])
+
+    def test_select_one_root_without_changing_sets(self):
+        old = dict(base=entry('base', 'a'*64),
+                   font=entry('font', 'b'*64, dependencies=['base']),
+                   extra=entry('extra', 'c'*64, dependencies=['base']),
+                   app=entry('app', 'd'*64, dependencies=['extra']))
+        before = snapshot(old, repository(old, {'desktop': ['font', 'extra']}))
+        remaining = {k: v for k, v in old.items() if k != 'base'}
+        revoked = [('base', 'a'*64)]
+        after = snapshot(remaining, repository({}, {'desktop': []}), revoked)
+        replacement = entry('base', 'f'*64)
+        live = snapshot(dict(remaining, base=replacement),
+                        repository({'base': replacement}, {'desktop': []}), revoked)
+        with tempfile.TemporaryDirectory() as directory:
+            sysroots = {'test': Path(directory)}
+            events = [(before, after)]
+            self.assertFalse(recover_catalogs(None, copy.deepcopy(live), events, sysroots,
+                                              roots=[('test', 'app')]))
+            changed = recover_catalogs(None, live, events, sysroots, roots=[('test', 'font')])
+            self.assertEqual(changed, {'test'})
+            self.assertEqual(set(live[1]['test']['entries']), {'base', 'font'})
+            self.assertEqual(live[1]['test']['catalog']['sets'], {'desktop': []})
+            self.assertFalse(recover_catalogs(None, live, events, sysroots, roots=[('test', 'font')]))
+
     def test_restore_only_available_signed_consumers_and_set_members(self):
         old = dict(base=entry('base', 'a'*64), app=entry('app', 'b'*64, dependencies=['base']),
                    stale=entry('stale', 'c'*64, dependencies=['app'], requires=['/lib/libc.so.12.224']),

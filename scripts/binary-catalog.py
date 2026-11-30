@@ -52,6 +52,8 @@ def main(argv=None):
                           metavar=('BEFORE', 'AFTER'), help='signed snapshots on both sides of the withdrawal')
     recovery.add_argument('--target-sysroot', action='append', nargs=2, default=[],
                           metavar=('REPOSITORY', 'DIRECTORY'), help='check exact target base library paths')
+    recovery.add_argument('--root', action='append', nargs=2, default=[], metavar=('REPOSITORY', 'PKGPATH'),
+                          help='restore only the selected package roots and preserve current sets')
     recovery.add_argument('--release-id', required=True)
     recovery.add_argument('--output', required=True, type=Path)
     recovery.add_argument('--signer-directory', required=True, type=Path)
@@ -86,7 +88,7 @@ def main(argv=None):
             if len(sysroots) != len(args.target_sysroot):
                 raise SDKError('select each target sysroot once')
             value = recover(crypto, args.current, args.withdrawal, sysroots, args.output, signer,
-                            args.trust_root, args.release_id)
+                            args.trust_root, args.release_id, roots=args.root)
         elif args.command == 'compose':
             value = compose(crypto, read_json(args.input), args.ports_root, args.output, signer, args.trust_root,
                             current=args.current, forbidden_prefixes=args.forbid_prefix)
