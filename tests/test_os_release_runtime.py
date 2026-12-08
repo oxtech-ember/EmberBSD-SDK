@@ -134,7 +134,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         from emberbsd_sdk.os_release_builder import gettext_libtool_command
         paths = {name: '/sdk/' + name for name in (
             'python', 'ports', 'sdk-source', 'host-prefix', 'compiler', 'tools',
-            'destination', 'objects', 'llvm-runtime-stage', 'llvm-runtime-base')}
+            'destination', 'objects', 'pkgsrc-export', 'llvm-runtime-stage', 'llvm-runtime-base')}
         command = gettext_libtool_command(paths, '/usr/bin/git', 'aarch64', '2', 'clang', 'clang')
         self.assertEqual(command[0], '/sdk/python')
         self.assertIn('/sdk/ports/profiles/common-build-tools/cross/prepare-libtool.py', command)
@@ -148,8 +148,6 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         from emberbsd_sdk.os_release_builder import gettext_libtool_command
         paths = {name: '/sdk/' + name for name in (
             'python', 'ports', 'sdk-source', 'host-prefix', 'compiler', 'tools', 'destination', 'objects')}
-        command = gettext_libtool_command(paths, '/usr/bin/git', 'aarch64', '2', 'clang', 'clang')
-        self.assertNotIn('--pkgsrc-export', command)
         paths['pkgsrc-export'] = '/sdk/stages/pkgsrc-export/' + 'f' * 64
         command = gettext_libtool_command(paths, '/usr/bin/git', 'aarch64', '2', 'clang', 'clang')
         self.assertEqual(command[command.index('--pkgsrc-export') + 1], paths['pkgsrc-export'])
@@ -238,7 +236,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         paths = {name: '/sdk/' + name for name in (
             'compiler', 'runtime-prefix', 'llvm-source', 'llvm-unwind', 'llvm-resource',
             'libedit-source', 'gettext-source', 'libxml2-source', 'objects', 'tools', 'destination', 'os',
-            'python', 'ports', 'sdk-source', 'host-prefix', 'git', 'llvm-runtime-stage')}
+            'python', 'ports', 'sdk-source', 'host-prefix', 'git', 'llvm-runtime-stage', 'pkgsrc-export')}
         roles = ('cc', 'cxx', 'gmake', 'pkg-config', 'od', 'msgfmt', 'msgmerge',
                  'xgettext', 'msginit', 'msgconv', 'msgfilter', 'sed')
         selection = {'format': 'emberbsd-host-prefix', 'version': 2,
@@ -265,7 +263,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         paths = {name: '/sdk/' + name for name in (
             'compiler', 'runtime-prefix', 'llvm-source', 'llvm-unwind', 'llvm-resource',
             'libedit-source', 'gettext-source', 'libxml2-source', 'objects', 'tools', 'destination', 'os',
-            'python', 'ports', 'sdk-source', 'host-prefix', 'git', 'llvm-runtime-stage')}
+            'python', 'ports', 'sdk-source', 'host-prefix', 'git', 'llvm-runtime-stage', 'pkgsrc-export')}
         roles = ('cc', 'cxx', 'gmake', 'pkg-config', 'od', 'msgfmt', 'msgmerge',
                  'xgettext', 'msginit', 'msgconv', 'msgfilter', 'sed')
         selection = {'format': 'emberbsd-host-prefix', 'version': 2,

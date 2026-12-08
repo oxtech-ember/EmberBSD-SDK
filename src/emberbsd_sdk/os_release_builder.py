@@ -90,9 +90,8 @@ def gettext_libtool_command(paths, git, target, jobs, compiler_family, host_fami
                '--work-parent', paths['objects'], '--lock-directory', os.path.dirname(paths['host-prefix']),
                '--git', git, '--target', target,
                '--jobs', jobs, '--compiler-family', compiler_family,
-               '--host-compiler-family', host_family]
-    if 'pkgsrc-export' in paths:
-        command += ['--pkgsrc-export', paths['pkgsrc-export']]
+               '--host-compiler-family', host_family,
+               '--pkgsrc-export', paths['pkgsrc-export']]
     if 'native-makeconf' in paths:
         command += ['--native-makeconf', paths['native-makeconf']]
     if 'distdir' in paths:
