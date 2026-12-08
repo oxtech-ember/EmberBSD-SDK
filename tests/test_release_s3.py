@@ -102,9 +102,11 @@ class ObjectHandler(BaseHTTPRequestHandler):
         etag = '"' + hashlib.md5(data).hexdigest() + '"'
         selected = self.headers.get('Range')
         if selected:
+            self.server.range_requests = getattr(self.server, 'range_requests', 0) + 1
             start, end = map(int, selected.removeprefix('bytes=').split('-'))
             self.send_response(206)
-            self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+            bounds = f'bytes {start}-{end}/{len(data)}'
+            self.send_header('Content-Range', getattr(self.server, 'range_header', bounds))
             data = data[start:end + 1]
         else:
             self.send_response(200)
@@ -114,6 +116,9 @@ class ObjectHandler(BaseHTTPRequestHandler):
         if not head:
             if not selected and hasattr(self.server, 'cut_after'):
                 data = data[:self.server.cut_after]
+            if selected and getattr(self.server, 'cut_ranges', 0):
+                self.server.cut_ranges -= 1
+                data = data[:len(data) // 2]
             self.wfile.write(data)
 
 
@@ -175,6 +180,34 @@ class HTTPTests(unittest.TestCase):
     def test_range_has_exact_bounds(self):
         self.server.objects['/bucket/file'] = b'0123456789'
         self.assertEqual(self.public.range('file', 3, 6, 10), b'3456')
+
+    def test_retry_range_without_writing_a_partial_range_twice(self):
+        data = b'EmberBSD binary package'
+        self.server.objects['/bucket/file'] = data
+        for offset in (0, 7):
+            with self.subTest(offset=offset):
+                self.server.cut_after = offset
+                self.server.cut_ranges = 1
+                self.server.range_requests = 0
+                saved = io.BytesIO()
+                self.public.verify('file', len(data), hashlib.sha256(data).hexdigest(), sink=saved)
+                self.assertEqual(self.server.range_requests, 2)
+                self.assertEqual(saved.getvalue(), data)
+
+    def test_range_recovery_stops_on_repeated_disconnect_or_invalid_bounds(self):
+        data = b'12345678'
+        self.server.objects['/bucket/file'] = data
+        self.server.cut_after = 3
+        for invalid_bounds, attempts in ((False, 3), (True, 1)):
+            with self.subTest(invalid_bounds=invalid_bounds):
+                self.server.cut_ranges = 10
+                self.server.range_requests = 0
+                if invalid_bounds:
+                    self.server.range_header = 'bytes 0-4/8'
+                with self.assertRaises(SDKError) as error:
+                    self.public.verify('file', len(data), hashlib.sha256(data).hexdigest())
+                self.assertEqual(self.server.range_requests, attempts)
+                self.assertEqual(isinstance(error.exception, TransportError), not invalid_bounds)
 
     def test_missing_object_and_unsafe_paths(self):
         with self.assertRaises(HTTPStatusError) as error:
@@ -246,8 +279,7 @@ class HTTPSRetryTests(unittest.TestCase):
         with patch('emberbsd_sdk.release_s3.http.client.HTTPSConnection',
                    side_effect=connections) as factory:
             with self.assertRaises(TransportError):
-                with self.store.request('GET', 'object'):
-                    self.fail('no response expected')
+                self.store.range('object', 0, 2, 5)
         self.assertEqual(factory.call_count, 3)
         for connection in connections:
             connection.close.assert_called_once_with()

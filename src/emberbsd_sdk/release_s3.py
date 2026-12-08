@@ -203,6 +203,7 @@ class HTTPStore:
     def verify(self, key, size, sha256, *, sink=None):
         digest = hashlib.sha256()
         received = 0
+        body_started = False
 
         def consume(block):
             digest.update(block)
@@ -220,6 +221,7 @@ class HTTPStore:
             with self.request('GET', key, headers={'cache-control': 'no-cache'}) as response:
                 if self._length(response) != size:
                     raise SDKError(f'published size differs: {key}')
+                body_started = True
                 while block := response.read(BLOCK_SIZE):
                     received += len(block)
                     if received > size:
@@ -229,10 +231,8 @@ class HTTPStore:
                     check_digest()
                     return
         except TransportError:
-            if not 0 < received < size:
+            if not body_started or received >= size:
                 raise
-        if received == 0:
-            raise SDKError(f'empty response for nonempty artifact: {key}')
         for block in remaining_ranges(self, key, received, size):
             consume(block)
         check_digest()
@@ -240,14 +240,26 @@ class HTTPStore:
     def range(self, key, start, end, total):
         if not 0 <= start <= end < total:
             raise SDKError('invalid requested byte range')
-        with self.request('GET', key, headers={'range': f'bytes={start}-{end}'}, statuses=(206,)) as response:
-            if (response.getheader('Content-Range') != f'bytes {start}-{end}/{total}' or
-                    self._length(response) != end - start + 1):
-                raise SDKError('server returned a different byte range')
-            data = response.read(end - start + 2)
-            if len(data) != end - start + 1:
-                raise SDKError('truncated HTTP byte range')
-            return data
+        length = end - start + 1
+        headers = {'range': f'bytes={start}-{end}'}
+        for attempt in range(3):
+            reading_body = False
+            try:
+                with self.request('GET', key, headers=headers, statuses=(206,)) as response:
+                    if (response.getheader('Content-Range') != f'bytes {start}-{end}/{total}' or
+                            self._length(response) != length):
+                        raise SDKError('server returned a different byte range')
+                    reading_body = True
+                    data = response.read(length + 1)
+                    if len(data) < length:
+                        raise TransportError('truncated HTTP byte range')
+                    if len(data) > length:
+                        raise SDKError('server exceeded the requested byte range')
+                    return data
+            except TransportError:
+                # The request layer already retried a failure before the headers.
+                if not reading_body or attempt == 2:
+                    raise
 
 
 class S3Store(HTTPStore):
