@@ -30,6 +30,32 @@ Later recipes can require more tools. Their normal pkgsrc checks remain active.
 Declare those tools explicitly, or select their shared source providers with `--source-tool ROLE`.
 Only the profile's missing `gzip`, `gunzip`, and `gzcat` providers default to source builds.
 
+On a fresh macOS host, select these initial providers:
+
+- Command Line Tools: `clang` for `cc`, `cxx` and `cpp`, `as`, `ld`, `dsymutil`,
+  `ar`, `ranlib`, `nm`, `strip`, `lipo`, `otool`, `install_name_tool`,
+  `libtool` as `libtool_darwin` and `llvm-readtapi` as `llvm_readtapi`
+  (CMake requires the TAPI tool).
+- The exported pkgsrc bootstrap prefix: `bmake` as `make`, and `digest`.
+- The binary SDK bootstrap prefix: `mksh` as `sh`, `nbsed` as `sed`, `nawk` as
+  `awk`, `xz`, `xzcat` and the four package tools.
+- `/usr/bin`, `/bin` and `/usr/sbin`: the remaining parse-time utilities.
+- `--source-tool` for the build tools that the closure declares: `bash`,
+  `bsdtar`, `gtar`, `nroff`, `perl`, `pkg-config`, `install-info`, `makeinfo`,
+  `gm4`, `bison`, `bison-yacc`, `yacc`, `flex`, `cmake`, `cpack`, `itstool`,
+  `gs`, `openssl`, the autotools (`autoconf`, `autoheader`, `autoreconf`,
+  `automake`, `aclocal`) and the gettext tools (`gettext`, `msgfmt`,
+  `msgmerge`, `xgettext`).
+- `--source-tool fetch` and `--source-tool patch`: the shared recipes build
+  the fetch client and nbpatch, the pkgsrc patch tool. GNU patch refuses
+  recipe patches with uneven context lines that nbpatch applies.
+
+Command Line Tools GNU make 3.81 cannot evaluate the gettext 1.0 catalog
+rules, so packages lose their message catalogs and fail the PLIST check.
+Select it as `gmake` only for the initial command. Then build `devel/gmake`
+and rerun the renderer with `--tool gmake=PREFIX/bin/gmake` before the
+remaining closure.
+
 Use repeatable `--cc-arg`, `--cxx-arg`, and `--cpp-arg` options for complete compiler arguments.
 Use `--cc-arg=-OPTION` when an argument starts with a dash.
 Keep the actual `-B`, specs, native ABI, and deployment arguments in their original order.
@@ -48,6 +74,15 @@ or the package's compiler checks.
 `--makefiles` selects the complete initial system-makefile tree.
 Its `sys.mk` must select the same shell with `.SHELL: name=sh path=/absolute/shell`.
 Use the common Ports [make binding](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/bootstrap/README.md).
+For the makefiles installed by the pkgsrc bootstrap, bind the selected shell:
+
+```sh
+cp -Rp /absolute/seed/share/mk /absolute/bootstrap-work/bound-mk
+mv /absolute/bootstrap-work/bound-mk/sys.mk /absolute/bootstrap-work/bound-mk/sys-upstream.mk
+sed 's|@QUALIFIED_SH@|/absolute/host-pkg-llvm/bin/mksh|' \
+  /absolute/EmberBSD-Ports/profiles/common-build-tools/bootstrap/sys.mk.in \
+  > /absolute/bootstrap-work/bound-mk/sys.mk
+```
 No historical binding receipt is required. Keep the upstream rules and include tree intact.
 The emitted bmake command retains `-m`, `SHELL`, and `MAKECONF`.
 The emitted GNU make tuple retains its command-line `SHELL` and `MAKECONF`.
