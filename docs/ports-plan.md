@@ -88,14 +88,19 @@ The CLI refuses an output larger than the JSON read limit before creating it.
 Reduce the selected graph scope when a plan exceeds this limit.
 The planner normalizes order and hashes canonical UTF-8 JSON with sorted keys,
 compact separators, and no trailing newline. Each package key includes its
-ID, version, package input hash, context, and sorted dependency keys and kinds.
+ID, version, package input hash, context, and its sorted dependency IDs, kinds
+and patterns, not the keys of its providers.
 Source provenance is retained in the lock hash but excluded from package keys.
 An unrelated source commit alone does not invalidate unrelated packages.
 
 The plan embeds both locks. It lists new, changed, removed, and impacted nodes,
 changed context fields, per-node reasons, and deterministic topological waves.
-Impact follows reverse dependencies in both snapshots. A shared context change
-invalidates all candidate nodes. A target or triplet change is explicit and
+Only new and changed nodes are impacted: a consumer of a changed provider is
+not. The Ports build rebuilds that consumer when the provider ABI changed
+(SONAME, exported symbols, public headers, pkg-config, libtool and CMake
+statements), by the
+[reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/README.md#reuse-key).
+A shared context change invalidates all candidate nodes. A target or triplet change is explicit and
 also invalidates all candidate nodes. Never reuse old target artifacts for it.
 Waves describe ordering, not permission to execute all nodes concurrently.
 Removed nodes are reported for review; the tool never deletes their files.

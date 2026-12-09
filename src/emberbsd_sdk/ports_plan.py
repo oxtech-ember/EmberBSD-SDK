@@ -106,7 +106,7 @@ def _cycle_path(nodes, selected):
 
 
 def lock_graph(graph):
-    """Validate and normalize an evaluated graph, then compute transitive keys."""
+    """Validate and normalize an evaluated graph, then compute package keys."""
     _fields(graph, 'schema context provenance nodes', 'graph')
     if graph['schema'] != 'ports-graph-v1':
         raise SDKError('unsupported graph schema')
@@ -155,15 +155,14 @@ def lock_graph(graph):
         for dep in node['dependencies']:
             if dep['id'] not in nodes:
                 raise SDKError(f'missing dependency: {name} -> {dep["id"]}')
-    keys = {}
-    for wave in _waves(nodes):
-        for name in wave:
-            node = nodes[name]
-            dependencies = [dict(dep, input_key=keys[dep['id']]) for dep in node['dependencies']]
-            keys[name] = _hash(dict(node, context=context, dependencies=dependencies))
+    _waves(nodes)
+    # A package key binds its own inputs and the identity of its dependency
+    # edges, not the keys of its providers: whether a provider change rebuilds
+    # a consumer is decided by the provider ABI in the Ports reuse key.
+    keys = {name: _hash(dict(node, context=context)) for name, node in nodes.items()}
     # Round-trip to detach mutable caller-owned values and sort all map keys.
     normalized = json.loads(json.dumps(dict(graph, nodes=[nodes[n] for n in sorted(nodes)]), sort_keys=True))
-    return _sealed(dict(schema='ports-lock-v1', graph=normalized,
+    return _sealed(dict(schema='ports-lock-v2', graph=normalized,
                         input_keys=dict(sorted(keys.items()))), 'lock_sha256')
 
 
@@ -184,22 +183,9 @@ def make_plan(baseline, candidate):
                              if baseline['graph']['context'][key] != candidate['graph']['context'][key])
     added, removed = sorted(new.keys() - old.keys()), sorted(old.keys() - new.keys())
     changed = sorted(name for name in new.keys() & old.keys() if new[name] != old[name])
-    seeds = set(added + removed + changed)
-    if context_changed:
-        seeds.update(new)
-    reverse = {}
-    for nodes in (old, new):
-        for name, node in nodes.items():
-            for dep in node['dependencies']:
-                reverse.setdefault(dep['id'], set()).add(name)
-    impacted = set(seeds)
-    pending = list(seeds)
-    while pending:
-        for name in reverse.get(pending.pop(), ()):
-            if name not in impacted:
-                impacted.add(name)
-                pending.append(name)
-    impacted.intersection_update(new)
+    # Only changed packages are planned. A consumer of a changed provider is
+    # rebuilt by the Ports reuse key when the provider ABI changed, not here.
+    impacted = set(new) if context_changed else set(added + changed)
     reasons = {}
     for name in sorted(impacted):
         reasons[name] = []
@@ -209,9 +195,7 @@ def make_plan(baseline, candidate):
             reasons[name].extend('changed:' + field for field in ('version', 'input_sha256', 'dependencies')
                                  if old[name][field] != new[name][field])
         reasons[name].extend('context:' + field for field in context_changed)
-        if not reasons[name]:
-            reasons[name].append('reverse-dependency')
-    return _sealed(dict(schema='ports-plan-v1', baseline=baseline, candidate=candidate,
+    return _sealed(dict(schema='ports-plan-v2', baseline=baseline, candidate=candidate,
                         context_changed=context_changed, new=added, removed=removed,
                         changed=changed, impacted=sorted(impacted), reasons=reasons,
                         waves=_waves(new, impacted)), 'plan_sha256')

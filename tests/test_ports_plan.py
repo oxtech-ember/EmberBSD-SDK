@@ -61,16 +61,24 @@ class PlannerTests(unittest.TestCase):
                     outcome=outcome, log=dict(path=str(log), sha256=digest('producer log')), artifacts=[dict(path=str(path), sha256=digest(name))] if outcome == 'success' else [])
 
     def test_openssl_failure_patch_resume_and_stale_receipts(self):
-        self.assertEqual(self.plan['impacted'], ['app', 'curl', 'openssl'])
-        self.assertEqual(self.plan['waves'], [['openssl'], ['curl'], ['app']])
-        self.assertEqual(plan_status(self.plan, [])['ready'], ['openssl'])
-        ssl = self.receipt('openssl')
-        failure = self.receipt('curl', 'failure')
-        status = plan_status(self.plan, [ssl, failure])
+        # A provider change plans only the provider; the Ports reuse key
+        # rebuilds a consumer when the provider ABI changed.
+        self.assertEqual(self.plan['impacted'], ['openssl'])
+        self.assertEqual(self.plan['reasons'], {'openssl': ['changed:version']})
+        self.assertEqual(self.plan['candidate']['input_keys']['curl'], self.old['input_keys']['curl'])
+        for index in (1, 2):
+            self.next['nodes'][index]['input_sha256'] = digest(self.next['nodes'][index]['id'] + ' patch')
+        plan = make_plan(self.old, lock_graph(self.next))
+        self.assertEqual(plan['impacted'], ['app', 'curl', 'openssl'])
+        self.assertEqual(plan['waves'], [['openssl'], ['curl'], ['app']])
+        self.assertEqual(plan_status(plan, [])['ready'], ['openssl'])
+        ssl = self.receipt('openssl', plan=plan)
+        failure = self.receipt('curl', 'failure', plan=plan)
+        status = plan_status(plan, [ssl, failure])
         self.assertEqual(status['failed'], ['curl'])
         self.assertEqual(status['blocked'], {'app': ['curl']})
         with self.assertRaisesRegex(SDKError, 'failed dependencies'):
-            plan_status(self.plan, [ssl, failure, self.receipt('app')])
+            plan_status(plan, [ssl, failure, self.receipt('app', plan=plan)])
         self.next['nodes'][1]['input_sha256'] = digest('curl compatibility patch')
         revised = make_plan(self.old, lock_graph(self.next))
         with self.assertRaisesRegex(SDKError, 'stale receipt'):
@@ -100,7 +108,7 @@ class PlannerTests(unittest.TestCase):
         plan = make_plan(self.old, lock_graph(changed))
         self.assertEqual(plan['removed'], ['openssl'])
         self.assertEqual(plan['changed'], ['curl'])
-        self.assertEqual(plan['impacted'], ['app', 'curl'])
+        self.assertEqual(plan['impacted'], ['curl'])
         self.assertIn('changed:dependencies', plan['reasons']['curl'])
         status = plan_status(plan, [])
         self.assertEqual(status['required_evidence'], ['zlib'])
@@ -225,7 +233,7 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaises(SDKError):
             record_result(self.plan, 'openssl', 'success', 'relative', [str(artifact)])
         success = record_result(self.plan, 'openssl', 'success', str(log), [str(artifact)])
-        self.assertEqual(plan_status(self.plan, [success])['ready'], ['curl'])
+        self.assertTrue(plan_status(self.plan, [success])['complete'])
         log.write_text('replaced', encoding='utf-8')
         with self.assertRaisesRegex(SDKError, 'log hash mismatch'):
             plan_status(self.plan, [success])
