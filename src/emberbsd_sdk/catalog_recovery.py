@@ -7,7 +7,7 @@ import time
 
 from .binary_release import _snapshot, _withdrawn_artifacts, runtime_issues, write_catalogs
 from .errors import SDKError
-from .sysroot_update import _target_file
+from .requires import in_target
 
 
 def _consumers(entries, blocked):
@@ -90,7 +90,7 @@ def _available(crypto, live, candidates, sysroot):
         # Existing direct and transitive providers also enter a fresh sysroot.
         paths = {path for item in all_entries.values() for path in item['record'].get('REQUIRES', ())
                  if path.startswith('/') and not path.startswith('/usr/pkg/')}
-        absent = {path for path in paths if not _target_file(sysroot, path)}
+        absent = {path for path in paths if not in_target(sysroot, path)}
         missing.update(item['artifact'] for item in all_entries.values()
                        if absent.intersection(item['record'].get('REQUIRES', ())))
     blocked = _consumers(all_entries, missing)

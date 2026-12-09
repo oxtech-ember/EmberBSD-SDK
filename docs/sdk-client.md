@@ -243,9 +243,10 @@ The update selects that target's installed packages from the authenticated
 catalog. It imports the signed base in a sibling directory, preserves package
 registrations and local changes, and applies package revisions there. It checks
 required target libraries and the LLVM runtime before it exchanges the two
-directories. A required shared library `lib*.so.MAJOR.MINOR` is also provided
+directories. A required shared library `lib*.so.MAJOR.MINOR` is provided
 when its SONAME link `lib*.so.MAJOR` resolves in the new base to a file of the
-same major with an equal or newer minor that declares that SONAME: pkgsrc records
+same major with an equal or newer minor that declares that SONAME; the file
+name alone does not count (`requires.py`). pkgsrc records
 the full file name, for example `/lib/libc.so.12.224`, while the dynamic linker
 loads the SONAME. A conflicting
 local file, missing required library, incompatible compiler binding, or active

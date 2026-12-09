@@ -353,10 +353,27 @@ class BinaryReleaseTests(BinaryReleaseFixture):
         repo['roots'] = ['net/app']
         self.compose()
 
-    def test_target_requires_old_soname_is_rejected(self):
+    def test_target_requires_newer_minor_provider_is_accepted(self):
         repo = self.repository(
             app_options={'extra_build_info': 'REQUIRES=/usr/pkg/lib/libexpat.so.1.13.0\n'},
             lib_options={'extra_build_info': 'PROVIDES=/usr/pkg/lib/libexpat.so.1.13.1\n'})
+        repo['sets'] = []
+        repo['roots'] = ['net/app']
+        self.compose()
+
+    def test_target_requires_older_minor_provider_is_rejected(self):
+        repo = self.repository(
+            app_options={'extra_build_info': 'REQUIRES=/usr/pkg/lib/libexpat.so.1.13.1\n'},
+            lib_options={'extra_build_info': 'PROVIDES=/usr/pkg/lib/libexpat.so.1.13.0\n'})
+        repo['sets'] = []
+        repo['roots'] = ['net/app']
+        with self.assertRaisesRegex(SDKError, 'runtime file absent'):
+            self.compose()
+
+    def test_target_requires_other_major_provider_is_rejected(self):
+        repo = self.repository(
+            app_options={'extra_build_info': 'REQUIRES=/usr/pkg/lib/libexpat.so.1.13.1\n'},
+            lib_options={'extra_build_info': 'PROVIDES=/usr/pkg/lib/libexpat.so.2.0.0\n'})
         repo['sets'] = []
         repo['roots'] = ['net/app']
         with self.assertRaisesRegex(SDKError, 'runtime file absent'):

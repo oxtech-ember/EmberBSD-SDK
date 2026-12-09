@@ -26,6 +26,7 @@ from .publication import publish_directory_noreplace
 from .release_catalog import (_object, _pattern, _SLUG, file_reference, local_artifact,
                               parse_release)
 from .release_cli import seal_release
+from . import requires
 from .release_signing import read_bytes, write_new
 
 _ARCH = {'arm64': 'aarch64', 'amd64': 'x86_64'}
@@ -420,8 +421,9 @@ def runtime_issues(crypto, entries, role, changed_archives, affected):
         for key, item in entries.items():
             if key not in affected:
                 continue
+            index = requires.provided(provided[key])
             for path in item['record'].get('REQUIRES', []):
-                if path.startswith('/usr/pkg/') and path not in provided[key]:
+                if path.startswith('/usr/pkg/') and not requires.in_provided(path, index):
                     errors.setdefault(key, f'package runtime file absent from dependency closure: {key}: {path}')
     return errors
 

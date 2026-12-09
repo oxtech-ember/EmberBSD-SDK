@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from test_core import TemporaryCase, dynamic_elf
-from emberbsd_sdk import inventory, sysroot_update
+from emberbsd_sdk import inventory, requires, sysroot_update
 from emberbsd_sdk.errors import SDKError
 
 
@@ -41,7 +41,7 @@ class SysrootUpdateTests(TemporaryCase):
         self.assertEqual((self.new / 'etc/config').read_text(), 'user=custom\n')
         self.assertEqual((self.new / 'etc/config').stat().st_mode & 0o777, 0o640)
         self.assertTrue((self.new / 'etc/config').samefile(self.new / 'etc/copy'))
-        self.assertTrue(sysroot_update._target_file(self.new, '/etc/alias'))
+        self.assertTrue(requires.target_file(self.new, '/etc/alias'))
         self.assertFalse((self.new / 'etc/remove').exists())
         self.assertEqual((self.new / 'etc/new-default').read_text(), 'added upstream\n')
 
@@ -56,12 +56,12 @@ class SysrootUpdateTests(TemporaryCase):
 
     def test_absolute_required_library_resolves_in_the_target(self):
         (self.new / 'etc/lib').symlink_to('/etc/config')
-        self.assertTrue(sysroot_update._target_file(self.new, '/etc/lib'))
+        self.assertTrue(requires.target_file(self.new, '/etc/lib'))
         (self.new / 'etc/lib').unlink()
         (self.new / 'etc/lib').symlink_to('/bin/sh')
-        self.assertFalse(sysroot_update._target_file(self.new, '/etc/lib'))
+        self.assertFalse(requires.target_file(self.new, '/etc/lib'))
         (self.new / 'etc/loop').symlink_to('loop')
-        self.assertFalse(sysroot_update._target_file(self.new, '/etc/loop'))
+        self.assertFalse(requires.target_file(self.new, '/etc/loop'))
 
     def library(self, name, *, soname=b'libfixture.so.1'):
         """Write lib/NAME: an ELF shared library fixture with SONAME."""
@@ -74,34 +74,51 @@ class SysrootUpdateTests(TemporaryCase):
     def test_newer_minor_of_the_same_library_satisfies_requires(self):
         self.library('libfixture.so.1.4')
         (self.new / 'lib/libfixture.so.1').symlink_to('libfixture.so.1.4')
-        self.assertTrue(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.3'))
-        self.assertTrue(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.4'))
+        self.assertTrue(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
+        self.assertTrue(requires.in_target(self.new, '/lib/libfixture.so.1.4'))
         # A newer minor never satisfies a later one, and other files stay exact.
-        self.assertFalse(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.5'))
-        self.assertFalse(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.2.1'))
-        self.assertFalse(sysroot_update._required_target_file(self.new, '/etc/missing'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.5'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.2.1'))
+        self.assertFalse(requires.in_target(self.new, '/etc/missing'))
 
     def test_minor_substitution_needs_the_soname_link_and_soname(self):
         self.library('libfixture.so.1.4')
         # The dynamic linker loads the SONAME: without its link the library is not found.
-        self.assertFalse(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.3'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
         (self.new / 'lib/libfixture.so.1').symlink_to('libfixture.so.1.4')
         self.library('libfixture.so.1.4', soname=b'libfixturX.so.1')
-        self.assertFalse(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.3'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
+
+    def test_the_exact_file_alone_does_not_meet_requires(self):
+        # The loader loads the SONAME link, not the recorded file name.
+        self.library('libfixture.so.1.2')
+        self.library('libfixture.so.1.3')
+        (self.new / 'lib/libfixture.so.1').symlink_to('libfixture.so.1.2')
+        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
+
+    def test_provided_files_meet_requires_by_soname_and_minor(self):
+        index = requires.provided(['/usr/pkg/lib/libz.so.1.3', '/usr/pkg/include/zlib.h'])
+        self.assertTrue(requires.in_provided('/usr/pkg/lib/libz.so.1.2', index))
+        self.assertTrue(requires.in_provided('/usr/pkg/lib/libz.so.1.3', index))
+        self.assertFalse(requires.in_provided('/usr/pkg/lib/libz.so.1.4', index))
+        self.assertFalse(requires.in_provided('/usr/pkg/lib/libz.so.2.0', index))
+        self.assertFalse(requires.in_provided('/usr/pkg/lib64/libz.so.1.2', index))
+        self.assertTrue(requires.in_provided('/usr/pkg/include/zlib.h', index))
+        self.assertFalse(requires.in_provided('/usr/pkg/include/zconf.h', index))
 
     def test_the_soname_link_target_decides_the_minor(self):
         # The loader loads what libfixture.so.1 points to, not any newer file nearby.
         self.library('libfixture.so.1.2')
         self.library('libfixture.so.1.9')
         (self.new / 'lib/libfixture.so.1').symlink_to('libfixture.so.1.2')
-        self.assertFalse(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.3'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
         # An absolute link is resolved inside the target, not on the build host.
         (self.new / 'lib/libfixture.so.1').unlink()
         (self.new / 'lib/libfixture.so.1').symlink_to('/lib/libfixture.so.1.9')
-        self.assertTrue(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.3'))
+        self.assertTrue(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
         # Malformed evidence refuses instead of failing the update.
         (self.new / 'lib/libfixture.so.1.9').write_bytes(b'\x7fELF\x02\x01')
-        self.assertFalse(sysroot_update._required_target_file(self.new, '/lib/libfixture.so.1.3'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
 
     def test_verify_packages_accepts_a_newer_libc_minor_only(self):
         self.library('libfixture.so.1.225')
