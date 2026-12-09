@@ -23,8 +23,8 @@ provides standalone references and client adapters. It does not supply a
 compiler or device runtime. Manual use of the SDK procedures does not require
 an installed skill package.
 
-Keep build-host tools and target output separate. Clang/LLVM is the default
-compiler family; select GCC only through an explicit platform profile.
+Keep build-host tools and target output separate. Select tools by the
+[tool selection policy](docs/tool-selection.md).
 Keep the SDK minimal for the requested task: select only its required native roles and target/ABI sysroot.
 Build optional package groups and additional targets only when selected for the task. Kernel-only work uses its freestanding inputs.
 Keep diagnostic fuzz objects out of target packages and sysroots. Reuse shared
