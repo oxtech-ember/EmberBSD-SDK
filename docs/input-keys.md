@@ -41,6 +41,20 @@ Checksums of downloaded archives stay necessary. Git does not identify them.
 Build, package, target and hardware tests stay separate from reuse. They test
 the result; they do not decide reuse.
 
+## Package builds
+
+Ports `cross-bulk.sh` applies this rule to each package with one reuse key:
+the recipe digest from evaluated variables, the interfaces of the resolved
+providers and the target ABI. A comment or an unrelated variable in a shared
+makefile rebuilds nothing. A provider that keeps its interface rebuilds no
+consumer. The Ports
+[reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/README.md#reuse-key)
+section lists every input.
+
+A required `lib*.so.MAJOR.MINOR` is met by its SONAME link with the same major
+and an equal or newer minor (`src/emberbsd_sdk/requires.py`, and `pkg_add` in
+Ports).
+
 ## Revision is not bookkeeping
 
 Do not raise a package revision for accounting alone: review notes, verification
@@ -62,8 +76,8 @@ The current Ports graph v1 has a single conservative `input_sha256`; it does
 revision already does not affect node input keys. Do not treat a raw recipe hash
 as a proven semantic build key, strip `nbN` from catalog comparisons, or reuse an
 older dependency merely because the upstream version matches. Exact package and
-runtime-closure checks remain until the producing contract supplies verifiable
-compatible identities. Security patches, headers, static libraries and build
+runtime-closure checks remain, except the SONAME rule above, until the
+producing contract supplies verifiable compatible identities. Security patches, headers, static libraries and build
 tools may matter even when an ABI name is unchanged.
 
 This separation is not a request to sign every local edit or run release

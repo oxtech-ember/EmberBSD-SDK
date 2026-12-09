@@ -272,7 +272,7 @@ Add `source` to the configuration when compilation is available:
 ```json
 "source": {
   "ports_root": "/work/EmberBSD-Ports",
-  "pkgsrc": "/work/prepared-pkgsrc",
+  "pkgsrc": "/work/stages/pkgsrc-export/FINGERPRINT/pkgsrc",
   "makeconf": "/work/config/aarch64.mk.conf",
   "state": "/work/build/aarch64/package-state"
 }
@@ -280,7 +280,9 @@ Add `source` to the configuration when compilation is available:
 
 Use Ports with the binary selection interface (first revision
 [`c7cedf8b`](https://github.com/oxtech-ember/EmberBSD-Ports/commit/c7cedf8b)) and
-a current export, the existing native compiler/tool selection and
+the pkgsrc export stage of that Ports state (`scripts/pkgsrc-export-stage.py
+prepare` prints `STAGE`; use `STAGE/pkgsrc` here and in `makeconf`), the
+existing native compiler/tool selection and
 the same shared cross-bulk state as ordinary source builds. The client checks
 effective Ports destinations and platform against binary destinations before
 running the producer. It does not silently invent another build configuration.
