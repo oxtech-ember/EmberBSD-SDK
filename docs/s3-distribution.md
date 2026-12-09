@@ -405,7 +405,7 @@ Callers close the transport after its requests complete.
 
 ## Validation boundary
 
-The current native catalog contains fetch, OpenSSL, mksh, digest, nawk, nbsed,
+The validated native catalog contained fetch, OpenSSL, mksh, digest, nawk, nbsed,
 nbpatch, mktools and cwrappers for Darwin arm64, alongside the
 [self-contained initial SDK](bootstrap-client.md). Select `host-fetch` or
 `sdk-source-tools` to reuse installed bootstrap dependencies. In the validation

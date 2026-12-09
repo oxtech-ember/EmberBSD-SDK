@@ -91,7 +91,9 @@ applications. `counts.total` stays the number of signed packages. `plan
 and `--cache-dir` redirect the temporary snapshot and cache for read-only
 commands. They are rejected for `install`, `update` and `cache-clean`.
 
-Empty `plan`/`install` does nothing. Plans show roots, exact package names,
+Empty `plan`/`install` does nothing. A withdrawal removes unavailable roots
+from published sets; a selected set with no published packages is refused
+and names the set to build with a configured Ports source. Plans show roots, exact package names,
 dependencies, `installed`/`cache`/`download` actions, bytes to download/unpack,
 replaced package names, and roots requiring compilation. Installation reports
 reuse, additions, replacements, cache hits, download bytes and source roots.

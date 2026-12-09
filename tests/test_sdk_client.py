@@ -145,6 +145,12 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(plan['unpacked_size'], 20)
         self.assertEqual(plan['packages'][0]['action'], 'installed')
 
+    def test_empty_published_set_is_refused(self):
+        self.catalogs[0]['sets']['withdrawn'] = []
+        with self.assertRaisesRegex(SDKError, 'withdrawn has no published packages; configure Ports'):
+            self.plan(sets=['withdrawn'])
+        self.assertEqual(self.installer.actions, [])
+
     def test_absent_root_is_a_source_build(self):
         plan = self.plan(roots=['devel/missing@native'])
         self.assertEqual(plan['build_roots'], ['devel/missing@native'])

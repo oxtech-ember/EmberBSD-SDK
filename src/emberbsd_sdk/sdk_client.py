@@ -143,6 +143,9 @@ def installation_plan(release, catalogs, config, installer, cache, *, sets=(), r
     for name in sets:
         if name not in all_sets:
             raise SDKError(f'unknown package set: {name}; configure Ports to select an unpublished set')
+        if not all_sets[name]:
+            # A withdrawal removes unavailable roots from published sets.
+            raise SDKError(f'package set {name} has no published packages; configure Ports to build it')
         requested.extend(all_sets[name])
     requested = list(dict.fromkeys(_parse_root(r, 'selection') for r in requested))
     records, platforms = {}, {}
