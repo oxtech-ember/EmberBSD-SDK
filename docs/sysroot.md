@@ -74,6 +74,10 @@ which the builders read in all builds. An OS without `release.select` in
 Ports producers prepare the missing sources in `SDK/obj/prepared-sources` from
 the distfiles of `--distdir`. A source with the same input key is used again.
 The producers do not download archives; they name a missing archive.
+Fetch it into `--distdir` with the recipe's ordinary `bmake fetch` and the
+native MAKECONF, as for a [build profile](build-profile.md), then rerun.
+`scripts/prepared-source-current.py --describe NAME` in Ports lists the
+distfiles of each source, so all missing archives can be fetched at once.
 A source whose producer has local changes has no input key: it is prepared
 again in each run. A source that no common producer prepares, such as
 `EMBER_LLVM_SOURCE`, is refused before a producer runs.
