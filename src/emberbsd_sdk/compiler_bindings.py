@@ -613,9 +613,15 @@ def execute(path, role, arguments):
         operation = None
         if role in ('cc', 'cxx'):
             operation = _link_words(role, _words(arguments))[0]
-        if (operation is not None or (role == 'ld' and not _LINKER_QUERIES.intersection(arguments))) and \
-                link_slots.acquire() is not None and _uses_lld(record, role, command):
-            command[1:1] = [('-Wl,' if role != 'ld' else '') + f'--threads={link_slots.threads()}']
+        linking = (operation is not None or
+                   (role == 'ld' and not _LINKER_QUERIES.intersection(arguments)))
+        threads = None
+        # The executed linker keeps the slot. A link inside a held slot
+        # leaves the slot and the thread count to the outer link.
+        if linking and link_slots.acquire() is not None:
+            if _uses_lld(record, role, command):
+                threads = [('-Wl,' if role != 'ld' else '') + f'--threads={link_slots.threads()}']
+                command[1:1] = threads
         if not (asan or 'runtime_rpath' in record):
             operation = None
         output = None if operation is None else _link_output(operation)
@@ -630,7 +636,7 @@ def execute(path, role, arguments):
             needed = _needs_runtime(record, output)
             if needed is not None and needed != predicted:
                 retry = compiler_argv(record, role, arguments, runtime_path=needed)
-                retry[1:1] = asan_flags
+                retry[1:1] = asan_flags + (threads or [])
                 status = _run(retry)
         if status == 0 and mark and _checked_asan_output(output, previous):
             status = _run([asan['paxctl'], '+a', os.path.abspath(output)])
