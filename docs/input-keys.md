@@ -45,8 +45,8 @@ the result; they do not decide reuse.
 
 Ports `cross-bulk.sh` applies this rule to each package with one reuse key:
 the recipe digest from evaluated variables, the interfaces of the resolved
-providers and the target ABI. A comment or an unrelated variable in a shared
-makefile rebuilds nothing. A provider that keeps its interface rebuilds no
+providers and the target ABI. A comment in a shared makefile rebuilds
+nothing; its assignments and conditionals are inputs. A provider that keeps its interface rebuilds no
 consumer. The Ports
 [reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/README.md#reuse-key)
 section lists every input.
