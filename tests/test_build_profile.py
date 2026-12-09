@@ -136,7 +136,8 @@ class ProfileFixture(TemporaryCase):
         for path, text in files.items():
             self.write(f'{name}/{path}', text)
         git(root, 'init', '-q')
-        git(root, 'add', '-A')
+        # The fixture owns every input, including makefiles ignored by host Git settings.
+        git(root, 'add', '--force', '--', '.')
         git(root, 'commit', '-q', '-m', 'fixture')
         return root
 
@@ -410,6 +411,7 @@ class BuildProfileTests(ProfileFixture):
         def key():
             return self.nodes(self.plan(profile, kernel_configs=[str(trials)]))['os:kernel:EMBER64_TRIAL']['input_key']
         keys = [key()]
+        self.assertIsNotNone(keys[0], 'the fixture must have a reusable kernel key')
         # Files that the configuration does not include do not change the kernel.
         (trials / 'README.md').write_text('A trial.\n')
         (trials / 'OTHER_TRIAL').write_text('options OTHER\n')
