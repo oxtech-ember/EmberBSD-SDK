@@ -47,8 +47,7 @@ On a fresh macOS host, select these initial providers:
   `automake`, `aclocal`) and the gettext tools (`gettext`, `msgfmt`,
   `msgmerge`, `xgettext`).
 - `--source-tool fetch` and `--source-tool patch`: the shared recipes build
-  the fetch client and nbpatch, the pkgsrc patch tool. GNU patch refuses
-  recipe patches with uneven context lines that nbpatch applies.
+  the fetch client and nbpatch, the pkgsrc patch tool.
 
 Do not select a GNU make. The renderer always declares `gmake` a source
 tool, so every recipe that uses GNU make depends on the Ports `devel/gmake`
