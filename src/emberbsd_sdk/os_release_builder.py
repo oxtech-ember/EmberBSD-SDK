@@ -81,6 +81,7 @@ def flags_for(target, compiler_family=None, x11=False, mk=()):
 
 def gettext_libtool_command(paths, git, target, jobs, compiler_family, host_family):
     """Build the common cross-libtool in the selected OS tool context."""
+    check('pkgsrc-export' in paths, 'gettext profile lacks the pkgsrc export stage')
     command = [paths['python'], '-B', os.path.join(paths['ports'],
                'profiles/common-build-tools/cross/prepare-libtool.py'),
                '--sdk-source', paths['sdk-source'], '--host-prefix', paths['host-prefix'],

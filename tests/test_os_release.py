@@ -692,6 +692,31 @@ class BuilderReleaseTests(TemporaryCase):
         self.assertNotIn('tree-sitter', signature['common_sources'])
         kit.profile_check(profile, receipt['sources']['os']['commit'], profile['product_version'])
 
+    def test_saved_gettext_profile_without_pkgsrc_export_is_rejected(self):
+        options = release_fixture(self.root, 'aarch64')
+        receipt = OSReleaseBuilder(options).run()
+        profile = jsonio.read_json(Path(options['destination']) / 'build-profile.json')
+        saved = profile['sdk_receipt']
+        signature, paths = saved['signature'], saved['paths']
+        paths.update({'gettext-source': '/prepared/gettext', 'pkgsrc-export': '/prepared/pkgsrc-export',
+                      'libxml2-source': '/prepared/xml', 'git': '/usr/bin/git'})
+        for name, package in (('gettext', 'devel/gettext'), ('libxml2', 'textproc/libxml2')):
+            signature['common_sources'][name] = {'format': 'emberbsd-prepared-source', 'version': 1,
+                'package': package, 'tree_sha256': 'a' * 64, 'identity': {'fixture': True}}
+        native = signature['native_toolset']
+        for role in ('gmake', 'pkg-config', 'od', 'msgfmt', 'msgmerge', 'xgettext', 'msginit', 'msgconv', 'msgfilter', 'sed'):
+            native['tools'][role] = native['bundle_root'] + '/bin/' + role
+        from emberbsd_sdk.native_os_routing import native_path
+        signature['environment']['PATH'] = native_path(native)
+        signature['flags'], profile['commands'] = producer_commands('aarch64', paths,
+            signature['host_tools'], receipt['sources']['os']['commit'], profile['source_timestamp'],
+            profile['jobs'], profile['shell'], native, signature['compiler_family'])
+        saved['commands'] = [dict(argv=argv, status='passed', exit_status=0)
+                             for argv in profile['commands']]
+        del paths['pkgsrc-export']
+        with self.assertRaisesRegex(SDKError, 'gettext profile lacks the pkgsrc export stage'):
+            kit.profile_check(profile, receipt['sources']['os']['commit'], profile['product_version'])
+
     def test_profile_rejects_gettext_path_without_source_record(self):
         options = release_fixture(self.root, 'aarch64')
         receipt = OSReleaseBuilder(options).run()
