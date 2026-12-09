@@ -25,7 +25,7 @@ COMPILERS = ('cc', 'cxx', 'cpp')
 LLVM = {'LLVM_MC': 'as', 'LD64_LLD': 'ld', 'DSYMUTIL': 'dsymutil',
         'AR': 'ar', 'RANLIB': 'ranlib', 'NM': 'nm', 'STRIP': 'strip', 'UNAME': 'uname'}
 CMAKE = {'LIBTOOL': 'libtool_darwin', 'INSTALL_NAME_TOOL': 'install_name_tool', 'TAPI': 'llvm_readtapi'}
-BOUND = frozenset((*COMPILERS, 'as', 'ld', 'make', 'gmake', 'sh'))
+BOUND = frozenset((*COMPILERS, 'as', 'ld', 'make', 'sh'))
 MACHO = {'MACHO_OD': 'od', 'MACHO_LIPO': 'lipo', 'MACHO_OTOOL': 'otool'}
 REQUIRED = frozenset((*BOUND, *LLVM.values(), *MACHO.values(), 'pkg_info', 'pkg_admin', 'pkg_add', 'pkg_create'))
 ROLE = re.compile(r'[a-z][a-z0-9_.+-]*\Z')
@@ -334,6 +334,9 @@ def write_makeconf(*, pkgsrc, output, prefix, work_root, distfiles, packages, pk
     _require(all(os.path.normpath(path) == path for path in tools.values()),
              'use normalized absolute tool paths')
     required = REQUIRED | set(early[0].split())
+    # Ports builds GNU make from devel/gmake for every recipe that uses it.
+    _require('gmake' not in tools,
+             'GNU make comes from the Ports devel/gmake tool dependency')
     _require(required <= set(tools), 'missing initial tool roles: ' + ' '.join(sorted(required - set(tools))))
     _require(set(compiler_args) == set(COMPILERS), 'supply each full compiler argument tuple')
     commands = {}
@@ -352,7 +355,7 @@ def write_makeconf(*, pkgsrc, output, prefix, work_root, distfiles, packages, pk
                 commands[role] += ['--start-no-unused-arguments', *extra, '--end-no-unused-arguments']
     _require(all(isinstance(role, str) and ROLE.fullmatch(role) for role in source_tools),
              'invalid source tool role')
-    sources = set(source_tools) | (set(compression[0].split()) - set(tools))
+    sources = set(source_tools) | {'gmake'} | (set(compression[0].split()) - set(tools))
     _require(not sources & set(tools) and not sources & required, 'source and native tool roles overlap')
     sys_mk = Path(makefiles, 'sys.mk').read_text()
     _require(re.search(r'^\.SHELL:\s+name=sh\s+path=' + re.escape(tools['sh']) + r'\s*$', sys_mk, re.M),
@@ -365,13 +368,12 @@ def write_makeconf(*, pkgsrc, output, prefix, work_root, distfiles, packages, pk
     _require(_inside(iconv, sdk), 'native libiconv target escapes the selected SDK')
     regular_file(iconv)
     make = [tools['make'], '-m', makefiles, 'SHELL=' + tools['sh'], 'MAKECONF=' + output]
-    gmake = [tools['gmake'], 'SHELL=' + tools['sh'], 'MAKECONF=' + output]
     utilities = {name: path for name, path in tools.items() if name not in BOUND}
     variables = {'EMBERBSD_DARWIN_HOST_' + name.upper(): _word(value) for name, value in facts.items()}
     variables.update(WRKOBJDIR=os.path.join(work, 'obj'), DISTDIR=_path(distfiles),
                      PACKAGES=_path(packages), LOCALBASE=_path(prefix), PKG_DBDIR=_path(pkgdb),
                      BATCH='yes',
-                     EMBERBSD_DARWIN_MAKE=shlex.join(make), EMBERBSD_DARWIN_GMAKE=shlex.join(gmake),
+                     EMBERBSD_DARWIN_MAKE=shlex.join(make),
                      EMBERBSD_DARWIN_SH=tools['sh'], EMBERBSD_DARWIN_TOOL_PHASE=tool_phase,
                      OSX_SDK_PATH=sdk, EMBERBSD_DARWIN_SDK_VERSION=sdk_version,
                      EMBERBSD_COMPILER_FAMILY=compiler_family,

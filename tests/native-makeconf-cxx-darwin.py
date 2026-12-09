@@ -33,7 +33,7 @@ for role in ('cc', 'cxx', 'cpp'):
     roles[role], commands[role] = words[0], words[1:]
 for name, role in LLVM.items():
     roles[role] = conf['EMBERBSD_DARWIN_' + name]
-for role, name in (('make', 'MAKE'), ('gmake', 'GMAKE'), ('sh', 'SH')):
+for role, name in (('make', 'MAKE'), ('sh', 'SH')):
     roles[role] = shlex.split(conf['EMBERBSD_DARWIN_' + name])[0]
 for role in ('pkg_info', 'pkg_admin', 'pkg_add', 'pkg_create'):
     roles[role] = conf['NATIVE_PKG_' + role[4:].upper() + '_CMD']

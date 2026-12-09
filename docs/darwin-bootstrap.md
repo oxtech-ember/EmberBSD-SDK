@@ -18,7 +18,7 @@ Tools and their script interpreters must resolve inside those roots and match th
 Executable aliases retain their invocation spelling.
 No missing command is found through the ambient PATH.
 
-Required command roles are `cc`, `cxx`, `cpp`, `make`, `gmake`, `sh`, `as`, `ld`,
+Required command roles are `cc`, `cxx`, `cpp`, `make`, `sh`, `as`, `ld`,
 `dsymutil`, `ar`, `ranlib`, `nm`, `strip`, `uname`, `pkg_info`, `pkg_admin`,
 `pkg_add`, `pkg_create`, `od`, `lipo`, and `otool`.
 The three Mach-O tools resolve runtime imports structurally, including
@@ -50,11 +50,11 @@ On a fresh macOS host, select these initial providers:
   the fetch client and nbpatch, the pkgsrc patch tool. GNU patch refuses
   recipe patches with uneven context lines that nbpatch applies.
 
-Command Line Tools GNU make 3.81 cannot evaluate the gettext 1.0 catalog
-rules, so packages lose their message catalogs and fail the PLIST check.
-Select it as `gmake` only for the initial command. Then build `devel/gmake`
-and rerun the renderer with `--tool gmake=PREFIX/bin/gmake` before the
-remaining closure.
+Do not select a GNU make. The renderer always declares `gmake` a source
+tool, so every recipe that uses GNU make depends on the Ports `devel/gmake`
+and runs `PREFIX/bin/gmake` in the same build. The Command Line Tools GNU
+make 3.81 cannot evaluate the gettext 1.0 catalog rules, and the renderer
+rejects a `gmake` role.
 
 Use repeatable `--cc-arg`, `--cxx-arg`, and `--cpp-arg` options for complete compiler arguments.
 Use `--cc-arg=-OPTION` when an argument starts with a dash.
@@ -85,7 +85,6 @@ sed 's|@QUALIFIED_SH@|/absolute/host-pkg-llvm/bin/mksh|' \
 ```
 No historical binding receipt is required. Keep the upstream rules and include tree intact.
 The emitted bmake command retains `-m`, `SHELL`, and `MAKECONF`.
-The emitted GNU make tuple retains its command-line `SHELL` and `MAKECONF`.
 
 `--macos-sdk` supplies native ABI headers and libraries, including `SDKSettings.plist`
 and `usr/lib/libiconv.tbd`. It supplies no build executable.

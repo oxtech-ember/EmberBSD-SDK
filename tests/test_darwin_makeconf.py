@@ -22,7 +22,7 @@ from emberbsd_sdk.darwin_makeconf import write_makeconf, render_variables, _mapp
 FACTS = dict(os='Darwin', cpu='aarch64', kernel_version='25.0.0',
              product_version='26.0', pkgsrc_opsys_version='260000')
 EARLY = 'awk basename cat cut date dirname env expr grep head id pwd sed sort tail tr uname uniq wc'
-ROLES = ('cc cxx cpp make gmake sh as ld dsymutil ar ranlib nm strip '
+ROLES = ('cc cxx cpp make sh as ld dsymutil ar ranlib nm strip '
          'od lipo otool pkg_info pkg_admin pkg_add pkg_create').split() + EARLY.split()
 
 
@@ -67,7 +67,8 @@ class DarwinMakeconfTests(TemporaryCase):
         for variable, role in (('MACHO_OD', 'od'), ('MACHO_LIPO', 'lipo'), ('MACHO_OTOOL', 'otool')):
             self.assertIn(variable + '= ' + self.tools[role] + '\n', data)
         self.assertNotIn('EMBERBSD_NATIVE_CXX_BINDING_RECORD=', data)
-        self.assertIn('EMBERBSD_DARWIN_SOURCE_TOOLS= gunzip gzcat gzip', data)
+        self.assertIn('EMBERBSD_DARWIN_SOURCE_TOOLS= gmake gunzip gzcat gzip', data)
+        self.assertNotIn('GMAKE', data)
         self.assertEqual(result['initial_command'], [self.tools['make'], '-m', self.options['makefiles'],
             'SHELL=' + self.tools['sh'], 'MAKECONF=' + self.options['output'],
             'EMBERBSD_DARWIN_BOOTSTRAP=yes', '-C', self.options['pkgsrc'] + '/devel/bmake', 'build', 'install'])
@@ -251,6 +252,12 @@ class DarwinMakeconfTests(TemporaryCase):
             self.render(tools=tools)
         self.assertFalse(Path(self.options['output']).exists())
         self.assertFalse(Path(self.options['utility_bin']).exists())
+
+    def test_initial_gnu_make_is_rejected_for_the_ports_provider(self):
+        tools = dict(self.tools, gmake=self.tools['make'])
+        with self.assertRaisesRegex(SDKError, 'devel/gmake'):
+            self.render(tools=tools)
+        self.assertFalse(Path(self.options['output']).exists())
 
     def test_returned_environment_drops_inherited_build_overrides(self):
         with patch.dict(os.environ, {'MAKEFLAGS': '-m /outside', 'COMPILER_PATH': '/outside',
