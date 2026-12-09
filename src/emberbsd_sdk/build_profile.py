@@ -615,13 +615,40 @@ def kernel_config(os_root, machine, directories, name):
     return found[0] if found else None
 
 
-def _directory_digest(directory):
-    """SHA256 of the names and bytes of the kernel configurations in DIRECTORY.
-    Its other files, such as a manifest or a README, do not change the kernel."""
-    digest = hashlib.sha256()
-    for path in sorted(Path(directory).iterdir()):
-        if path.is_file() and _CONFIG.match(path.name):
-            digest.update(path.name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+_INCLUDE = re.compile(r'^[ \t]*c?include[ \t]+(?:"([^"\n]*)"|([^\s"]+))', re.M)
+
+
+def _config_digest(path, os_root):
+    """SHA256 of trial kernel configuration PATH and of every file that it
+    includes, found as config(1) finds them: an absolute path as it is, ./NAME
+    from the directory of the including file, any other path from the OS sys
+    directory. The includes of an OS file are OS files, which the OS tree keys."""
+    os_root = Path(os_root).resolve()
+    top = Path(path).resolve()
+    digest, seen = hashlib.sha256(), set()
+
+    def follow(file, name):
+        if file in seen:
+            return
+        seen.add(file)
+        if not file.is_file():
+            digest.update(name.encode() + b'\0missing')
+            return
+        data = file.read_bytes()
+        digest.update(name.encode() + b'\0' + hashlib.sha256(data).digest())
+        if file != top and file.is_relative_to(os_root):
+            return
+        for quoted, bare in _INCLUDE.findall(data.decode(errors='replace')):
+            included = quoted or bare
+            if included.startswith('/'):
+                target = Path(included)
+            elif included.startswith('./'):
+                target = file.parent / included[2:]
+            else:
+                target = os_root / 'sys' / included
+            follow(target.resolve(), included)
+
+    follow(top, top.name)
     return digest.hexdigest()
 
 
@@ -697,8 +724,9 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         # The builder checks the target before the configuration file.
         outputs = kernel_outputs(os_identity['root'], profile['platform']['target'], config)
         path = kernel_config(os_identity['root'], target['machine'], kernel_configs, config)
-        # A configuration outside the OS can include the other configurations of its directory.
-        inputs = release_inputs if path is None else dict(release_inputs, kernel_config=_directory_digest(path.parent))
+        # A configuration outside the OS is keyed by its bytes and the files that it includes.
+        inputs = release_inputs if path is None else dict(release_inputs,
+                                                          kernel_config=_config_digest(path, os_identity['root']))
         node = stage('os:kernel:' + config, dict(stage='kernel', config=config), (), [*KERNEL_TOOLS_FLAGS, *mk],
                      kernel_sources(shared, config), outputs, 'profile os.kernels', inputs)
         if path is not None:

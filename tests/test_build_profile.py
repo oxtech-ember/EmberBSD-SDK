@@ -394,19 +394,35 @@ class BuildProfileTests(ProfileFixture):
         with self.assertRaisesRegex(SDKError, 'prepares devel/bison, not devel/byacc'):
             self.plan()
 
-    def test_a_kernel_configuration_outside_the_os_is_keyed_by_its_directory(self):
+    def test_a_kernel_configuration_outside_the_os_is_keyed_by_the_files_it_includes(self):
         trials = Path(self.root, 'trials')
+        shared = Path(self.root, 'shared')
         trials.mkdir(parents=True)
-        (trials / 'EMBER64_TRIAL').write_text('include "arch/evbarm/conf/EMBER64"\n')
+        shared.mkdir(parents=True)
+        (trials / 'EMBER64_TRIAL').write_text('include "arch/evbarm/conf/EMBER64"\n'
+                                              'include "./std.trial"\n'
+                                              'cinclude "./local.trial"\n')
+        (trials / 'std.trial').write_text(f'include "{shared}/options.common"\n')
+        (shared / 'options.common').write_text('options COMMON\n')
         profile = copy.deepcopy(PROFILE)
         profile['os']['kernels'] = ['EMBER64_TRIAL']
-        before = self.nodes(self.plan(profile, kernel_configs=[str(trials)]))['os:kernel:EMBER64_TRIAL']
+
+        def key():
+            return self.nodes(self.plan(profile, kernel_configs=[str(trials)]))['os:kernel:EMBER64_TRIAL']['input_key']
+        keys = [key()]
+        # Files that the configuration does not include do not change the kernel.
         (trials / 'README.md').write_text('A trial.\n')
-        same = self.nodes(self.plan(profile, kernel_configs=[str(trials)]))['os:kernel:EMBER64_TRIAL']
-        self.assertEqual(before['input_key'], same['input_key'])
-        (trials / 'TRIAL_OPTIONS').write_text('options TRIAL\n')
-        after = self.nodes(self.plan(profile, kernel_configs=[str(trials)]))['os:kernel:EMBER64_TRIAL']
-        self.assertNotEqual(before['input_key'], after['input_key'])
+        (trials / 'OTHER_TRIAL').write_text('options OTHER\n')
+        self.assertEqual(key(), keys[0])
+        # The includes are followed: in the directory, outside it, and a missing
+        # conditional include that appears.
+        for path, text in ((trials / 'std.trial', f'include "{shared}/options.common"\noptions STD\n'),
+                           (shared / 'options.common', 'options COMMON2\n'),
+                           (trials / 'local.trial', 'options LOCAL\n'),
+                           (trials / 'EMBER64_TRIAL', 'include "arch/evbarm/conf/EMBER64"\n')):
+            path.write_text(text)
+            keys.append(key())
+        self.assertEqual(len(set(keys)), 5)
         with self.assertRaisesRegex(SDKError, 'EMBER64_TRIAL is missing: not in the OS for evbarm'):
             self.plan(profile)
         (trials / 'EMBER64').write_text('include "arch/evbarm/conf/GENERIC64"\n')

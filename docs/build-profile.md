@@ -78,8 +78,12 @@ Add the OS checkout and the common Binutils build to the
 trees that the plan uses as they are; the common LLVM source is such an input.
 `kernel_configs` lists local directories of trial kernel configurations. A
 name there must not be the name of an OS configuration. The kernel key binds
-the files of that directory whose names are configuration names, such as
-`EMBER64_TRIAL`, not files with an extension.
+the bytes of the trial configuration and of every file that it includes
+(`include` and `cinclude`), found as `config(1)` finds them: an absolute path,
+`./NAME` from the directory of the including file, any other path from the OS
+`sys` directory. A missing file is in the key as missing. The includes of an
+OS file are OS files, which the OS tree keys. Other files of the directory are
+not in the key.
 
 ```sh
 python3 scripts/packages.py --config /work/client.json profile-plan --profile /work/kernel.json > plan.json
