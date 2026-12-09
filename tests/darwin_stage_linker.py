@@ -14,7 +14,7 @@ import tempfile
 
 p = argparse.ArgumentParser(description=__doc__)
 for name in ('cmake', 'ninja', 'cxx', 'ar', 'ranlib', 'python', 'adapter',
-             'runtime-view', 'lock-root', 'link-context'):
+             'runtime-view'):
     p.add_argument('--'+name, type=Path, required=True)
 p.add_argument('--jobs', type=int, required=True)
 a = p.parse_args()
@@ -41,8 +41,7 @@ add_library(check_module MODULE $<TARGET_OBJECTS:common>)
 ''')
     (source/'common.cpp').write_text('extern "C" int stage_answer() { return 42; }\n')
     (source/'main.cpp').write_text('extern "C" int stage_answer(); int main() { return stage_answer() == 42 ? 0 : 1; }\n')
-    launcher = ';'.join((str(a.python), str(sdk/'scripts/link-launcher.py'),
-        '--lock-root', str(a.lock_root), '--context', str(a.link_context), '--'))
+    launcher = ';'.join((str(a.python), str(sdk/'scripts/link-launcher.py'), '--'))
     cmake = [a.cmake, '-S', source, '-B', build, '-G', 'Ninja',
         '-DCMAKE_MAKE_PROGRAM='+str(a.ninja), '-DCMAKE_CXX_COMPILER='+str(a.cxx),
         '-DCMAKE_AR='+str(a.ar), '-DCMAKE_RANLIB='+str(a.ranlib),

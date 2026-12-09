@@ -190,9 +190,9 @@ qualification.
 
 ## Publish an owned directory
 
-Use the optional [shared linker resource](link-launcher.md) to serialize heavy
-links across independent Darwin build sessions without hiding their processes
-from the outer build controller.
+Use the [shared linker resource](link-launcher.md) to run heavy native links
+in host link slots without hiding their processes from the outer build
+controller. Links through SDK compiler bindings take the same slots.
 
 `emberbsd_sdk.publication` provides `DIRECTORY_PUBLICATION_API = 1`.
 `require_directory_publication()` checks the host and native symbol without

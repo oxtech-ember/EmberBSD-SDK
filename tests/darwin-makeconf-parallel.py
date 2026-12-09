@@ -53,8 +53,7 @@ def main():
         for jobs in (1, 18):
             selected = dict(jobs=jobs, cpu_budget=18)
             if jobs > 1:
-                selected.update(link_python=sys.executable, lock_root=fixture.root / 'work',
-                                heavy_link_context=fixture.root / 'work/heavy-link')
+                selected.update(link_python=sys.executable)
             fixture.render(**selected)
             child = subprocess.run([str(make), '-r', '-f', str(recipe), 'MAKE_JOBS=18', 'build'],
                                    cwd=fixture.root, env=env, text=True, capture_output=True, timeout=30)
@@ -63,7 +62,7 @@ def main():
             assert leaf[0:2] == [str(jobs), '18'], leaf
             assert int(leaf[3]) >= 1, leaf
             if jobs == 18:
-                assert '/scripts/link-launcher.py;--lock-root;' in leaf[2], leaf
+                assert leaf[2].endswith('/scripts/link-launcher.py;--'), leaf
             else:
                 assert leaf[2] == '', leaf
         print('PASS: outer jobs=18 becomes 1 across the real barrier with old config; persisted jobs/budget/launcher survive')

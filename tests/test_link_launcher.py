@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
-"""Native resource exclusion, inherited-session and descendant-drain checks."""
+"""Native link-slot exclusion, inherited-session and descendant-drain checks."""
 
+from contextlib import contextmanager
+import fcntl
 import os
 from pathlib import Path
 import signal
@@ -12,17 +14,36 @@ import unittest
 from unittest.mock import patch
 
 from test_core import TemporaryCase, SDK_SOURCE
-from emberbsd_sdk import link_launcher
+from emberbsd_sdk import link_launcher, link_slots
 from emberbsd_sdk.errors import SDKError
-from emberbsd_sdk.process import ContextLocks
+
+# The launcher with one link slot in the test directory instead of the host's.
+_LAUNCHER = ('import sys; sys.path.insert(0, sys.argv[1]); from emberbsd_sdk import link_slots, link_launcher;'
+             'link_slots.directory = lambda: sys.argv[2]; link_slots.slot_count = lambda: 1;'
+             'raise SystemExit(link_launcher.main(sys.argv[3:]))')
 
 
 @unittest.skipUnless(sys.platform in ('darwin', 'linux', 'netbsd11'), 'native Darwin, Linux and EmberBSD launcher contracts')
 class LauncherTests(TemporaryCase):
+    def setUp(self):
+        super().setUp()
+        self.slots = self.root / 'slots'
+        self.slots.mkdir(mode=0o700)
+        for name, value in (('directory', lambda: str(self.slots)), ('slot_count', lambda: 1)):
+            patcher = patch.object(link_slots, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(os.environ.pop, link_slots.HELD, None)
+
     def argv(self, code, *args):
-        return [sys.executable, '-B', str(SDK_SOURCE / 'scripts/link-launcher.py'),
-                '--lock-root', str(self.root), '--context', str(self.root / 'link'),
+        return [sys.executable, '-B', '-c', _LAUNCHER, str(SDK_SOURCE / 'src'), str(self.slots),
                 '--', sys.executable, '-B', '-c', code, *map(str, args)]
+
+    @contextmanager
+    def held(self):
+        with (self.slots / 'slot-0').open('a') as slot:
+            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
 
     def start(self, code, *args):
         child = subprocess.Popen(self.argv(code, *args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -38,8 +59,11 @@ class LauncherTests(TemporaryCase):
         self.fail('fixture did not become ready')
 
     def unlocked(self):
-        with ContextLocks([str(self.root / 'link')], str(self.root)):
-            pass
+        try:
+            with self.held():
+                pass
+        except BlockingIOError as error:
+            raise SDKError('the link slot is held') from error
 
     def test_stdio_argv_environment_cwd_and_session(self):
         code = ('import os,sys; assert os.getsid(0)==int(sys.argv[1]);'
@@ -56,7 +80,7 @@ class LauncherTests(TemporaryCase):
 
     def test_waiter_does_not_start_until_release(self):
         ready = self.root / 'ready'
-        with ContextLocks([str(self.root / 'link')], str(self.root)):
+        with self.held():
             child = self.start('from pathlib import Path;import sys;Path(sys.argv[1]).write_text("started")', ready)
             time.sleep(.3)
             self.assertIsNone(child.poll())
@@ -68,7 +92,7 @@ class LauncherTests(TemporaryCase):
 
     def test_interrupt_waiter_starts_no_command(self):
         ready = self.root / 'must-not-exist'
-        with ContextLocks([str(self.root / 'link')], str(self.root)):
+        with self.held():
             child = self.start('from pathlib import Path;import sys;Path(sys.argv[1]).touch()', ready)
             time.sleep(.3)
             child.terminate()
@@ -134,7 +158,7 @@ while not Path(sys.argv[1]).exists():time.sleep(.01)
                                 capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 143, result.stderr)
         with self.assertRaises(FileNotFoundError):
-            link_launcher.run(['/no/such/executable'], context=self.root / 'link', lock_root=self.root)
+            link_launcher.run(['/no/such/executable'])
         self.unlocked()
 
     def test_signal_after_spawn_before_child_assignment_drains(self):
@@ -148,8 +172,7 @@ while not Path(sys.argv[1]).exists():time.sleep(.01)
             return child
 
         with patch.object(link_launcher.subprocess, 'Popen', side_effect=after_spawn):
-            code = link_launcher.main(['--lock-root', str(self.root), '--context', str(self.root / 'link'),
-                                       '--', sys.executable, '-c', 'import time;time.sleep(60)'])
+            code = link_launcher.main(['--', sys.executable, '-c', 'import time;time.sleep(60)'])
         self.assertEqual(code, 143)
         self.assertEqual(len(spawned), 1)
         with self.assertRaises(ProcessLookupError):
@@ -165,8 +188,7 @@ while not Path(sys.argv[1]).exists():time.sleep(.01)
             original(group)
 
         with patch.object(link_launcher.LinkGroup, 'stop', cleanup):
-            code = link_launcher.main(['--lock-root', str(self.root), '--context', str(self.root / 'link'),
-                                       '--', sys.executable, '-c', 'pass'])
+            code = link_launcher.main(['--', sys.executable, '-c', 'pass'])
         self.assertEqual(code, 143)
         self.unlocked()
 

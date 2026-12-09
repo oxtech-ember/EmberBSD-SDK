@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import command_directory, elf, jsonio, paths
+from . import command_directory, elf, jsonio, link_slots, paths
 from .errors import SDKError
 
 COMPILER_BINDINGS_API = 3
@@ -43,8 +43,8 @@ _RESPONSE_MAX_WORDS = 1_000_000
 # A binding runs execute() from its own copy of these modules, never from
 # the SDK tree that generated it, so a later checkout cannot change it.
 _SNAPSHOT = 'sdk'
-_SNAPSHOT_MODULES = ('__init__.py', 'command_directory.py', 'compiler_bindings.py', 'elf.py', 'errors.py',
-                     'jsonio.py', 'paths.py', 'publication.py')
+_SNAPSHOT_MODULES = ('__init__.py', 'command_directory.py', 'compiler_bindings.py', 'cpu_capacity.py',
+                     'elf.py', 'errors.py', 'jsonio.py', 'link_slots.py', 'paths.py', 'publication.py')
 
 
 def _words(value):
@@ -580,8 +580,21 @@ def _run(command):
     return status
 
 
+_LINKER_QUERIES = {'--version', '-v', '-V', '--help'}
+
+
+def _uses_lld(record, role, command):
+    if role == 'ld':
+        return os.path.basename(command[0]) == 'ld.lld'
+    return any(word == '-fuse-ld=lld' or (word.startswith('--ld-path=') and word.endswith('/ld.lld'))
+               for word in record.get('link_flags', {}).get(role, ()))
+
+
 def execute(path, role, arguments):
     """Run the selected compiler so its exit status and signals propagate.
+
+    Every link holds a host link slot (link_slots) until it exits; lld links
+    get the slot's thread count.
 
     Other operations replace the adapter process. A link with a bound runtime
     search path runs as a child: if the written ELF output needs a bound
@@ -598,8 +611,13 @@ def execute(path, role, arguments):
                        '-isystem', asan['builtin_include']] if asan else [])
         command[1:1] = asan_flags
         operation = None
-        if asan or ('runtime_rpath' in record and role not in _DIRECT_ROLES):
+        if role in ('cc', 'cxx'):
             operation = _link_words(role, _words(arguments))[0]
+        if (operation is not None or (role == 'ld' and not _LINKER_QUERIES.intersection(arguments))) and \
+                link_slots.acquire() is not None and _uses_lld(record, role, command):
+            command[1:1] = [('-Wl,' if role != 'ld' else '') + f'--threads={link_slots.threads()}']
+        if not (asan or 'runtime_rpath' in record):
+            operation = None
         output = None if operation is None else _link_output(operation)
         mark = asan and output is not None and not {'-shared', '-dynamiclib'}.intersection(operation)
         fix_rpath = 'runtime_rpath' in record and output is not None

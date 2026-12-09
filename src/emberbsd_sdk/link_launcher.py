@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
 # Origin: EmberBSD; AI-assisted shared linker resource control.
-"""Serialize foreground linker groups without leaving the build's session."""
+"""Run a foreground link group in a host link slot without leaving the build's session."""
 
 import argparse
 import os
@@ -11,8 +11,8 @@ import sys
 import time
 
 from .errors import SDKError
-from .paths import canonical_existing, canonical_new, real_directory
-from .process import ContextLocks, SessionInspector, _argv
+from . import link_slots
+from .process import SessionInspector, _argv
 
 LINK_LAUNCHER_API = 1
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -110,28 +110,17 @@ class LinkGroup:
         raise SDKError('linker process group did not drain')
 
 
-def run(argv, *, context, lock_root, interrupted=lambda: None):
+def run(argv, *, interrupted=lambda: None):
     """Inherit argv, cwd, environment and stdio; return the command status."""
     argv = _argv(argv)
-    root = canonical_existing(lock_root)
-    real_directory(root)
-    context = canonical_new(context)
     group = LinkGroup()  # Refuse an unsupported host before lock-file writes.
-    lock = ContextLocks([context], root)
     def check_interrupt():
         number = interrupted()
         if number is not None:
             raise KeyboardInterrupt(number)
 
-    while True:
-        check_interrupt()
-        try:
-            lock.acquire()
-            break
-        except SDKError as exc:
-            if not isinstance(exc.__cause__, BlockingIOError):
-                raise
-            time.sleep(.1)
+    check_interrupt()
+    slot = link_slots.acquire(check_interrupt)
     try:
         try:
             check_interrupt()
@@ -147,19 +136,17 @@ def run(argv, *, context, lock_root, interrupted=lambda: None):
             try:
                 group.stop()
             except (SDKError, OSError) as exc:
-                # Keep the resource fence. The outer producer must reject
+                # Keep the link slot. The outer producer must reject
                 # this run and inspect its owned session before reuse.
-                print(f'link launcher HOLD: {exc}; resource lock retained', file=sys.stderr, flush=True)
+                print(f'link launcher HOLD: {exc}; link slot retained', file=sys.stderr, flush=True)
                 while True:
                     time.sleep(30)
     finally:
-        lock.close()
+        link_slots.release(slot)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--lock-root', required=True)
-    parser.add_argument('--context', required=True)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
@@ -171,8 +158,7 @@ def main(argv=None):
     # entering drainage. Check pending signals only at explicit safe points.
     previous = {number: signal.signal(number, record_interrupt) for number in _SIGNALS}
     try:
-        code = run(command, context=args.context, lock_root=args.lock_root,
-                   interrupted=lambda: pending[0] if pending else None)
+        code = run(command, interrupted=lambda: pending[0] if pending else None)
         if pending:
             return 128 + pending[0]
         return 128 - code if code < 0 else code

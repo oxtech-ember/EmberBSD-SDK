@@ -35,8 +35,6 @@ def main(argv=None):
                         help='positive package build parallelism; default: CPUs available to this process')
     parser.add_argument('--cpu-budget', type=int, action=UniqueOption, help='available CPU budget; defaults to jobs')
     parser.add_argument('--link-python', action=UniqueOption, help='explicit native Python for the shared SDK linker launcher')
-    parser.add_argument('--lock-root', action=UniqueOption, help='existing shared linker lock directory')
-    parser.add_argument('--heavy-link-context', action=UniqueOption, help='shared heavy-link resource path')
     for name in ('include', 'library', 'deployment', 'bindings', 'python'):
         parser.add_argument('--native-cxx-' + name, action=UniqueOption)
     parser.add_argument('--native-cxx-target', action='append', default=[])
@@ -85,7 +83,7 @@ def main(argv=None):
             ldflags=args.ldflag, source_tools=args.source_tool,
             jobs=args.jobs, tool_phase=args.tool_phase or 'full',
             compiler_family=args.compiler_family or 'clang', cpu_budget=args.cpu_budget,
-            link_python=args.link_python, lock_root=args.lock_root, heavy_link_context=args.heavy_link_context,
+            link_python=args.link_python,
             sdk_source=str(source), native_cxx_runtime=runtime,
             native_cxx_bindings=args.native_cxx_bindings, native_cxx_python=args.native_cxx_python)
         print(json.dumps(result, indent=2))
