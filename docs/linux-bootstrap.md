@@ -39,14 +39,16 @@ the transition to the selected native prefix. Keep recipes and version pins ther
    add that Python module. Supply the corresponding development libraries before
    building Python. The [environment description](../cloud-init.json) records the
    common and producer-specific module requirements.
-3. Create one canonical Ports export with explicit Git and patch paths. Reuse
-   the export across source owners through their `--pkgsrc-export` option:
+3. Publish one pkgsrc export stage with explicit Git and patch paths. Reuse
+   it across source owners through their `--pkgsrc-export` option:
 
    ```sh
-   /absolute/python/bin/python3.15 -B /absolute/Ports/scripts/pkgsrc-shared-export.py \
-       /absolute/pkgsrc-export --sdk-source /absolute/EmberBSD-SDK \
+   /absolute/python/bin/python3.15 -B /absolute/Ports/scripts/pkgsrc-export-stage.py \
+       prepare /absolute/stages --sdk-source /absolute/EmberBSD-SDK \
        --git /absolute/bin/git --patch /absolute/bin/patch
    ```
+
+   The command prints the stage directory; its `pkgsrc` child is the tree.
 
 4. Bootstrap pkgsrc with the explicitly selected seed. Follow Ports' distinct
    `--bootstrap-mk-fragment` and installed package configuration inputs. Include
