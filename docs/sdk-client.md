@@ -249,7 +249,12 @@ when its SONAME link `lib*.so.MAJOR` resolves in the new base to a file of the
 same major with an equal or newer minor that declares that SONAME
 (`requires.py`): pkgsrc records
 the full file name, for example `/lib/libc.so.12.224`, while the dynamic linker
-loads the SONAME. A conflicting
+loads the SONAME. A package update
+replaces an installed package file only when its bytes match the MD5 that
+pkg_install recorded and its mode is the mode of the new package version:
+pkg_install records no modes, so another mode can be a local change or a
+mode that the new version of the package changed; either way the update stops
+and names the `chmod` that accepts the package mode. A conflicting
 local file, missing required library, incompatible compiler binding, or active
 build leaves the original installation available.
 The update preserves configured compiler commands and checks their runtime selection.

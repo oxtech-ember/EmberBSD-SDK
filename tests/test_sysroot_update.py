@@ -157,3 +157,30 @@ class SysrootUpdateTests(TemporaryCase):
         library.write_text('local patch')
         with self.assertRaisesRegex(SDKError, 'libfoo'):
             check('usr/pkg/libfoo')
+
+    def test_pkg_add_must_not_lose_a_local_mode_of_original_payload(self):
+        prefix = self.old / 'usr/pkg'
+        db = prefix / 'pkgdb'
+        package = db / 'lib-1'
+        package.mkdir(parents=True)
+        library = prefix / 'libfoo'
+        library.write_text('original')
+        library.chmod(0o644)
+        checksum = hashlib.md5(library.read_bytes(), usedforsecurity=False).hexdigest()
+        (package / '+CONTENTS').write_text(f'@cwd /usr/pkg\nlibfoo\n@comment MD5:{checksum}\n')
+        config = dict(sysroot=str(self.old), target={'arch': 'aarch64'}, prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb')
+
+        def check(mode):
+            captured = self.manifest(self.old)['inventory']
+            final = dict(captured)
+            # pkg_add installs the new payload of libfoo with MODE.
+            final['usr/pkg/libfoo'] = dict(captured['usr/pkg/libfoo'], sha256='0' * 64, mode=mode)
+            sysroot_update.check_local_package_changes(self.old, captured, final, self.before,
+                {'target': config}, {'target': [{'pkgname': 'lib-1'}]}, {'lib-1'}, {db})
+        check(0o644)
+        # The bytes still match the recorded MD5, but the local chmod would be lost.
+        library.chmod(0o600)
+        with self.assertRaisesRegex(SDKError, 'usr/pkg/libfoo: installed mode 0600 differs from the updated '
+                                    'package mode 0644'):
+            check(0o644)
+        check(0o600)

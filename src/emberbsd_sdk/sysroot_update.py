@@ -170,8 +170,16 @@ def check_local_package_changes(old, captured, final, original, repositories, pa
                 continue
             if local['kind'] == 'file' and recorded.startswith('MD5:'):
                 with (old / path).open('rb') as contents:
-                    if hashlib.file_digest(contents, 'md5').hexdigest() == recorded[4:]:
-                        continue
+                    unchanged = hashlib.file_digest(contents, 'md5').hexdigest() == recorded[4:]
+                new = final.get(path)
+                # pkg_install records no file modes: a mode other than that of
+                # the new payload can be a local chmod, which pkg_add would lose.
+                if unchanged and new and new['kind'] == 'file' and new['mode'] != local['mode']:
+                    raise SDKError(f'{path}: installed mode {local["mode"]:04o} differs from the updated package '
+                                   f'mode {new["mode"]:04o}; chmod it to {new["mode"]:04o} to accept the package '
+                                   'mode, then repeat the update')
+                if unchanged:
+                    continue
         raise SDKError(f'{path}: package update conflicts with an installed file or a local change')
 
 
