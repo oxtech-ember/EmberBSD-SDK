@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
-"""The one rule for a package's REQUIRES files: by SONAME, minor at least.
+"""The one rule for a package's REQUIRES files in a target tree.
 
-A versioned shared library lib*.so.MAJOR.MINOR is met by the same library
-directory and major with an equal or newer minor. Every other required file
-must exist. in_target applies the rule to a target tree, in_provided to the
-PROVIDES of selected packages.
+A required file is met when it exists. A versioned shared library
+lib*.so.MAJOR.MINOR is also met by its SONAME link lib*.so.MAJOR when that
+link names a file of the same major with an equal or newer minor that
+declares the SONAME. pkg_add in Ports applies the same rule.
 """
 
 import os
@@ -65,15 +65,19 @@ def in_target(root, name):
 
     pkgsrc records the full file name of each needed shared library, for
     example /lib/libc.so.12.224, while the dynamic linker loads its SONAME
-    libc.so.12. A minor version keeps the ABI of its major version, so the
-    requirement is met when the SONAME link resolves in the target to a file
-    of that major with an equal or newer minor that declares the SONAME.
-    Other files must exist.
+    libc.so.12. The recorded file meets the requirement. The file name does
+    not always give the SONAME (libLLVM.so.23.1 is its own SONAME,
+    libsqlite3.so.3.54.1 declares libsqlite3.so.0), so only the NetBSD form
+    lib*.so.MAJOR.MINOR with the SONAME lib*.so.MAJOR accepts a newer minor:
+    the SONAME link must resolve in the target to a file of that major with
+    an equal or newer minor that declares the SONAME.
     """
+    if target_file(root, name):
+        return True
     path = PurePosixPath(name)
     match = VERSIONED_LIBRARY.fullmatch(path.name)
     if match is None:
-        return target_file(root, name)
+        return False
     stable, required = match.group(1), minor(match.group(2))
     # The file that the dynamic linker loads, resolved inside the target.
     target = resolve_target(root, str(path.parent / stable))
@@ -84,33 +88,6 @@ def in_target(root, name):
         return read_elf_dynamic(target).get('soname') == stable
     except Exception:  # Unreadable or malformed evidence keeps the refusal.
         return False
-
-
-def provided(paths):
-    """Index the PROVIDES file names PATHS for in_provided."""
-    exact, newest = set(paths), {}
-    for name in exact:
-        path = PurePosixPath(name)
-        match = VERSIONED_LIBRARY.fullmatch(path.name)
-        if match is not None:
-            key = (str(path.parent), match.group(1))
-            newest[key] = max(newest.get(key, ()), minor(match.group(2)))
-    return exact, newest
-
-
-def in_provided(name, index):
-    """True when the provided files INDEX (from provided) meet REQUIRES NAME.
-
-    The same rule as in_target over package metadata: a versioned library is
-    met by a provided file of the same directory and major with an equal or
-    newer minor; other files must be provided.
-    """
-    exact, newest = index
-    path = PurePosixPath(name)
-    match = VERSIONED_LIBRARY.fullmatch(path.name)
-    if match is None:
-        return name in exact
-    return newest.get((str(path.parent), match.group(1)), ()) >= minor(match.group(2))
 
 
 def minor(text):

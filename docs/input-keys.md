@@ -51,9 +51,12 @@ consumer. The Ports
 [reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/README.md#reuse-key)
 section lists every input.
 
-A required `lib*.so.MAJOR.MINOR` is met by its SONAME link with the same major
-and an equal or newer minor (`src/emberbsd_sdk/requires.py`, and `pkg_add` in
-Ports).
+A required file is met in a target tree when it exists; a required
+`lib*.so.MAJOR.MINOR` is also met by its SONAME link `lib*.so.MAJOR` naming a
+file of that major with an equal or newer minor (`src/emberbsd_sdk/requires.py`,
+and `pkg_add` in Ports). Release composition matches `REQUIRES` against
+`PROVIDES` exactly: package metadata carries no SONAME, and a file name does
+not always give one (`libexiv2.so.0.29.0` declares `libexiv2.so.29`).
 
 ## Revision is not bookkeeping
 
@@ -76,7 +79,7 @@ The current Ports graph v1 has a single conservative `input_sha256`; it does
 revision already does not affect node input keys. Do not treat a raw recipe hash
 as a proven semantic build key, strip `nbN` from catalog comparisons, or reuse an
 older dependency merely because the upstream version matches. Exact package and
-runtime-closure checks remain, except the SONAME rule above, until the
+runtime-closure checks remain, except the target-tree SONAME rule above, until the
 producing contract supplies verifiable compatible identities. Security patches, headers, static libraries and build
 tools may matter even when an ABI name is unchanged.
 

@@ -353,13 +353,16 @@ class BinaryReleaseTests(BinaryReleaseFixture):
         repo['roots'] = ['net/app']
         self.compose()
 
-    def test_target_requires_newer_minor_provider_is_accepted(self):
+    def test_target_requires_old_soname_is_rejected(self):
+        # PROVIDES carries no SONAME: libexiv2.so.0.29.0 declares
+        # libexiv2.so.29, not the libexiv2.so.28 of 0.28.9.
         repo = self.repository(
             app_options={'extra_build_info': 'REQUIRES=/usr/pkg/lib/libexpat.so.1.13.0\n'},
             lib_options={'extra_build_info': 'PROVIDES=/usr/pkg/lib/libexpat.so.1.13.1\n'})
         repo['sets'] = []
         repo['roots'] = ['net/app']
-        self.compose()
+        with self.assertRaisesRegex(SDKError, 'runtime file absent'):
+            self.compose()
 
     def test_target_requires_older_minor_provider_is_rejected(self):
         repo = self.repository(

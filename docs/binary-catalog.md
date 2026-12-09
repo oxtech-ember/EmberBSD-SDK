@@ -136,11 +136,9 @@ A missing or empty LICENSE is represented in the signed release as SPDX
 [`NOASSERTION`](https://spdx.github.io/spdx-spec/v2.3/package-information/#713-concluded-license-field): no license terms are asserted. This identifier does not grant
 redistribution rights. Declared nonempty LICENSE values are preserved. Duplicate
 or malformed metadata, nonempty NO_BIN_ON_FTP/RESTRICTED and payload size
-exceeding SIZE_PKG are rejected. For target packages, each `/usr/pkg/` REQUIRES path must be met by
-PROVIDES of the package itself or its reachable runtime dependency closure:
-a shared library `lib*.so.MAJOR.MINOR` by the same directory and major with an
-equal or newer minor, any other file by its exact path (`requires.py`, the one
-rule of the SDK).
+exceeding SIZE_PKG are rejected. For target packages, each `/usr/pkg/` REQUIRES path must be present in
+PROVIDES of the package itself or its reachable runtime dependency closure.
+PROVIDES carries no SONAME, so the path must match exactly.
 Requirements outside `/usr/pkg/` belong to the target base and are not verified
 by this package-only check. Declared redistribution checks do not replace
 license review. Target payloads are inspected without extraction: direct little-endian

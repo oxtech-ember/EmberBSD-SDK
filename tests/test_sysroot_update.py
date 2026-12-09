@@ -89,22 +89,17 @@ class SysrootUpdateTests(TemporaryCase):
         self.library('libfixture.so.1.4', soname=b'libfixturX.so.1')
         self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
 
-    def test_the_exact_file_alone_does_not_meet_requires(self):
-        # The loader loads the SONAME link, not the recorded file name.
-        self.library('libfixture.so.1.2')
-        self.library('libfixture.so.1.3')
-        (self.new / 'lib/libfixture.so.1').symlink_to('libfixture.so.1.2')
-        self.assertFalse(requires.in_target(self.new, '/lib/libfixture.so.1.3'))
-
-    def test_provided_files_meet_requires_by_soname_and_minor(self):
-        index = requires.provided(['/usr/pkg/lib/libz.so.1.3', '/usr/pkg/include/zlib.h'])
-        self.assertTrue(requires.in_provided('/usr/pkg/lib/libz.so.1.2', index))
-        self.assertTrue(requires.in_provided('/usr/pkg/lib/libz.so.1.3', index))
-        self.assertFalse(requires.in_provided('/usr/pkg/lib/libz.so.1.4', index))
-        self.assertFalse(requires.in_provided('/usr/pkg/lib/libz.so.2.0', index))
-        self.assertFalse(requires.in_provided('/usr/pkg/lib64/libz.so.1.2', index))
-        self.assertTrue(requires.in_provided('/usr/pkg/include/zlib.h', index))
-        self.assertFalse(requires.in_provided('/usr/pkg/include/zconf.h', index))
+    def test_the_recorded_file_meets_requires(self):
+        # The file name does not always give the SONAME: a library that is its
+        # own SONAME, or a CMake library with another SONAME, is met by the
+        # recorded file; another version of it never is.
+        self.library('libLLVM.so.23.1', soname=b'libLLVM.so.23.1')
+        self.library('libsql.so.3.54.1', soname=b'libsql.so.0')
+        (self.new / 'lib/libsql.so.0').symlink_to('libsql.so.3.54.1')
+        self.assertTrue(requires.in_target(self.new, '/lib/libLLVM.so.23.1'))
+        self.assertTrue(requires.in_target(self.new, '/lib/libsql.so.3.54.1'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libLLVM.so.23.0'))
+        self.assertFalse(requires.in_target(self.new, '/lib/libsql.so.3.54.0'))
 
     def test_the_soname_link_target_decides_the_minor(self):
         # The loader loads what libfixture.so.1 points to, not any newer file nearby.
