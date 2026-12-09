@@ -534,6 +534,7 @@ class BuilderReleaseTests(TemporaryCase):
                     selected = dict(paths)
                     if gettext:
                         selected['gettext-source'] = '/prepared/gettext'
+                        selected['pkgsrc-export'] = '/prepared/pkgsrc-export'
                     flags, commands = producer_commands(target, selected, {}, 'a' * 40, 1,
                         '2', '/host/sh', native, 'clang', base_cxx=True)
                     self.assertIn('EMBER_HOST_ABI_CFLAGS=-isysroot /example/host-sdk', flags)
@@ -622,7 +623,8 @@ class BuilderReleaseTests(TemporaryCase):
         profile = jsonio.read_json(Path(options['destination']) / 'build-profile.json')
         saved = profile['sdk_receipt']
         signature, paths = saved['signature'], saved['paths']
-        paths.update({'gettext-source': '/prepared/gettext', 'libxml2-source': '/prepared/xml',
+        paths.update({'gettext-source': '/prepared/gettext', 'pkgsrc-export': '/prepared/pkgsrc-export',
+                      'libxml2-source': '/prepared/xml',
                       'tree-sitter-source': '/prepared/tree-sitter',
                       'zlib-source': '/prepared/zlib', 'git': '/usr/bin/git'})
         for name, package in (('gettext', 'devel/gettext'), ('libxml2', 'textproc/libxml2'),
@@ -670,7 +672,8 @@ class BuilderReleaseTests(TemporaryCase):
         profile = jsonio.read_json(Path(options['destination']) / 'build-profile.json')
         saved = profile['sdk_receipt']
         signature, paths = saved['signature'], saved['paths']
-        paths.update({'gettext-source': '/prepared/gettext', 'libxml2-source': '/prepared/xml',
+        paths.update({'gettext-source': '/prepared/gettext', 'pkgsrc-export': '/prepared/pkgsrc-export',
+                      'libxml2-source': '/prepared/xml',
                       'git': '/usr/bin/git'})
         for name, package in (('gettext', 'devel/gettext'), ('libxml2', 'textproc/libxml2')):
             signature['common_sources'][name] = {'format': 'emberbsd-prepared-source', 'version': 1,
