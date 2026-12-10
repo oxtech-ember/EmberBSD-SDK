@@ -384,13 +384,12 @@ class ProfileBuildTests(ProfileFixture):
 
     def test_failed_rebuild_does_not_revive_the_old_result(self):
         self.assertEqual(self.build()[0], 0)
-        profile = dict(PROFILE, os=dict(PROFILE['os'], buildinfo='EmberBSD:test-2'))
         failure = self.write('log.fail', '')
         # The builder removes the old outputs, then fails.
         self.write('os/ember/build-kernel.sh', KERNEL.replace('LOG', str(self.log)).replace(
             'out=$1;', 'rm -f "$1/netbsd-$2" "$1/netbsd-$2.img"\nout=$1;'))
         git(self.os, 'commit', '-q', '-am', 'builder removes outputs first')
-        plan = self.plan(profile, state=self.work,
+        plan = self.plan(state=self.work,
                          selected_sources=self.config['selected_sources'])
         with redirect_stderr(io.StringIO()):
             self.assertNotEqual(profile_build.build(plan, work=self.work, command=self.command, ninja=NINJA, jobs=2), 0)

@@ -191,23 +191,20 @@ def validate_profile(value):
     _require(isinstance(compiler, dict) and set(compiler) == {'host', 'target'} and
              compiler['host'] in COMPILERS and compiler['target'] in COMPILERS,
              'profile compiler needs host and target families: clang or gcc')
-    _require(isinstance(system, dict) and set(system) <= {'kernels', 'sets', 'mk', 'buildinfo'},
-             'profile os accepts kernels, sets, mk and buildinfo')
+    _require(isinstance(system, dict) and set(system) <= {'kernels', 'sets', 'mk'},
+             'profile os accepts kernels, sets and mk')
     kernels = _names(system.get('kernels', []), _CONFIG, 'os.kernels')
     sets = _names(system.get('sets', []), _SET, 'os.sets')
     mk = system.get('mk', {})
     _require(isinstance(mk, dict) and all(_MK.match(name) and value in ('yes', 'no') for name, value in mk.items()),
              'profile os.mk maps MK* names to yes or no')
-    buildinfo = system.get('buildinfo', '')
-    _require(isinstance(buildinfo, str) and not any(ord(c) < 32 for c in buildinfo),
-             'profile os.buildinfo must be one line of text')
     _require(kernels or sets, 'profile os selects no kernel and no set')
     _require(isinstance(ports, dict) and set(ports) <= {'sets', 'packages'}, 'profile ports accepts sets and packages')
     _require(not ports.get('sets') and not ports.get('packages'),
              'profile ports must be empty: select Ports roots with --set or --package of the package '
              'client (plan, source-plan or install)')
     return dict(schema=PROFILE_SCHEMA, platform=dict(platform, compiler=dict(compiler)),
-                os=dict(kernels=kernels, sets=sets, mk=dict(sorted(mk.items())), buildinfo=buildinfo),
+                os=dict(kernels=kernels, sets=sets, mk=dict(sorted(mk.items()))),
                 ports={})
 
 
@@ -701,7 +698,6 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
                                dirty=bool(os_identity['dirty'])), *_sdk_files(sdk, OS_MODULES, OS_SCRIPTS)],
                      target=dict(name=profile['platform']['target'], **target),
                      mk=profile['os']['mk'], repro_timestamp=os_identity['time'])
-    release_inputs = dict(os_inputs, buildinfo=profile['os']['buildinfo'])
 
     def stage(node_id, identity, traversals, flags, extra, outputs, reason, inputs):
         needed = planner.required(traversals, flags) if traversals else {}
@@ -725,8 +721,8 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         outputs = kernel_outputs(os_identity['root'], profile['platform']['target'], config)
         path = kernel_config(os_identity['root'], target['machine'], kernel_configs, config)
         # A configuration outside the OS is keyed by its bytes and the files that it includes.
-        inputs = release_inputs if path is None else dict(release_inputs,
-                                                          kernel_config=_config_digest(path, os_identity['root']))
+        inputs = os_inputs if path is None else dict(os_inputs,
+                                                     kernel_config=_config_digest(path, os_identity['root']))
         node = stage('os:kernel:' + config, dict(stage='kernel', config=config), (), [*KERNEL_TOOLS_FLAGS, *mk],
                      kernel_sources(shared, config), outputs, 'profile os.kernels', inputs)
         if path is not None:
@@ -739,8 +735,6 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
                  'profile os.sets needs the aarch64 target and Clang: the plan uses the aarch64-sysroot release')
         _require(sorted(profile['os']['sets']) == names,
                  'profile os.sets must be ' + ', '.join(names) + ': the OS release builder makes them together')
-        _require(not profile['os']['buildinfo'],
-                 'profile os.sets does not accept os.buildinfo yet: the OS release builder sets BUILDINFO itself')
         owned = {'MKCXX', 'MKLIBCXX', 'MKLLVM', 'MKLLVMRT', 'MKX11', 'MKREPRO'} & set(profile['os']['mk'])
         _require(not owned, 'profile os.sets does not accept ' + ', '.join(sorted(owned)) +
                  ': the release builder sets the C++ and LLVM runtime, X11 and reproducible build options')
@@ -753,7 +747,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         # requires them (release.select of ember/shared-sources.json).
         # The release builder also reads the Ports producers and names the OS commit.
         ports_identity = planner.checkouts('ports')
-        sets_inputs = dict(release_inputs, os_commit=os_identity['commit'], git=[*release_inputs['git'],
+        sets_inputs = dict(os_inputs, os_commit=os_identity['commit'], git=[*os_inputs['git'],
             *_sdk_files(sdk, SETS_MODULES),
             *_git_paths(ports_identity, 'ports', PORTS_RELEASE_PATHS)])
         stage('os:sets', dict(stage='sets', sets=profile['os']['sets']), prepared_sources.RELEASE_TRAVERSALS,

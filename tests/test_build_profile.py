@@ -269,13 +269,12 @@ class BuildProfileTests(ProfileFixture):
         with self.assertRaisesRegex(SDKError, 'prepared-source-current.py: recipe of x is unknown'):
             self.plan()
 
-    def test_buildinfo_rekeys_the_kernel_but_not_the_tools(self):
-        before = self.nodes(self.plan())
+    def test_profile_does_not_select_the_kernel_buildinfo(self):
+        # ember/build-kernel.sh records the revision of its own Git checkout.
         profile = copy.deepcopy(PROFILE)
         profile['os']['buildinfo'] = 'EmberBSD:test-1'
-        after = self.nodes(self.plan(profile))
-        self.assertEqual(before['os:tools']['input_key'], after['os:tools']['input_key'])
-        self.assertNotEqual(before['os:kernel:EMBER64']['input_key'], after['os:kernel:EMBER64']['input_key'])
+        with self.assertRaisesRegex(SDKError, 'profile os accepts kernels, sets and mk'):
+            self.plan(profile)
 
     def test_changed_producer_files_force_a_build_and_are_named(self):
         self.write('ports/scripts/source-inputs/heimdal/source.py', "PACKAGE = 'security/heimdal'\n# local\n")
@@ -334,12 +333,11 @@ class BuildProfileTests(ProfileFixture):
         sets = self.nodes(self.plan(profile))['os:sets']
         self.assertNotIn('source:EMBER_LIBEDIT_SOURCE', sets['dependencies'])
 
-    def test_sets_are_the_release_sets_without_buildinfo_and_cxx_options(self):
-        # The OS release builder makes base, comp and etc together, sets
-        # BUILDINFO itself and has the C++ runtime of LLVM.
+    def test_sets_are_the_release_sets_without_cxx_options(self):
+        # The OS release builder makes base, comp and etc together and has
+        # the C++ runtime of LLVM.
         for change, message in (
                 (dict(sets=['base', 'etc']), 'os.sets must be base, comp, etc'),
-                (dict(sets=['base', 'comp', 'etc'], buildinfo='EmberBSD:test-1'), 'os.buildinfo'),
                 (dict(sets=['base', 'comp', 'etc'], mk={'MKCXX': 'no', 'MKX11': 'yes'}), 'accept MKCXX, MKX11:')):
             profile = copy.deepcopy(PROFILE)
             profile['os'].update(change)

@@ -18,7 +18,7 @@ come from the client configuration. Start from an example:
 {
   "schema": "emberbsd.build-profile.v1",
   "platform": {"target": "aarch64", "compiler": {"host": "clang", "target": "clang"}},
-  "os": {"kernels": ["EMBER64"], "sets": [], "mk": {}, "buildinfo": ""},
+  "os": {"kernels": ["EMBER64"], "sets": [], "mk": {}},
   "ports": {}
 }
 ```
@@ -37,9 +37,7 @@ come from the client configuration. Start from an example:
   accepts targets and configurations that the OS builder accepts. `os.sets`
   names installation sets: the OS release builder makes `base`, `comp` and
   `etc` together, so the plan accepts exactly these three, for the aarch64
-  target with Clang (the `aarch64-sysroot` release). With sets, the plan
-  refuses `os.buildinfo` for now: the release builder sets `BUILDINFO` (from
-  the OS commit) itself.
+  target with Clang (the `aarch64-sysroot` release).
   `os.mk` maps `MK*` options to `yes` or `no`. The plan refuses a name that
   no file of the OS `share/mk` has: make ignores such a name, but the changed
   options would build all again in new directories. For OS sets, the LLVM
@@ -51,7 +49,9 @@ come from the client configuration. Start from an example:
   build of a new set of options also builds the LLVM stages. The objects of
   each set of options are kept for the next build. Its receipt is for this
   profile build only: release finalization and target acceptance refuse it.
-  `os.buildinfo` is the release metadata that the kernel records (`BUILDINFO`).
+  The kernel records `EmberBSD:` and the revision of its own OS Git checkout
+  in `kern.buildinfo`; `ember/build-kernel.sh` derives it and refuses a
+  caller `BUILDINFO`.
   Select at least one kernel or set.
 - Use `"ports": {}` or empty `sets` and `packages` lists. To select Ports
   roots, pass `--set` or `--package` to the package client's `plan`,
@@ -161,7 +161,7 @@ The plan has these nodes:
   Commit such edits first.
 - `os:tools`, `os:kernel:<config>` and `os:sets` bind the OS Git tree,
   target, make flags, `MK*` options and `MKREPRO_TIMESTAMP` (the commit
-  time). Kernels and sets also bind `os.buildinfo`. The plan lists the Git
+  time). The plan lists the Git
   object and file mode of each SDK runner or shared module used by these
   stages. Sets additionally bind the release, sysroot and LLVM producers.
   When a producer starts using another SDK file, add it to its group in
@@ -235,7 +235,7 @@ its incremental builder on each run.
   or reuses the tools.
 - `os:kernel:<config>` runs `ember/build-kernel.sh WORK/kernels CONFIG` with
   the selected host prefix, target toolchain, Binutils, prepared sources,
-  `MKREPRO_TIMESTAMP` and `BUILDINFO` of the plan. OS stages share one Ninja
+  `MKREPRO_TIMESTAMP` of the plan. OS stages share one Ninja
   pool of depth 1; `build.sh` runs the jobs that the stage took from the
   jobserver.
 - `os:sets` runs the OS release builder (`OSReleaseBuilder`, the code of

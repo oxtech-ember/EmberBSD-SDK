@@ -297,8 +297,6 @@ def run_node(work, node_id, key, config):
                    EMBER_KERNEL_TARGET=plan['profile']['platform']['target'],
                    EMBER_HOST_BFD_CONFIG=config['host_bfd_config'],
                    MKREPRO_TIMESTAMP=str(node['inputs']['repro_timestamp']))
-        if plan['profile']['os']['buildinfo']:
-            env['BUILDINFO'] = plan['profile']['os']['buildinfo']
         sources = [item for item in nodes['os:tools']['dependencies'] + node['dependencies']
                    if item.startswith('source:')]
         for item in sorted(set(sources)):
