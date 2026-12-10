@@ -19,7 +19,7 @@ import tarfile
 import tempfile
 
 from .elf import read_elf_dynamic
-from .darwin_runtime import read_macho_runtime
+from .darwin_runtime import read_macho_object_loads, read_macho_runtime
 from .errors import SDKError
 from .package_install import _relative, inspect_install_paths, install_paths
 from .paths import open_regular, verify_stable
@@ -226,6 +226,7 @@ Missing or unsupported evidence leaves the original strict guard in force.
 
 _ELF_MAGIC = b'\x7fELF'
 _MACHO_MAGIC = b'\xcf\xfa\xed\xfe'
+_MH_OBJECT = 1
 # Other Mach-O forms (32-bit, byte-swapped, universal) are not read here.
 _OTHER_MACHO = (b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
                 b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
@@ -235,15 +236,20 @@ def _loads(path, config):
     """Return the library names that the ELF or Mach-O file PATH loads, or None."""
     stream, before = open_regular(path)
     with stream:
-        magic = stream.read(4)
+        head = stream.read(16)
     verify_stable(path, before)
+    magic = head[:4]
     if magic == _ELF_MAGIC:
         return read_elf_dynamic(path).get('needed') or []
     if magic == _MACHO_MAGIC:
         host = config.get('host', {})
         if host.get('os') != 'Darwin':
             raise SDKError('Mach-O consumer requires a Darwin host repository')
-        image = read_macho_runtime(path, {'cpu': host.get('arch')})
+        cpu = {'cpu': host.get('arch')}
+        if struct.unpack_from('<I', head.ljust(16, b'\0'), 12)[0] == _MH_OBJECT:
+            # A relocatable object is linked into an image later, not loaded by dyld.
+            return read_macho_object_loads(path, cpu)
+        image = read_macho_runtime(path, cpu)
         return [item['name'] for item in image['loads'] + image['implicit_loads']]
     if magic in _OTHER_MACHO:
         raise SDKError('unsupported Mach-O consumer format')

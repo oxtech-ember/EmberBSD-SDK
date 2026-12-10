@@ -82,13 +82,15 @@ class _File:
         return data
 
 
-def _macho(read, host, *, cached=False, executable=False, bundle=False, relative=False):
+def _macho(read, host, *, cached=False, executable=False, bundle=False, relative=False, obj=False):
+    # OBJ reads a relocatable object (MH_OBJECT): it has no UUID, install name or
+    # build platform, and it is refused when it carries linker options or bitcode.
     header = read(0, 32)
     magic, cpu, subtype, kind, count, size, flags, reserved = struct.unpack('<8I', header)
     expected = {'arm64': 0x100000c, 'aarch64': 0x100000c,
                 'x86_64': 0x1000007, 'amd64': 0x1000007}.get(host['cpu'])
     _require(magic == 0xfeedfacf and expected is not None and cpu == expected and
-             kind == (2 if executable else 8 if bundle else 6), 'expected a native Darwin Mach-O image')
+             kind == (1 if obj else 2 if executable else 8 if bundle else 6), 'expected a native Darwin Mach-O image')
     _require(not cached or flags & 0x80000000, 'image is not marked as a cached dylib')
     _require(0 < count <= 8192 and 8 * count <= size <= 4 * 1024 * 1024,
              'invalid Mach-O load command extent')
@@ -141,6 +143,10 @@ def _macho(read, host, *, cached=False, executable=False, bundle=False, relative
             address, vm_size, file_offset, file_size, max_prot, init_prot, sections, segment_flags = \
                 struct.unpack_from('<4Q4I', data, 24)
             _require(length == 72 + sections * 80, 'invalid Mach-O segment extent')
+            if obj:
+                _require(name != '__LLVM' and not any(
+                    data[72 + index * 80:88 + index * 80].rstrip(b'\0') == b'__bitcode'
+                    for index in range(sections)), 'Mach-O object contains bitcode')
             if file_size > vm_size:
                 # Go's internal linker puts DWARF bytes on disk without mapping them.
                 _require(not cached and name == '__DWARF' and vm_size == 0 and
@@ -162,6 +168,8 @@ def _macho(read, host, *, cached=False, executable=False, bundle=False, relative
                     file_offset=file_offset, file_size=file_size))
         elif command == 0x27:
             raise SDKError('embedded dyld environment commands are not supported')
+        elif command == 0x2d and obj:
+            raise SDKError('Mach-O object records libraries for the linker')
         elif command == 0x32:
             _require(length >= 24, 'truncated Mach-O build version')
             platform, minimum, sdk, tools = struct.unpack_from('<4I', data, 8)
@@ -178,6 +186,9 @@ def _macho(read, host, *, cached=False, executable=False, bundle=False, relative
         elif command not in _OTHER_COMMANDS:
             raise SDKError(f'unsupported Mach-O load command: {command:#x}')
         position += length
+    if obj:
+        _require(position == size and not result['lazy_info'], 'invalid Mach-O object load commands')
+        return result
     _require(position == size and result['uuid'] is not None and result['segments'],
              'incomplete Mach-O identity or segments')
     _require(executable or bundle or result['install_name'] is not None, 'dylib has no install name')
@@ -206,6 +217,17 @@ def read_macho_runtime(path, host):
         result = _macho(source.read, host, executable=kind == 2, bundle=kind == 8, relative=True)
         _require(not result['lazy_info'], 'runtime packaging does not support lazy dylib tables')
         return result
+
+
+def read_macho_object_loads(path, host):
+    """Return the libraries a relocatable Mach-O object names in dylib load commands.
+
+    An object with a linker option, bitcode or an unknown load command is refused.
+    """
+    with ExitStack() as stack:
+        source = _File(path, stack)
+        result = _macho(source.read, host, relative=True, obj=True)
+        return [item['name'] for item in result['loads']]
 
 
 def _lazy_loads(image, read, symbol_bytes):

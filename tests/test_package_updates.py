@@ -126,6 +126,50 @@ class PackageUpdateTests(unittest.TestCase):
                     else:
                         self.check([self.package('lib-2')], {'lib-1', 'consumer-1'})
 
+    def test_macho_object_in_consumer_is_read_for_dylib_loads(self):
+        # python315 on Darwin ships config-3.15/python.o, a relocatable object
+        # with a segment, a build version, a symbol table and no UUID.
+        def command(kind, payload=b''):
+            return struct.pack('<II', kind, 8 + len(payload)) + payload
+
+        def section(name, segment):
+            return struct.pack('<16s16s2Q8I', name, segment, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+        def obj(extra=(), sections=()):
+            segment = struct.pack('<II16s4Q4I', 0x19, 72 + 80 * len(sections), b'',
+                                  0, 0, 0, 0, 7, 7, len(sections), 0) + b''.join(sections)
+            commands = [segment, struct.pack('<6I', 0x32, 24, 1, 0x10000, 0x10000, 0),
+                        command(2, bytes(16)), command(0xb, bytes(72))]
+            commands += [command(kind, payload) for kind, payload in extra]
+            data = b''.join(commands)
+            return struct.pack('<8I', 0xfeedfacf, 0x100000c, 0, 1, len(commands), len(data), 0x2000, 0) + data
+
+        def dylib(name):
+            text = name.encode() + b'\0'
+            return struct.pack('<IIII', 24, 0, 0x10000, 0x10000) + text.ljust((len(text) + 7) // 8 * 8, b'\0')
+
+        removed = '@loader_path/../lib/libexample.1.0.dylib'
+        cases = (('no loads', obj(), False),
+                 ('load of another library', obj([(0xc, dylib('/usr/lib/libSystem.B.dylib'))]), False),
+                 ('load of the removed library', obj([(0xc, dylib(removed))]), True),
+                 ('linker option', obj([(0x2d, b'\0' * 8)]), True),
+                 ('unknown command', obj([(0x7f, b'\0' * 8)]), True),
+                 ('bitcode section', obj(sections=[section(b'__bitcode', b'__LLVM')]), True))
+        for label, data, refused in cases:
+            with self.subTest(label):
+                self.setUp()
+                self.cfg['host'] = {'os': 'Darwin', 'arch': 'arm64', 'abi': 'native', 'runtime': 'native'}
+                self.installed('lib-1', providers=('lib/libexample.1.0.dylib', 'lib/libexample.1.dylib'),
+                               dependents=('consumer-1',))
+                self.consumer_files('consumer-1', {'lib/config/python.o': data})
+                self.replacement_archive('lib-2', providers=('lib/libexample.1.1.dylib', 'lib/libexample.1.dylib'))
+                with patch('emberbsd_sdk.package_updates._matches', return_value=True):
+                    if refused:
+                        with self.assertRaisesRegex(SDKError, 'removes library providers'):
+                            self.check([self.package('lib-2')], {'lib-1', 'consumer-1'})
+                    else:
+                        self.check([self.package('lib-2')], {'lib-1', 'consumer-1'})
+
     def coordinated_batch(self, *, successor_depends=('lib-2{,nb*}',), successor_first=False,
                           successor=True):
         """lib-1 -> lib-2 while consumer-1 pins lib-1 exactly; consumer-2 may follow."""
