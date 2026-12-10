@@ -128,8 +128,13 @@ If a compatible bmake closure is not installed, run that command with the
 returned environment and ordinary process failure handling. It builds and installs
 `devel/bmake` and its dependencies through the shared recipes. If the first
 pkgsrc bootstrap already installed compatible bmake, makefiles and mksh, reuse
-them instead. If their `bootstrap-mk-files` lacks the Darwin builtin helper,
-replace that package using its ordinary recipe. Follow the Ports
+them instead. A prefix installed from an earlier binary SDK can hold a package
+older than the Ports profile requires: `bootstrap-mk-files` without the Darwin
+builtin helper, or `pkg_install` below the revision the foundation pins.
+A dependency install does not upgrade an installed package; `pkg_add` stops
+with `A different version of ... is already installed`. Replace each such
+package first using its ordinary recipe and the returned environment, for example
+`bmake ... -C /absolute/pkgsrc/pkgtools/pkg_install replace`. Follow the Ports
 [make handoff](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/bootstrap/README.md#make-handoff).
 
 The returned environment sets `PATH_SEPARATOR` to the native Python `os.pathsep`.
