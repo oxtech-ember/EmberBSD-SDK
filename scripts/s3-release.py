@@ -42,6 +42,8 @@ def main(argv=None):
                                  help='refuse a changed current before uploading; SHA256 of current.p7m, or absent for an empty repository')
             command.add_argument('--reuse-current', action='store_true',
                                  help='reuse exact missing records from authenticated current (requires --expected-current)')
+            command.add_argument('--retire-os-set', action='append', default=[], metavar='PROFILE:ID=SHA256',
+                                 help='remove an exact detached legacy OS archive in a separate publication')
             command.add_argument('--withdraw-artifact', action='append', default=[], metavar='ID=SHA256',
                                  help='withdraw an exact current package or bootstrap and remove its object')
             command.add_argument('--previous-channel-time', type=int,
@@ -74,11 +76,19 @@ def main(argv=None):
                     if not separator or not artifact_id or not digest or artifact_id in withdrawals:
                         parser.error('--withdraw-artifact requires unique ID=SHA256 values')
                     withdrawals[artifact_id] = digest
+                retirements = {}
+                for value in args.retire_os_set:
+                    profile, _, spec = value.partition(':')
+                    artifact_id, _, digest = spec.partition('=')
+                    if not profile or not artifact_id or not digest or artifact_id in retirements:
+                        parser.error('--retire-os-set requires unique PROFILE:ID=SHA256 values')
+                    retirements[artifact_id] = (profile, digest)
                 value = publish_release(crypto, store, public, args.release, identity, args.trust_root,
                                         prefix=args.prefix, ttl=args.ttl, refresh=args.refresh,
                                         previous_channel_time=args.previous_channel_time,
                                         expected_current=args.expected_current,
-                                        reuse_current=args.reuse_current, withdrawals=withdrawals)
+                                        reuse_current=args.reuse_current, withdrawals=withdrawals,
+                                        retire_os_sets=retirements)
             elif args.command == 'check-package-names':
                 value = check_package_names(crypto, store, public, args.repository, args.state,
                                             args.trust_root, prefix=args.prefix, history=args.history)

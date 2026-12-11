@@ -147,15 +147,28 @@ nonempty `.tar.xz` leaf `os-set` with the same target. The descriptor record's `
 exactly those IDs. Unknown fields and roles are errors.
 
 For publication, stage the small descriptor file and add its record to the
-complete merged draft. Set `unpacked_size` to its byte length. Keep existing
-members' complete records. Use the [sparse publication procedure](s3-distribution.md#publish)
+complete merged draft. Set `unpacked_size` to its byte length. Use the
+[sparse publication procedure](s3-distribution.md#publish)
 to seal with `--reuse-current CURRENT_RELEASE.p7m` and publish with
 `--reuse-current --expected-current CURRENT_POINTER_SHA256`. This reuses
 the verified OS archives without rebuilding or uploading them. The SDK rejects
 a generation regression and changes to a descriptor or its member records
-under the same generation. For a new generation, update the descriptor, its
-filename and its signed dependency list together. Publish a current compatible
-client before enabling [profile downloads](sdk-client.md#download-an-os-update-for-the-installed-profile).
+under the same generation.
+
+Keep one current `boot`, `base`, `etc` and optional `comp` archive per profile.
+For a new generation, update the descriptor, filename and signed dependency list
+together. Use `emberbsd_sdk.os_update.retired_members(previous, candidate)` with
+the authenticated previous and proposed inventories, each a dictionary from
+artifact ID to artifact record. Exclude the returned leaves from the draft
+before sealing it. This removes displaced members of the previous descriptor's
+signed `depends` only when no retained artifact references them. Keep shared
+members and unrelated records. The publisher rejects a signed candidate that
+still includes a displaced, unreferenced member of the previous generation.
+
+For already detached archives, use the
+[one-time migration procedure](s3-distribution.md#migrate-detached-os-archives).
+Publish a current compatible client before enabling
+[profile downloads](sdk-client.md#download-an-os-update-for-the-installed-profile).
 
 ### Prepare a transition from the former FFS updater
 

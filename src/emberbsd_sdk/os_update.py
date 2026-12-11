@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .errors import SDKError
 from .jsonio import loads_json
-from .release_catalog import _COMMIT, _SLUG, _integer, _object, _pattern, local_artifact
+from .release_catalog import _COMMIT, _SHA256, _SLUG, _integer, _object, _pattern, local_artifact
 from .release_signing import read_bytes
 
 
@@ -30,6 +30,13 @@ def descriptor_generation(record):
     return generation
 
 
+def _is_member(member, descriptor):
+    return (member is not None and member['kind'] == 'os-set' and
+            member['target'] == descriptor['target'] and not member['depends'] and
+            not member['id'].startswith(PREFIX) and member['size'] > 0 and
+            member['path'].endswith('.tar.xz'))
+
+
 def read_descriptor(data, record, artifacts):
     generation = descriptor_generation(record)
     value = loads_json(data, max_bytes=MAX_DESCRIPTOR)
@@ -46,13 +53,54 @@ def read_descriptor(data, record, artifacts):
     for role, member_id in sets.items():
         _pattern(member_id, _SLUG, 'OS update member ID')
         member = artifacts.get(member_id)
-        if (member is None or member['kind'] != 'os-set' or member['target'] != record['target'] or
-                member['depends'] or member_id.startswith(PREFIX) or not member['size'] or
-                not member['path'].endswith('.tar.xz')):
+        if not _is_member(member, record):
             raise SDKError(f'OS update {role} must select a nonempty .tar.xz leaf OS set with the descriptor target')
     if len(set(sets.values())) != len(sets) or set(sets.values()) != set(record['depends']):
         raise SDKError('OS update roles must exactly match the distinct descriptor dependencies')
     return value
+
+
+def retired_members(previous, candidate):
+    """Find superseded OS leaves in two inventories indexed by artifact ID."""
+    retired = set()
+    for name, prior in previous.items():
+        if not name.startswith(PREFIX) or name not in candidate:
+            continue
+        current = candidate[name]
+        if (prior['target'] != current['target'] or
+                descriptor_generation(current) <= descriptor_generation(prior)):
+            continue
+        for member in prior['depends']:
+            if _is_member(previous.get(member), prior):
+                retired.add(member)
+    # Other profiles and non-OS artifacts can share these leaves.
+    for record in candidate.values():
+        retired.difference_update(record['depends'])
+    return retired
+
+
+def check_detached_sets(previous, candidate, requested, *, retry):
+    """Allow only an exact, metadata-only removal of detached legacy sets."""
+    old = {item['id']: item for item in previous['artifacts']}
+    referenced = {name for item in old.values() for name in item['depends']}
+    for name, (profile, digest) in requested.items():
+        _pattern(name, _SLUG, 'OS set ID')
+        _pattern(profile, _SLUG, 'OS profile')
+        _pattern(digest, _SHA256, 'OS set SHA256')
+        descriptor = old.get(PREFIX + profile)
+        if descriptor is None:
+            raise SDKError(f'unknown OS profile: {profile}')
+        descriptor_generation(descriptor)
+        if retry and name not in old:
+            # The exact signed candidate is already current. Only cleanup remains.
+            continue
+        item = old.get(name)
+        if (name in referenced or not _is_member(item, descriptor) or
+                item['sha256'] != digest):
+            raise SDKError(f'expected an unreferenced OS archive with matching target and SHA256: {name}')
+    retained = [item for name, item in old.items() if name not in requested]
+    if candidate['sources'] != previous['sources'] or candidate['artifacts'] != retained:
+        raise SDKError('OS set retirement must preserve all other records and sources')
 
 
 def check_publication(release, directory, previous=None, *, inherited=()):
@@ -74,3 +122,8 @@ def check_publication(release, directory, previous=None, *, inherited=()):
         if name not in inherited:
             data = read_bytes(local_artifact(directory, record['path']), MAX_DESCRIPTOR)
             read_descriptor(data, record, artifacts)
+    retired = retired_members(old, artifacts)
+    retained = retired.intersection(artifacts)
+    if retained:
+        raise SDKError(f'remove superseded OS sets from the draft: {sorted(retained)}')
+    return retired

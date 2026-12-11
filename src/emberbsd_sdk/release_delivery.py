@@ -160,7 +160,8 @@ def _clean_current(store, prefix, keep):
 
 def publish_release(crypto, store, public, envelope_path, identity, trust,
                     *, prefix='', ttl=7 * 86400, refresh=False, previous_channel_time=None,
-                    expected_current=None, reuse_current=False, withdrawals=None, publisher_lock_interval=None):
+                    expected_current=None, reuse_current=False, withdrawals=None, publisher_lock_interval=None,
+                    retire_os_sets=None):
     if type(ttl) is not int or ttl <= 0:
         raise SDKError('channel lifetime must be a positive number of seconds')
     if expected_current is not None and expected_current != 'absent':
@@ -170,6 +171,8 @@ def publish_release(crypto, store, public, envelope_path, identity, trust,
     withdrawals = {} if withdrawals is None else dict(withdrawals)
     if withdrawals and (not reuse_current or expected_current in (None, 'absent')):
         raise SDKError('withdrawals require --reuse-current and an existing --expected-current')
+    if retire_os_sets and (not reuse_current or expected_current in (None, 'absent') or withdrawals or refresh):
+        raise SDKError('retire OS sets separately with --reuse-current and an existing --expected-current')
     envelope_path = Path(envelope_path)
     envelope = read_bytes(envelope_path)
     if reuse_current:
@@ -195,12 +198,12 @@ def publish_release(crypto, store, public, envelope_path, identity, trust,
     with _publisher_lock(store, prefix, release_sha256, publisher_lock_interval):
         return _publish_current(crypto, store, public, envelope_path, envelope, release,
                                 base, identity, trust, prefix, ttl, refresh, previous_channel_time,
-                                expected_current, reuse_current, withdrawals, catalogs)
+                                expected_current, reuse_current, withdrawals, catalogs, retire_os_sets)
 
 
 def _publish_current(crypto, store, public, envelope_path, envelope, release, base,
                      identity, trust, prefix, ttl, refresh, previous_channel_time, expected_current,
-                     reuse_current, withdrawals, catalogs):
+                     reuse_current, withdrawals, catalogs, retire_os_sets):
     release_key = _key(prefix, base + '/release.p7m')
     reference = dict(id=release['release_id'], path=base + '/release.p7m', **_digest(envelope))
     channel_key = _key(prefix, 'current.p7m')
@@ -268,11 +271,17 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
     if reuse_current:
         reusable_ids = _verify_sparse_local(crypto, release, previous_release, envelope_path.parent, trust,
                                             withdrawn_ids)
-        _require_current_coverage(release, previous_release, declared)
     else:
         reusable_ids = set()
+    retired = set()
     if has_os_updates:
-        os_update.check_publication(release, envelope_path.parent, previous_release, inherited=reusable_ids)
+        retired = os_update.check_publication(release, envelope_path.parent, previous_release,
+                                              inherited=reusable_ids)
+    if retire_os_sets:
+        os_update.check_detached_sets(previous_release, release, retire_os_sets, retry=current_retry)
+        retired.update(retire_os_sets)
+    if reuse_current:
+        _require_current_coverage(release, previous_release, declared, retired)
     keep = {release_key}
     reused = []
     uploads = []
@@ -372,9 +381,11 @@ def _slot(artifact):
     return artifact['id'], role, platform.casefold()
 
 
-def _require_current_coverage(candidate, current, withdrawals):
+def _require_current_coverage(candidate, current, withdrawals, retired):
     slots = {_slot(item) for item in candidate['artifacts']}
     for item in current['artifacts']:
+        if item['id'] in retired:
+            continue
         if item['kind'] == 'bootstrap' and (item['id'], item['sha256']) in withdrawals:
             continue
         if _slot(item) not in slots:

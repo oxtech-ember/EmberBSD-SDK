@@ -40,6 +40,15 @@ After switching `current.p7m`, the publisher deletes obsolete packages, previous
 metadata and abandoned upload files under its `current/` prefix. Only the
 current set remains. Objects outside that prefix are never swept.
 
+An OS profile selects one current `boot`, `base`, `etc` and optional `comp`
+archive. Prepare a replacement using the signed dependencies of that profile's
+previous descriptor. Keep archives still referenced by the candidate and preserve
+other profiles and components. The publisher checks these rules and removes
+superseded objects after it verifies the new pointer over HTTPS. Archive names
+and ages do not determine which OS members to retire. The device keeps its
+confirmed installation and follows its local update and rollback policy.
+[OS update descriptor](signed-releases.md#os-update-descriptor)
+
 There are no dated release directories or separate S3 content-addressed package
 pool. Local client caches can use SHA256 to avoid repeated downloads across
 projects; that does not require keeping historical server versions.
@@ -99,8 +108,9 @@ python3 scripts/s3-release.py --host-prefix /work/host-pkg-llvm publish \
 ```
 
 Under the publisher lock, the tool authenticates current and its release
-inventory, requires every prior artifact ID/platform to remain in the candidate,
-and accepts a missing non-index payload only when its complete signed record
+inventory. The candidate must retain each prior ID and platform except for
+authorized withdrawals and superseded OS sets.
+The publisher accepts a missing non-index payload only when its complete signed record
 matches current. New and changed local objects receive normal size/SHA checks
 and package signature checks; their public bytes are read back before switching.
 For a reused object, HTTPS HEAD confirms that it is present with the signed
@@ -110,8 +120,9 @@ disk and avoiding their transfer. Consumers verify downloaded bytes against the
 signed SHA before installation. A missing reused object stops publication;
 merge the latest snapshot and retry with its current-envelope SHA256.
 
-When extending an existing catalog, preserve its current packages and sets in
-the candidate and pass `--expected-current SHA256` from the verified snapshot.
+When extending an existing catalog, preserve its current packages and sets.
+When replacing an OS generation, exclude only the displaced members eligible for
+retirement. Pass `--expected-current SHA256` from the verified snapshot.
 This is a compare-and-swap precondition for that publication, not a package or
 catalog version. Under the publisher lock, a changed current envelope stops a
 different candidate before any upload or cleanup; merge the new catalog and retry.
@@ -139,6 +150,34 @@ refuses a competing write. ETags are concurrency tokens, not integrity checksums
 A failed upload does not switch current. A failure after switching, including
 cleanup failure, can leave a usable new current and extra old files: retry the
 same input. Deletion never happens before public verification of current.
+
+### Migrate detached OS archives
+
+Use this one-time migration for OS archives that older publications left
+without a reference. Approve the list using earlier signed releases or verified
+release receipts. For each approved archive, take the exact artifact ID and
+SHA256 from the authenticated current catalog.
+
+Remove only the listed records from the draft and set a new `release_id` and
+`created_at`. Keep all other catalog data, including the profile descriptor and
+generation, exactly as it appears in the current catalog. Seal the draft and
+pass one `--retire-os-set PROFILE:ID=SHA256` per record to the publisher.
+
+```sh
+python3 scripts/s3-release.py --host-prefix /work/host-pkg-llvm publish \
+    /work/prepared-release/release.p7m --url https://emberbsd-pkg.oxteam.me \
+    --trust-root trust/emberbsd-release-root.pem --signer-directory /private/release-signer \
+    --reuse-current --expected-current "$CURRENT_SHA256" \
+    --retire-os-set "sample-headless:${OLD_BOOT_ID}=${OLD_BOOT_SHA256}" \
+    --retire-os-set "sample-headless:${OLD_BASE_ID}=${OLD_BASE_SHA256}"
+```
+
+Under the publisher lock, the SDK verifies the current profile descriptor,
+the exact ID and SHA256, and the archive's OS-set type and target. The archive
+must be a leaf with no references from any record in the current catalog.
+After an interrupted cleanup, retry with the same signed candidate envelope
+and publication inputs. Ordinary profile updates retire old members through
+the signed dependencies and need no migration options.
 
 ## Check package names before a bulk build
 

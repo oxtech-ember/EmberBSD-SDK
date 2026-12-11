@@ -1148,6 +1148,166 @@ class PublicationRetryTests(unittest.TestCase):
             self.assertNotIn(key, self.server.objects)
         self.crypto.sign_cms.assert_not_called()
 
+    def profile_release(self, name, generation, *, retain_old=False, include_unrelated=True):
+        directory = self.work / name
+        directory.mkdir()
+        target = dict(arch='amd64', triplet='x86_64--netbsd', abi='netbsd-11', runtime='libc++')
+        artifacts = {}
+
+        def write_artifact(identity, filename, data, depends=()):
+            (directory / filename).write_bytes(data)
+            artifacts[identity] = dict(id=identity, kind='os-set', path=filename, target=target,
+                                       host=None, depends=list(depends), unpacked_size=len(data), licenses=['BSD'])
+
+        def write_member(identity):
+            write_artifact(identity, identity + '.tar.xz', identity.encode())
+
+        def write_profile(profile, version, sets):
+            identity = 'os-update-' + profile
+            descriptor = dict(schema='emberbsd.os-update.v1', profile=profile, generation=version,
+                              target=target, os_commit=str(version) * 40, sets=sets)
+            write_artifact(identity, f'{identity}-g{version}.json', json_bytes(descriptor), sets.values())
+
+        for role in ('boot', 'base', 'etc'):
+            write_member(f'primary-{role}-g{generation}')
+        if generation == 2:
+            write_member('primary-etc-g1')
+            write_member('primary-comp-g2')
+            if retain_old:
+                write_member('primary-boot-g1')
+                write_member('primary-base-g1')
+        write_member('secondary-base-g1')
+        write_member('secondary-etc-g1')
+        if include_unrelated:
+            write_member('unrelated')
+        roles = ('boot', 'base', 'etc') if generation == 1 else ('boot', 'base', 'etc', 'comp')
+        write_profile('primary', generation, {role: f'primary-{role}-g{generation}' for role in roles})
+        write_profile('secondary', 1, dict(boot='primary-etc-g1', base='secondary-base-g1',
+                                           etc='secondary-etc-g1'))
+        draft = dict(schema='emberbsd.release.v1', release_id=name, created_at=int(time.time()),
+                     sources={key: 'a' * 40 for key in ('os', 'ports', 'sdk')},
+                     artifacts=list(artifacts.values()))
+        output = directory / 'release.p7m'
+        seal_release(self.crypto, json_bytes(draft), directory, self.signer, self.ca.certificate, output)
+        return output
+
+    def test_profile_update_retires_only_unreferenced_members_after_switch(self):
+        self.publish(self.profile_release('first', 1))
+        expected = self.current_digest()
+        old_boot = 'current/target/amd64/primary-boot-g1.tar.xz'
+        old_base = 'current/target/amd64/primary-base-g1.tar.xz'
+        retained = ('primary-etc-g1', 'secondary-base-g1', 'secondary-etc-g1', 'unrelated')
+        before = dict(self.server.objects)
+
+        bad = self.profile_release('missing-unrelated', 2, include_unrelated=False)
+        with self.assertRaisesRegex(SDKError, 'drops current artifacts'):
+            self.publish(bad, expected, reuse_current=True)
+        self.assertEqual(self.server.objects, before)
+
+        retained_old = self.profile_release('retained-old', 2, retain_old=True)
+        with self.assertRaises(SDKError):
+            self.publish(retained_old, expected, reuse_current=True)
+        self.assertEqual(self.server.objects, before)
+
+        candidate = self.profile_release('second', 2)
+        put = self.store.put
+
+        def block_switch(key, *args, **kwargs):
+            if key == 'current.p7m':
+                raise SDKError('switch interrupted')
+            return put(key, *args, **kwargs)
+
+        with patch.object(self.store, 'put', side_effect=block_switch):
+            with self.assertRaisesRegex(SDKError, 'switch interrupted'):
+                self.publish(candidate, expected, reuse_current=True)
+        self.assertEqual(self.current_digest(), expected)
+        self.assertIn('/bucket/' + old_boot, self.server.objects)
+        self.assertIn('/bucket/' + old_base, self.server.objects)
+
+        delete = self.store.delete
+
+        def interrupt_cleanup(key):
+            if key == old_boot:
+                self.assertNotEqual(self.current_digest(), expected)
+                raise SDKError('cleanup interrupted')
+            return delete(key)
+
+        with patch.object(self.store, 'delete', side_effect=interrupt_cleanup):
+            with self.assertRaisesRegex(SDKError, 'cleanup interrupted'):
+                self.publish(candidate, expected, reuse_current=True)
+        self.assertIn('/bucket/' + old_boot, self.server.objects)
+        current = self.current_digest()
+        self.assertNotEqual(current, expected)
+        self.crypto.sign_cms.reset_mock()
+        self.publish(candidate, expected, reuse_current=True)
+        self.crypto.sign_cms.assert_not_called()
+        self.assertEqual(self.current_digest(), current)
+        self.assertNotIn('/bucket/' + old_boot, self.server.objects)
+        self.assertNotIn('/bucket/' + old_base, self.server.objects)
+        new_members = tuple(f'primary-{role}-g2' for role in ('boot', 'base', 'etc', 'comp'))
+        for identity in retained + new_members:
+            self.assertEqual(self.server.objects[f'/bucket/current/target/amd64/{identity}.tar.xz'],
+                             identity.encode())
+
+    def test_explicit_os_set_retirement_migrates_only_the_listed_records(self):
+        legacy = self.profile_release('legacy', 2, retain_old=True)
+        self.publish(legacy)
+        expected = self.current_digest()
+        before = dict(self.server.objects)
+        manifest = parse_release(self.crypto.verify_cms(legacy.read_bytes(), self.ca.certificate))
+        records = {item['id']: item for item in manifest['artifacts']}
+        boot, base, shared = ('primary-' + role + '-g1' for role in ('boot', 'base', 'etc'))
+        retire = {identity: ('primary', records[identity]['sha256']) for identity in (boot, base)}
+        cleaned = self.profile_release('cleaned', 2)
+        missing_unrelated = self.profile_release('unrelated-removed', 2, include_unrelated=False)
+        for label, candidate, retirement in (
+                ('no retirement', cleaned, {}),
+                ('wrong hash', cleaned, dict(retire, **{boot: ('primary', '0' * 64)})),
+                ('unknown profile', cleaned, dict(retire, **{boot: ('unknown', records[boot]['sha256'])})),
+                ('shared member', cleaned, dict(retire, **{shared: ('primary', records[shared]['sha256'])})),
+                ('unlisted member', cleaned, {boot: retire[boot]}),
+                ('unrelated omission', missing_unrelated, retire)):
+            with self.subTest(label=label), self.assertRaises(SDKError):
+                self.publish(candidate, expected, reuse_current=True, retire_os_sets=retirement)
+            self.assertEqual(self.server.objects, before)
+
+        draft = parse_release(self.crypto.verify_cms(cleaned.read_bytes(), self.ca.certificate))
+        changed_records = [dict(item, licenses=['MIT']) if item['id'] == 'unrelated' else item
+                           for item in draft['artifacts']]
+        for label, changed in (
+                ('changed sources', dict(draft, sources=dict(draft['sources'], ports='b' * 40))),
+                ('changed unrelated record', dict(draft, artifacts=changed_records)),
+                ('changed order', dict(draft, artifacts=list(reversed(draft['artifacts']))))):
+            candidate = cleaned.with_name(label.replace(' ', '-') + '.p7m')
+            candidate.write_bytes(self.crypto.sign_cms(json_bytes(changed), self.signer, self.ca.certificate))
+            with self.subTest(label=label), self.assertRaises(SDKError):
+                self.publish(candidate, expected, reuse_current=True, retire_os_sets=retire)
+            self.assertEqual(self.server.objects, before)
+
+        delete = self.store.delete
+        prefix = 'current/target/amd64/'
+        def interrupt_cleanup(key):
+            if key == prefix + boot + '.tar.xz':
+                raise SDKError('cleanup interrupted')
+            return delete(key)
+
+        with patch.object(self.store, 'delete', side_effect=interrupt_cleanup):
+            with self.assertRaisesRegex(SDKError, 'cleanup interrupted'):
+                self.publish(cleaned, expected, reuse_current=True, retire_os_sets=retire)
+        current = self.current_digest()
+        self.assertNotEqual(current, expected)
+        self.assertIn('/bucket/' + prefix + boot + '.tar.xz', self.server.objects)
+        self.crypto.sign_cms.reset_mock()
+        self.publish(cleaned, expected, reuse_current=True, retire_os_sets=retire)
+        self.crypto.sign_cms.assert_not_called()
+        self.assertEqual(self.current_digest(), current)
+        for identity in (boot, base):
+            self.assertNotIn('/bucket/' + prefix + identity + '.tar.xz', self.server.objects)
+        for identity in (shared, 'unrelated', 'primary-comp-g2', 'os-update-primary-g2'):
+            suffix = '.json' if identity.startswith('os-update-') else '.tar.xz'
+            key = '/bucket/' + prefix + identity + suffix
+            self.assertEqual(self.server.objects[key], before[key])
+
     def test_foreign_stale_release_stops_before_upload_or_cleanup(self):
         self.publish(self.release())
         other = self.release('other')
