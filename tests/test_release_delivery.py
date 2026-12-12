@@ -12,20 +12,77 @@ from pathlib import Path
 from types import SimpleNamespace
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
 import test_release_s3 as http_fixture
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from emberbsd_sdk.errors import SDKError
+from emberbsd_sdk.errors import SDKError, TransportError
 from emberbsd_sdk.jsonio import json_bytes
 from emberbsd_sdk.release_cli import seal_release
 from emberbsd_sdk.release_catalog import parse_release
 import emberbsd_sdk.release_delivery as release_delivery
 from emberbsd_sdk import sdk_client
 from emberbsd_sdk.release_signing import ReleaseCrypto
+from emberbsd_sdk.release_s3 import HTTPStatusError
 from emberbsd_sdk.release_delivery import publish_release, fetch_release, fetch_artifact, release_snapshot
+
+
+class ReusedSizeRetryTests(unittest.TestCase):
+    def test_retries_transport_failures_sequentially_after_parallel_pass(self):
+        parallel = set()
+        retried = set()
+        caller = threading.get_ident()
+
+        def head(key):
+            if threading.get_ident() == caller:
+                self.assertEqual(parallel, {'a', 'b', 'good'})
+                self.assertNotIn(key, retried)
+                retried.add(key)
+            else:
+                parallel.add(key)
+                if key != 'good':
+                    raise TransportError(key)
+            return {'content-length': '12'}
+
+        release_delivery._check_reused_sizes(SimpleNamespace(head=head),
+                                             [('a', 12), ('b', 12), ('good', 12)])
+        self.assertEqual(retried, {'a', 'b'})
+
+    def test_stops_after_one_sequential_retry(self):
+        for retry_error in (TransportError('still unavailable'), None):
+            with self.subTest(retry_error=retry_error):
+                outcome = retry_error if retry_error else {'content-length': '11'}
+                with patch.object(SimpleNamespace(head=None), 'head',
+                                  side_effect=[TransportError('first'), outcome]) as head:
+                    expected = retry_error or SDKError('reused current object size differs')
+                    with self.assertRaisesRegex(type(expected), str(expected)):
+                        release_delivery._check_reused_sizes(SimpleNamespace(head=head), [('a', 12)])
+                    self.assertEqual(head.call_count, 2)
+
+    def test_permanent_errors_abort_without_retrying_transport_failures(self):
+        for failure in (HTTPStatusError(503, 'HEAD', '/bad'),
+                        SDKError('HTTPS certificate verification failed'),
+                        SDKError('package signature failed'), None):
+            with self.subTest(failure=failure):
+                outcome = failure if failure is not None else {'content-length': '11'}
+                public = SimpleNamespace(head=None)
+                outcomes = {'transient': TransportError('unavailable'), 'bad': outcome}
+
+                def head(key):
+                    value = outcomes[key]
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+
+                with patch.object(public, 'head', side_effect=head) as mock_head:
+                    expected = failure or SDKError('reused current object size differs')
+                    with self.assertRaisesRegex(type(expected), str(expected)):
+                        release_delivery._check_reused_sizes(public, [('transient', 12), ('bad', 12)])
+                    self.assertEqual(sum(call.args == ('bad',) for call in mock_head.call_args_list), 1)
+                    self.assertLessEqual(sum(call.args == ('transient',) for call in mock_head.call_args_list), 1)
 
 
 class S3CLIProxyTests(unittest.TestCase):

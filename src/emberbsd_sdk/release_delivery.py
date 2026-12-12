@@ -18,7 +18,7 @@ import time
 
 from . import os_update
 from .binary_catalog import load_release_catalogs
-from .errors import SDKError
+from .errors import SDKError, TransportError
 from .jsonio import json_bytes, loads_json
 from .paths import open_regular, stable_identity, verify_stable
 from .package_cache import directory_lock
@@ -345,13 +345,20 @@ def _check_reused_sizes(public, objects):
         if int(headers['content-length']) != size:
             raise SDKError(f'reused current object size differs: {key}')
 
+    retry = []
     pool = ThreadPoolExecutor(max_workers=16)
     try:
-        pending = [pool.submit(check, key, size) for key, size in objects]
+        pending = {pool.submit(check, *item): item for item in objects}
         for request in as_completed(pending):
-            request.result()
+            try:
+                request.result()
+            except TransportError:
+                retry.append(pending[request])
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
+
+    for key, size in retry:
+        check(key, size)
 
 
 def _local_if_present(root, relative):
