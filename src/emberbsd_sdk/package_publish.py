@@ -319,14 +319,18 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
             request_path.unlink()
         if not request_path.exists():
             write_json(request_path, request)
-        if not (output / 'release.p7m').is_file():
+        resume = (output / 'release.p7m').is_file()
+        if not resume:
             if snapshot.exists():
                 real_directory(snapshot)
                 shutil.rmtree(snapshot)
             previous = fetch_release(crypto, public, trust, snapshot, prefix=prefix, cache=metadata_cache)
-            if expected_parent is not None and hashlib.sha256(read_bytes(snapshot / 'current.p7m')).hexdigest() != expected_parent:
-                raise SDKError('current changed since the completed batch was selected')
-            channel = parse_channel(crypto.verify_cms(read_bytes(snapshot / 'current.p7m'), trust), 'current')
+        pointer = read_bytes(snapshot / 'current.p7m')
+        expected_current = hashlib.sha256(pointer).hexdigest()
+        if expected_parent is not None and expected_current != expected_parent:
+            raise SDKError('current changed since the completed batch was selected')
+        if not resume:
+            channel = parse_channel(crypto.verify_cms(pointer, trust), 'current')
             statistics = {}
             release = compose(crypto, spec, ports_root, output, identity, trust, current=snapshot,
                               additions=True, statistics=statistics, checksums=checksums,
@@ -346,7 +350,6 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
                     if item['kind'] in ('host-package', 'target-package') and (item['path'], item['sha256']) not in existing:
                         inspect_package(output / item['path'], item['target'], forbidden_prefixes=effective_prefixes)
             statistics = _statistics(previous, release)
-        expected_current = hashlib.sha256(read_bytes(snapshot / 'current.p7m')).hexdigest()
         channel = publish_release(crypto, store, public, output / 'release.p7m', identity, trust,
                                   prefix=prefix, ttl=ttl, expected_current=expected_current,
                                   reuse_current=True, publisher_lock_interval=publisher_lock_interval)

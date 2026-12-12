@@ -343,6 +343,10 @@ with its original expected-current hash. Keep that batch unchanged until it fini
 for additional packages. If another publisher changed current,
 the current-hash precondition refuses to overwrite it; coordinate the writer before
 starting. This tool does not bypass the existing publication lock.
+For a single batch reviewed against an explicit parent, pass
+`--expected-current SHA256`. The publisher checks this hash against the
+authenticated HTTPS snapshot before composing the batch and keeps the normal
+S3 compare-and-swap check. Repeat the same option when resuming the batch.
 
 The next invocation after success removes only the previous operation's snapshot
 and signed output, then reads fresh current. Producer archives, build objects and

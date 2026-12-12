@@ -4,6 +4,7 @@
 
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -28,6 +29,43 @@ from emberbsd_sdk.package_publish import (check_package_names, follow_completion
 from emberbsd_sdk.release_catalog import parse_channel
 import emberbsd_sdk.release_delivery as release_delivery
 from emberbsd_sdk.release_delivery import publish_release
+
+
+class PublisherCLITests(unittest.TestCase):
+    def setUp(self):
+        entrypoint = Path(__file__).resolve().parents[1] / 'scripts/publish-additions.py'
+        loader = importlib.util.spec_from_file_location('publish_additions_cli', entrypoint)
+        self.cli = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(self.cli)
+        self.args = ['build.json', '--host-prefix', '/host', '--ports-root', '/ports',
+                     '--workdir', '/work', '--url', 'https://packages.example',
+                     '--trust-root', '/trust', '--signer-directory', '/signer']
+
+    def test_explicit_current_reaches_publisher(self):
+        expected = '1' * 64
+        result = dict(statistics=dict(added=0, replaced=0, reused=0, uploaded_packages=0,
+                                      upload_bytes=0, built=0))
+        with (patch.object(self.cli, 'read_json', return_value={}),
+              patch.object(self.cli, 'S3Store') as store,
+              patch.object(self.cli, 'HTTPStore') as public,
+              patch.object(self.cli, 'ReleaseCrypto'),
+              patch.object(self.cli, 'SigningIdentity'),
+              patch.object(self.cli, 'load_host_prefix'),
+              patch.object(self.cli, 'update_packages', return_value=result) as update,
+              patch.object(self.cli.sys, 'stdout', MagicMock())):
+            self.assertEqual(self.cli.main(self.args + ['--expected-current', expected]), 0)
+            self.assertEqual(update.call_args.kwargs['expected_parent'], expected)
+            store.from_environment.assert_called_once()
+            public.assert_called_once()
+
+    def test_reject_bad_current_and_follow_without_transport(self):
+        for flags in (['--expected-current', 'absent'],
+                      ['--expected-current', '1' * 64, '--follow']):
+            with self.subTest(flags=flags), patch.object(self.cli, 'S3Store') as store:
+                with self.assertRaises(SystemExit) as error:
+                    self.cli.main(self.args + flags)
+                self.assertEqual(error.exception.code, 2)
+                store.from_environment.assert_not_called()
 
 
 class FollowReceiptTests(unittest.TestCase):
@@ -230,6 +268,33 @@ class PackagePublishTests(BinaryReleaseFixture):
     def update(self, workdir, **kwargs):
         return update_packages(self.crypto, self.store, self.public, self.spec,
             self.ports, workdir, self.leaf, self.ca.certificate, **kwargs)
+
+    def test_explicit_parent_mismatch_preserves_current(self):
+        _, _, workdir = self.prepare_addition()
+        previous = dict(self.server.objects)
+        with patch('emberbsd_sdk.package_publish.compose') as compose:
+            with self.assertRaisesRegex(SDKError, 'current changed'):
+                self.update(workdir, expected_parent='0' * 64)
+            compose.assert_not_called()
+        self.assertEqual(previous, self.server.objects)
+
+    def test_resume_checks_saved_pointer_against_explicit_parent(self):
+        _, _, workdir = self.prepare_addition()
+        pointer = self.server.objects['/bucket/current.p7m']
+        expected = hashlib.sha256(pointer).hexdigest()
+        with patch('emberbsd_sdk.package_publish.publish_release', side_effect=SDKError('offline')):
+            with self.assertRaisesRegex(SDKError, 'offline'):
+                self.update(workdir, expected_parent=expected)
+        saved = workdir / 'snapshot/current.p7m'
+        saved.write_bytes(pointer + b'changed')
+        with patch('emberbsd_sdk.package_publish.publish_release') as publish:
+            with self.assertRaisesRegex(SDKError, 'current changed'):
+                self.update(workdir, expected_parent=expected)
+            publish.assert_not_called()
+        self.assertEqual(self.server.objects['/bucket/current.p7m'], pointer)
+        saved.write_bytes(pointer)
+        self.update(workdir, expected_parent=expected)
+        self.assertNotEqual(self.server.objects['/bucket/current.p7m'], pointer)
 
     def test_publication_candidates_compare_receipts_with_signed_names(self):
         repo, _, _ = self.prepare_addition()

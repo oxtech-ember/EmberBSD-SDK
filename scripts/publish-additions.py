@@ -7,6 +7,7 @@ import argparse
 import json
 from contextlib import ExitStack
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -46,9 +47,16 @@ def main(argv=None):
     parser.add_argument('--bucket', help='defaults to EMBERBSD_S3_BUCKET')
     parser.add_argument('--tls-ca-file', type=Path)
     parser.add_argument('--ttl', type=int, default=7 * 86400)
+    parser.add_argument('--expected-current', metavar='SHA256',
+                        help='require this authenticated current.p7m SHA256 for a single batch')
     parser.add_argument('--forbid-prefix', action='append', default=[], metavar='DIRECTORY',
                         help='reject new archives that contain this absolute producer path')
     args = parser.parse_args(argv)
+    if args.expected_current is not None:
+        if args.follow:
+            parser.error('--expected-current requires a single batch')
+        if not re.fullmatch('[0-9a-f]{64}', args.expected_current):
+            parser.error('--expected-current requires a lowercase SHA256')
     if bool(args.state) != bool(args.packages):
         parser.error('--state and --packages must be supplied together')
     if args.receipt and not args.state:
@@ -79,7 +87,8 @@ def main(argv=None):
                 return 0
             result = update_packages(crypto, store, public, spec, args.ports_root, args.workdir,
                                      identity, args.trust_root, prefix=args.prefix, ttl=args.ttl,
-                                     checksums=checksums, forbidden_prefixes=args.forbid_prefix)
+                                     checksums=checksums, forbidden_prefixes=args.forbid_prefix,
+                                     expected_parent=args.expected_current)
         counts = result['statistics']
         print('Packages: {added} added, {replaced} replaced, {reused} reused; '
               '{uploaded_packages} upload candidates ({upload_bytes} bytes); {built} built.'.format(**counts), file=sys.stderr)
