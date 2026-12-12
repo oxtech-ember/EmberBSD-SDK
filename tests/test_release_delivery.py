@@ -30,6 +30,42 @@ from emberbsd_sdk.release_s3 import HTTPStatusError
 from emberbsd_sdk.release_delivery import publish_release, fetch_release, fetch_artifact, release_snapshot
 
 
+class ImmutableReadRetryTests(unittest.TestCase):
+    def test_public_read_retry_does_not_repeat_the_upload(self):
+        store = SimpleNamespace(head=None, put=None)
+        public = SimpleNamespace(verify=None)
+        body = io.BytesIO(b'new')
+        with patch.object(store, 'head', side_effect=HTTPStatusError(404, 'HEAD', '/key')), \
+                patch.object(store, 'put') as put, \
+                patch.object(public, 'verify', side_effect=[TransportError('timeout'), None]) as verify:
+            release_delivery._immutable(store, public, 'key', body, 3, 'hash', 'type')
+        put.assert_called_once_with('key', body, 3, 'hash', cache_control=release_delivery.IMMUTABLE_CACHE,
+                                    content_type='type')
+        self.assertEqual(verify.call_count, 2)
+
+    def test_retries_only_the_public_read_after_a_transport_error(self):
+        store = SimpleNamespace(head=lambda key: {'content-length': '12'})
+        public = SimpleNamespace(verify=None)
+        for failure in (None, TransportError('offline'), SDKError('wrong bytes')):
+            with self.subTest(failure=failure):
+                with patch.object(public, 'verify', side_effect=[TransportError('timeout'), failure]) as verify:
+                    if failure is None:
+                        release_delivery._immutable(store, public, 'key', None, 12, 'hash', 'type')
+                    else:
+                        with self.assertRaisesRegex(type(failure), str(failure)):
+                            release_delivery._immutable(store, public, 'key', None, 12, 'hash', 'type')
+                    self.assertEqual(verify.call_count, 2)
+                    self.assertTrue(all(c.args == ('key', 12, 'hash') for c in verify.call_args_list))
+
+    def test_rejects_invalid_data_without_retry(self):
+        store = SimpleNamespace(head=lambda key: {'content-length': '12'})
+        public = SimpleNamespace(verify=None)
+        with patch.object(public, 'verify', side_effect=SDKError('wrong bytes')) as verify:
+            with self.assertRaisesRegex(SDKError, 'wrong bytes'):
+                release_delivery._immutable(store, public, 'key', None, 12, 'hash', 'type')
+            verify.assert_called_once_with('key', 12, 'hash')
+
+
 class ReusedSizeRetryTests(unittest.TestCase):
     def test_retries_transport_failures_sequentially_after_parallel_pass(self):
         parallel = set()

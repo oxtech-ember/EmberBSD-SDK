@@ -74,7 +74,12 @@ def _immutable(store, public, key, body, size, sha256, content_type):
             if conflict.status != 412:
                 raise
             # A concurrent identical upload is harmless; compare the public bytes.
-    public.verify(key, size, sha256)
+    # Repeat only the public read. A failed response cannot confirm the
+    # immutable bytes. Never repeat a write or accept a digest mismatch.
+    try:
+        public.verify(key, size, sha256)
+    except TransportError:
+        public.verify(key, size, sha256)
 
 
 def package_object_directory(artifact):
@@ -346,7 +351,8 @@ def _check_reused_sizes(public, objects):
             raise SDKError(f'reused current object size differs: {key}')
 
     retry = []
-    pool = ThreadPoolExecutor(max_workers=16)
+    # Bound simultaneous TLS handshakes on a busy delivery endpoint.
+    pool = ThreadPoolExecutor(max_workers=4)
     try:
         pending = {pool.submit(check, *item): item for item in objects}
         for request in as_completed(pending):

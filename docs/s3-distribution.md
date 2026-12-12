@@ -120,6 +120,12 @@ disk and avoiding their transfer. Consumers verify downloaded bytes against the
 signed SHA before installation. A missing reused object stops publication;
 merge the latest snapshot and retry with its current-envelope SHA256.
 
+The publisher checks up to four reused objects at a time. After a transport
+failure it repeats the affected HEAD checks in sequence. It can also repeat
+the public read of an immutable upload once after a transport failure.
+These checks do not repeat a PUT. A certificate error, an HTTP error, or a
+size or hash mismatch stops the operation before the channel switch.
+
 When extending an existing catalog, preserve its current packages and sets.
 When replacing an OS generation, exclude only the displaced members eligible for
 retirement. Pass `--expected-current SHA256` from the verified snapshot.
