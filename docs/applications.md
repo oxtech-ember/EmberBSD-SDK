@@ -1,14 +1,30 @@
-# Build a CMake application
+# Build and run an application
 
-Use a client that lists `app` in its help. An older installed client needs an
-update. From an SDK checkout you can use the selected SDK Python to run
-`scripts/packages.py --config /path/to/client.json app ...`.
-See [client configuration](sdk-client.md) and [compiler commands](application-toolchain.md).
+Use `ember-sdk app --help` to check your client. [Install the SDK](bootstrap-client.md) first.
+Version 0.27 lacks `app`. You can run a newer client beside it.
+
+## Use the source client with an installed bootstrap
+
+Use a fresh output file. The archive uses the SDK of the Python interpreter that starts it.
+It leaves the installed client intact. Remove the archive to stop using it.
+
+```sh
+git clone --depth 1 https://github.com/oxtech-ember/EmberBSD-SDK.git
+sdk=/opt/emberbsd
+client=$PWD/ember-sdk-dev.pyz
+"$sdk/bin/python3.15" -IBS EmberBSD-SDK/scripts/package-client.py --bootstrap --output "$client"
+ember-sdk() { "$sdk/bin/python3.15" -IBS "$client" "$@"; }
+ember-sdk app --help
+```
+
+To use an existing [configuration](sdk-client.md), run
+`scripts/packages.py --config /path/to/client.json app …` with the SDK Python.
+Use the configuration to select a source provider or a separate target repository.
 
 ## First build
 
-In an empty directory, run these commands. For an existing CMake project,
-use its root and specify the executable target with `--name`.
+In an empty project directory, select a target. The default example uses CMake.
+Add `--backend meson`, `--backend cargo`, `--backend go` or `--backend python` for another example.
 
 ```sh
 ember-sdk app init --target aarch64 --name hello
@@ -16,64 +32,51 @@ ember-sdk app deps
 ember-sdk app build
 ```
 
-The first command creates `ember-app.json`. In an empty directory it also
-creates a small C example and a CTest check of the target ELF header.
-It leaves an existing CMake project intact. Commit the project files.
-Keep the generated `.ember-build` directory local.
+In an existing project, `init` detects the build file and adds only `ember-app.json`.
+Specify `--backend` if the project contains several build files.
+Use `--name` for the executable. Commit the manifest and source files.
+The SDK keeps local work in `.ember-build`.
 
 ```json
-{
-  "name": "hello",
-  "target": "aarch64",
-  "packages": [],
-  "ccache": false
-}
+{"name":"hello","target":"aarch64","backend":"cmake","packages":[],"ccache":false}
 ```
 
-- Use one CMake executable target. The default name comes from the directory.
-  Put the executable at the top of the CMake binary directory for device commands.
-- Add versionless Ports roots with `--package archivers/bzip2` at initialization
-  or edit `packages`. Add `@native` to host generators. Select a matching target
-  repository in the client configuration for target packages.
-- Run `app deps` after a dependency change. The SDK checks the local inventory first.
-  It uses the existing binary-first
-  installer for the SDK C/C++ tools, CMake, Ninja, pkgconf, the selected packages
-  and a missing sysroot. A configured source provider can build missing packages.
-  Skip this step if the components are present. Use the normal SDK update
-  procedure to change versions.
-- Use `--ccache` or set `ccache` to true to reuse previous compilations.
-  This helps when you switch revisions. A cache miss can cost extra time.
+Add versionless Ports roots with `--package archivers/bzip2` or edit `packages`.
+Use `@native` for host tools. Select a target repository for target packages.
+Run `app deps` on a writable SDK after changing dependencies.
+It installs missing tools and selected packages. A configured source provider can build missing packages.
+Keep this step outside the edit loop.
 
-## Edit, build and test
+## Edit and check
 
 ```sh
-ember-sdk app build
 ember-sdk app build --explain
 ember-sdk app test
 ember-sdk app release
 ```
 
-A build uses local tools and the selected sysroot. It does not query a catalog,
-walk Ports or run tests. Keep project configuration offline too. Select dependencies
-from Ports instead of downloading source trees in CMake.
+Builds use local inputs and the [shared CPU budget](build-profile.md#build-the-profile).
+Use `--jobs` to limit a command. Keep dependency downloads out of project configuration.
+Tests and releases include test programs. Release uses a separate output directory.
+[Publication and signing](distribution.md) are separate operations.
 
-The SDK checks local input identities before reusing CMake state. Ninja tracks
-project files, headers and link inputs. Its explanations include the files
-that caused each rebuild. The SDK shares the [automatic CPU budget](build-profile.md#build-the-profile) across builds.
-Use `--jobs N` to limit an invocation. CMake generates
-`.ember-build/aarch64/debug/compile_commands.json` for an editor.
-Point your editor at the directory for your target.
+| Backend | Project and checks |
+| --- | --- |
+| CMake | `CMakeLists.txt`. Build the named Ninja target. Test and release build the default targets and run CTest. |
+| Meson | `meson.build`. Use the SDK cross file and Ninja. Test and release build the default targets and run Meson tests. |
+| Cargo | `Cargo.toml` and `Cargo.lock`. Use offline crates, Rust and the target standard library. Compile target tests with `--no-run`. |
+| Go | `go.mod` and a main package at the root. Use pure Go and vendor external modules. Compile root tests with `go test -c`. |
+| Python | `__main__.py`. Package Python sources in a zipapp. Run host unittest discovery in `tests/`. Install Python 3.15 on the device. |
 
-The SDK passes selected Clang arguments directly to C and C++ object compilation.
-Compiler checks and links use the SDK driver. This keeps the target runtime
-policy and shared link memory limits. CMake searches for headers, libraries
-and packages in the target root. Host programs come from the SDK.
+Go and Cargo target `aarch64` and `amd64`. Cross-compiling a test does not execute it.
+For CMake and Meson, put the executable in the top build directory.
+Include separate test programs in the default build. Use host checks or an explicit target runner.
+CMake writes `.ember-build/aarch64/debug/compile_commands.json` for editors.
 
-`app test` builds the debug target and runs CTest. Supply host checks or an
-explicit cross-execution adapter for tests that run target code.
-`app release` uses a separate Release directory, runs CTest and checks the target
-ELF. Both commands report an empty test suite as an error. Publishing and signing
-a package use the [distribution procedure](distribution.md).
+For CMake or Meson, use `--ccache` during initialization or set `ccache` to true.
+The SDK shares the 20 GiB Ports cache with a separate namespace per application target.
+If the SDK cache is read-only, builds use `.ember-build/cache`.
+Set `EMBERBSD_CACHE_ROOT` to select a different writable volume.
 
 ## Run on a device
 
@@ -81,12 +84,9 @@ a package use the [distribution procedure](distribution.md).
 export EMBERBSD_DEVICE=user@board.local
 ember-sdk app run
 ember-sdk app run -- --help
-ember-sdk app debug
 ember-sdk app symbolize 0x201234
 ```
 
-Use `--device user@board.local` to override the environment for one invocation.
-The device needs compatible target libraries. Only a changed executable needs an
-upload. Debugging needs GDB in the SDK and a compatible gdbserver on the device.
-Use `symbolize` locally with the matching debug executable and ELF addresses.
-Read [device access and debugging](app-device.md) before the first connection.
+Use `--device user@board.local` to override the destination.
+[SSH transport](app-device.md) sends a changed executable once and reuses the connection.
+Resolve ELF addresses locally with the matching debug build. Remote debugging requires a separate target debugger.

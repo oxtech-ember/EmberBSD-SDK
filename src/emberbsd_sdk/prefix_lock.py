@@ -35,12 +35,48 @@ def _own():
 
 def _open_writer(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    return os.open(path, os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o644)
+    try:
+        return os.open(path, os.O_RDWR | _NOFOLLOW)
+    except FileNotFoundError:
+        # Coordinate first creation with readers of a read-only installation.
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(parent, fcntl.LOCK_EX)
+            return os.open(path, os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o644)
+        finally:
+            os.close(parent)
+
+
+def _readonly_reader(writer):
+    try:
+        lock = os.open(writer, os.O_RDONLY | _NOFOLLOW)
+    except FileNotFoundError:
+        parent = os.open(writer.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(parent, fcntl.LOCK_SH)
+            try:
+                lock = os.open(writer, os.O_RDONLY | _NOFOLLOW)
+            except FileNotFoundError:
+                return parent, None
+        except BaseException:
+            os.close(parent)
+            raise
+        os.close(parent)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        return lock, None
+    except BaseException:
+        os.close(lock)
+        raise
 
 
 def _register(database):
     """Lock a new reader file of DATABASE. Return its descriptor and path."""
     readers, writer = _files(database)
+    if (not os.access(writer.parent, os.W_OK) or
+            (readers.exists() and not os.access(readers, os.W_OK)) or
+            (writer.exists() and not os.access(writer, os.W_OK))):
+        return _readonly_reader(writer)
     readers.mkdir(parents=True, exist_ok=True)
     while True:
         name = readers / f'{os.getpid()}-{secrets.token_hex(8)}'
@@ -73,7 +109,8 @@ def register(databases):
                 continue  # No prefix yet: nothing to read.
             descriptor, name = _register(database)
             descriptors.append(descriptor)
-            names.append(str(name))
+            if name is not None:
+                names.append(str(name))
     except BaseException:
         release(descriptors, names)
         raise

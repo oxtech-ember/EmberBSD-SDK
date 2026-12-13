@@ -42,6 +42,28 @@ Path(sys.argv[1]).write_text('changed')
 
 
 class PrefixLockTest(TemporaryCase):
+    def test_read_only_prefix_serializes_with_an_existing_or_first_writer(self):
+        import fcntl
+        from unittest.mock import patch
+        from emberbsd_sdk import prefix_lock
+        prefix = self.root / 'readonly'
+        prefix.mkdir()
+        for sentinel in (False, True):
+            writer = prefix / 'pkgdb.writer'
+            if sentinel:
+                writer.touch()
+            with patch('emberbsd_sdk.prefix_lock.os.access', return_value=False):
+                with prefix_lock.reading([prefix / 'pkgdb']) as locks:
+                    self.assertEqual(len(locks), 1)
+                    path = writer if sentinel else prefix
+                    fd = os.open(path, os.O_RDONLY)
+                    try:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    finally:
+                        os.close(fd)
+            self.assertFalse((prefix / 'pkgdb.readers').exists())
+
     def setUp(self):
         super().setUp()
         self.hold = self.write('hold.py', HOLD)

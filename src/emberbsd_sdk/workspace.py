@@ -21,11 +21,28 @@ MAX_MANIFEST = 4096
 MANIFEST = dict(format='emberbsd-prebuild-sdk-layout', version=1, scope='workspace-layout', directories=list(DIRECTORIES))
 
 
-def cache_root(host_prefix):
+def writable_directory(path):
+    """Check the nearest existing ancestor without creating the requested tree."""
+    path = Path(path).absolute()
+    while not path.exists():
+        path = path.parent
+    return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
+
+
+def ccache_environment(base, namespace, *, compiler_check='content'):
+    """Give direct Clang and the Ports wrappers one shared cache policy."""
+    return dict(CCACHE_COMPILERTYPE='clang', CCACHE_MAXSIZE='20G',
+                CCACHE_NAMESPACE=namespace, CCACHE_COMPILERCHECK=compiler_check,
+                CCACHE_NOHASHDIR='true', CCACHE_BASEDIR=str(base))
+
+
+def cache_root(host_prefix, *, fallback=None):
     """Share build data under the selected writable SDK, or on an explicit volume."""
     selected = os.environ.get('EMBERBSD_CACHE_ROOT')
     if selected is None:
         selected = str(Path(host_prefix) / 'var/cache')
+        if fallback is not None and not writable_directory(Path(selected) / 'ccache'):
+            selected = str(fallback)
     if not Path(selected).is_absolute() or '..' in Path(selected).parts:
         raise SDKError('EMBERBSD_CACHE_ROOT must be absolute and normalized')
     return str(Path(selected))

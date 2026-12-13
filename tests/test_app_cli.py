@@ -75,12 +75,62 @@ class Applications(TemporaryCase):
             self.invoke('release')
         self.assertEqual([Path(c[0]).name for c in self.commands],
                          ['cmake', 'ninja', 'ninja', 'ninja', 'ctest', 'cmake', 'ninja', 'ctest'])
+        self.assertEqual(self.commands[1][3:], ['demo'])
+        self.assertEqual(self.commands[3][3:], [])
+        self.assertEqual(self.commands[6][3:], [])
         self.assertIn('/release', self.commands[-1][2])
         self.assertIn('/debug', self.commands[1][2])
         text = (Path(self.commands[1][2]) / 'toolchain.cmake').read_text()
         self.assertIn('bin/clang++ --target=aarch64--netbsd', text)
         self.assertIn('toolchains/aarch64/cxx', text)
         self.assertNotIn('-llinkonly', text)
+
+    def test_checks_build_separate_targets_with_real_ninja(self):
+        prefix = os.environ.get('EMBERBSD_TEST_HOST_PREFIX')
+        if not prefix:
+            self.skipTest('select an SDK with Ninja')
+        ninja = Path(prefix) / 'bin/ninja'
+        self.invoke('init', '--target', 'aarch64', '--name', 'demo')
+        (self.host / 'bin/ninja').unlink()
+        (self.host / 'bin/ninja').symlink_to(ninja.resolve(strict=True))
+        real_run = app_cli._run
+
+        def run(argv, env, descriptors):
+            if argv[0].name == 'cmake':
+                self.command_stub(argv, env, descriptors)
+                work = argv[argv.index('-B') + 1]
+                (work / 'sample').write_bytes(header())
+                (work / 'build.ninja').write_text(
+                    f'rule program\n  command = "{prefix}/bin/cmake" -E copy sample $out\n'
+                    'build demo: program sample\nbuild check: program sample\n'
+                    'default demo check\n')
+            elif argv[0].name == 'ctest':
+                self.assertTrue((Path(argv[2]) / 'check').is_file())
+            else:
+                real_run(argv, env, descriptors)
+
+        with patch.object(app_cli, '_run', side_effect=run):
+            self.invoke('build')
+            self.assertFalse((Path(self.commands[0][self.commands[0].index('-B') + 1]) / 'check').exists())
+            self.invoke('test')
+            self.invoke('release')
+
+    def test_detect_meson_and_validate_the_machine_file(self):
+        Path('meson.build').write_text("project('demo', 'c')\n")
+        self.invoke('init', '--target', 'aarch64', '--name', 'demo')
+        self.assertEqual(jsonio.read_json('ember-app.json')['backend'], 'meson')
+        cross = app_cmake.meson_file(self.host, self.target, self.command,
+                                     {'arch': 'aarch64', 'triplet': 'aarch64--netbsd'}, False)
+        self.assertIn("system = 'netbsd'", cross.splitlines())
+        self.assertIn(f"c = ['{self.command}/cc']", cross.splitlines())
+
+    def test_read_only_app_cache_and_policy(self):
+        from emberbsd_sdk import workspace
+        with patch.dict(os.environ, {}, clear=True), patch.object(workspace, 'writable_directory', return_value=False):
+            self.assertEqual(workspace.cache_root(self.host, fallback=self.source), str(self.source))
+        env = workspace.ccache_environment(self.source, 'app')
+        self.assertEqual((env['CCACHE_MAXSIZE'], env['CCACHE_BASEDIR'], env['CCACHE_NAMESPACE']),
+                         ('20G', str(self.source), 'app'))
 
     def test_missing_packages_fail_before_configure(self):
         self.invoke('init', '--target', 'aarch64', '--package', 'archivers/bzip2')
@@ -137,3 +187,4 @@ class Applications(TemporaryCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('symbolize', result.stdout)
+            self.assertNotIn('debug', result.stdout)

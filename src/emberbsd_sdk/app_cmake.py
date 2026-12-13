@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
-"""Generate CMake rules from the SDK's selected Clang commands."""
+"""Generate CMake and Meson rules from the SDK's selected Clang commands."""
 
 import hashlib
 import os
@@ -18,7 +18,7 @@ def stamp(path):
         return None
 
 
-def binding(config, target, definition, root):
+def binding(config, target, definition, root, *, local_state=None):
     """Reuse installed commands or prepare one set per local SDK selection."""
     from .app_inputs import BUILD, IMPORT, ARTIFACT, INCOMPLETE
     from .process import ContextLocks
@@ -35,6 +35,10 @@ def binding(config, target, definition, root):
     identity = [(str(path), stamp(path)) for path in files]
     key = hashlib.sha256(jsonio.json_bytes([target, identity])).hexdigest()
     parent = Path(config['state_dir']) / 'app-toolchains'
+    if local_state is not None and not (parent / key / 'commands.json').is_file():
+        from .workspace import writable_directory
+        if not writable_directory(parent):
+            parent = local_state / 'app-toolchains'
     parent.mkdir(parents=True, exist_ok=True)
     destination = parent / key
     if not (destination / 'commands.json').is_file():
@@ -54,12 +58,23 @@ def _literal(value):
     return '[==[' + text + ']==]'
 
 
-def toolchain(host, root, commands, definition, cache):
-    """Only plain object compilation bypasses the operation-aware driver."""
+def _checked_drivers(host, root, commands, definition):
     from .compiler_bindings import compiler_argv
     record = jsonio.read_json(commands / 'commands.json')
     if record.get('version') != 1 or 'native_cxx_runtime' in record:
         raise SDKError('expected a target compiler binding')
+    checked = {}
+    for language, role, name in (('C', 'cc', 'clang'), ('CXX', 'cxx', 'clang++')):
+        argv = compiler_argv(record, role, ['-c'])
+        if (argv[0] != str(host / 'bin' / name) or '--sysroot=' + str(root) not in argv or
+                '--target=' + definition['triplet'] not in argv or argv[-1] != '-c'):
+            raise SDKError('compiler commands differ from the selected SDK or target')
+        checked[language] = (role, argv)
+    return checked
+
+
+def toolchain(host, root, commands, definition, cache):
+    """Only plain object compilation bypasses the operation-aware driver."""
     values = {
         'SYSTEM_NAME': 'NetBSD', 'SYSTEM_PROCESSOR': definition['arch'],
         'FIND_ROOT_PATH': root, 'FIND_ROOT_PATH_MODE_PROGRAM': 'NEVER',
@@ -70,11 +85,7 @@ def toolchain(host, root, commands, definition, cache):
         'LINKER': host / 'bin/ld.lld', 'OBJCOPY': host / 'bin/llvm-objcopy',
         'OBJDUMP': host / 'bin/llvm-objdump', 'EXPORT_COMPILE_COMMANDS': 'ON',
     }
-    for language, role, name in (('C', 'cc', 'clang'), ('CXX', 'cxx', 'clang++')):
-        argv = compiler_argv(record, role, ['-c'])
-        if (argv[0] != str(host / 'bin' / name) or '--sysroot=' + str(root) not in argv or
-                '--target=' + definition['triplet'] not in argv or argv[-1] != '-c'):
-            raise SDKError('compiler commands differ from the selected SDK or target')
+    for language, (role, argv) in _checked_drivers(host, root, commands, definition).items():
         values[language + '_COMPILER'] = commands / role
         values[language + '_COMPILER_AR'] = values['AR']
         values[language + '_COMPILER_RANLIB'] = values['RANLIB']
@@ -87,12 +98,32 @@ def toolchain(host, root, commands, definition, cache):
     return '\n'.join(lines) + '\n'
 
 
-def environment(host, root, cache_dir):
+def meson_file(host, root, commands, definition, cache):
+    """Use the same operation-aware drivers and sysroot as CMake."""
+    _checked_drivers(host, root, commands, definition)
+    arch = definition['arch']
+    family = {'earmv7hf': 'arm'}.get(arch, arch)
+    values = {'c': commands / 'cc', 'cpp': commands / 'cxx', 'ar': host / 'bin/llvm-ar',
+              'strip': host / 'bin/llvm-strip', 'pkg-config': host / 'bin/pkg-config'}
+    lines = ['[binaries]']
+    for key, path in values.items():
+        argv = [str(path)]
+        if cache and key in ('c', 'cpp'):
+            argv.insert(0, str(host / 'bin/ccache'))
+        if any("'" in arg or '\n' in arg for arg in argv):
+            raise SDKError('unsupported character in Meson input')
+        lines.append(f'{key} = {argv!r}')
+    lines.extend(['[properties]', 'needs_exe_wrapper = true', f'sys_root = {str(root)!r}',
+                  '[host_machine]', "system = 'netbsd'", f'cpu_family = {family!r}',
+                  f'cpu = {arch!r}', "endian = 'little'"])
+    return '\n'.join(lines) + '\n'
+
+
+def environment(host, root):
     # Do not inherit native search paths, flags or toolchain choices from a shell.
     env = {key: os.environ[key] for key in ('HOME', 'USER', 'TMPDIR', 'TERM') if key in os.environ}
     env.update(PATH=os.pathsep.join(str(host / part) for part in ('bin', 'sbin', 'gnu/bin')),
                LC_ALL='C', PKG_CONFIG_SYSROOT_DIR=str(root), PKG_CONFIG_PATH='',
                PKG_CONFIG_LIBDIR=os.pathsep.join(str(root / part) for part in
-                   ('usr/pkg/lib/pkgconfig', 'usr/pkg/share/pkgconfig', 'usr/lib/pkgconfig')),
-               CCACHE_DIR=str(cache_dir))
+                   ('usr/pkg/lib/pkgconfig', 'usr/pkg/share/pkgconfig', 'usr/lib/pkgconfig')))
     return env

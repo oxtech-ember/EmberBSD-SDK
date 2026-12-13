@@ -27,6 +27,12 @@ def initialize(root):
     state = root / 'var/sdk'
     if (root / 'var').is_symlink() or state.is_symlink():
         raise SDKError('unsafe SDK state directory')
+    # The manifest is replaced atomically after binding. An initialized
+    # installation also works when the SDK volume is mounted read-only.
+    metadata = read_json(root / MANIFEST)
+    if (metadata.get('schema') == 'emberbsd.bootstrap.v1' and
+            metadata.get('initialized') and metadata.get('prefix') == str(root)):
+        return metadata
     state.mkdir(parents=True, exist_ok=True)
     with directory_lock(state / 'bootstrap.lock'):
         metadata = read_json(root / MANIFEST)

@@ -1,6 +1,6 @@
 # EmberBSD SDK
 
-[Build and debug a CMake application](docs/applications.md) with `ember-sdk app`.
+[Build and run an application](docs/applications.md) with `ember-sdk app`.
 Reuse one SDK and the selected target sysroot across projects.
 
 Developer tools and build contracts for [EmberBSD](https://github.com/oxtech-ember/EmberBSD), Unix for intelligent devices.
