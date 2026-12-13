@@ -61,6 +61,85 @@ Check compiler subprocesses, linker scripts, CMake/pkg-config metadata, native
 generators and runtime searches. Build and execute the resulting consumers on
 the selected EmberBSD target. Compile success does not establish execution.
 
+### Prepare a local copy
+
+Use a trusted, initialized native prefix with a complete package database.
+Keep the source checkout, target sysroot and build trees separate. Use a
+new output path that meets the [Ports path rules](bootstrap-client.md).
+The local copy can include local configuration. Keep it out of release storage.
+
+Run these commands from the SDK checkout. Set `$H` to the source prefix.
+Set `$A` and `$B` to new absolute paths. Set `$PLATFORM_SDK` to the selected macOS
+platform SDK. Use a native toolset with Clang, LLD, LLVM install-name tools,
+Python 3.15, mksh and pkg_tools.
+
+```sh
+"$H/bin/python3.15" -IBS scripts/prepare-relocatable-sdk.py \
+    --prefix "$H" --output "$A" --darwin-sdk "$PLATFORM_SDK" \
+    --codesign /usr/bin/codesign
+cp -RP "$A" "$B"
+```
+
+For a [Linux Ports prefix](linux-bootstrap.md), use the matching SDK client
+configuration and the native patchelf package. Keep the CA bundle in the
+prefix. The configuration selects one Linux host repository and its pkgdb.
+
+```sh
+"$H/bin/python3.15" -IBS scripts/prepare-relocatable-sdk.py \
+    --prefix "$H" --output "$A" --linux-config "$CONFIG" \
+    --patchelf "$H/bin/patchelf"
+cp -RP "$A" "$B"
+```
+
+The builder holds a read lock on the source package database. It copies the
+installed tools, builds one command launcher and packages the current client.
+It uses the SDK CPU budget for independent work. Use `--jobs` to override it.
+Mach-O loads use `@loader_path` and local library IDs use `@rpath`. The builder
+signs changed images locally. Linux ELF uses `$ORIGIN` for SDK search paths.
+The launcher finds the SDK shell and script interpreter from its executable
+path. pkg-config and CMake use `${pcfiledir}` and `${CMAKE_CURRENT_LIST_DIR}`.
+Python computes its build variables from the module location.
+
+Run `bin/ember-sdk installed` once at each new location before direct use
+of native tools. The client binds indexed literal fields, including pkg_tools
+records and reference counters. It rebuilds the installed file index once.
+It does not run package hooks again. Subsequent calls at that location skip
+the binding pass. Keep the copy writable during initialization. To change the
+package selection, update the original prefix and prepare a new copy. This
+reuses installed binaries and the shared build cache. A move does not make
+build provenance, compiler defaults or arbitrary application data path-free.
+
+### Run the consumer probe
+
+Make both previous locations inaccessible to the probe. For example, use an
+isolated runner that only mounts the new copy, checkout, platform inputs and
+sysroot. Keep the shared producer available to its other users. Set `$SYSROOT`
+to the EmberBSD AArch64 sysroot with the matching compiler runtime. Select
+a fresh working directory outside both trees. On Linux omit `--darwin-sdk`.
+
+```sh
+"$B/bin/python3.15" -IBS scripts/qualify-sdk-copy.py \
+    --prefix "$B" --forbid-prefix "$H" --forbid-prefix "$A" \
+    --work "$WORK" --sysroot "$SYSROOT" --darwin-sdk "$PLATFORM_SDK"
+```
+
+The probe initializes the copied client, checks Clang resources and invokes
+LLD. It builds and runs a native CMake/Ninja consumer with the SDK LibXml2
+and pkg-config zlib providers. Bison and glib-mkenums generate inputs for the
+target program. A linker script supplies the object with the generated value.
+Compare the SHA-256 in the JSON result with the file on the target. Execute
+`$WORK/ember-relocation` there. Expect exit code 0 and
+`EmberBSD AArch64 SDK relocation OK`. Record the target identity and result
+separately. Repeat from a second location to test an initialized copy.
+
+The macOS arm64 to EmberBSD AArch64 probe includes execution on hardware.
+The cross-ELF tests cover Linux x86_64 and AArch64 file edits. Run the native
+Linux probe on each candidate Linux host before declaring support. Set
+`EMBERBSD_TEST_HOST_PREFIX` and `EMBERBSD_TEST_PATCHELF` for the optional
+real ELF tests in `tests/test_relocate_elf.py`.
+
+### Release scope
+
 A development compiler prefix can link to shared LLVM or Binutils components.
 Record those resolved providers in build receipts. Include their required host
 payload in a release and validate its links after relocation. A reference to a

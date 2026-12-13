@@ -48,7 +48,9 @@ class BootstrapDownloadTest(unittest.TestCase):
     def test_installer_uses_only_current_channel_contract(self):
         source = INSTALLER.read_text()
         self.assertIn('emberbsd.channel.v2', source)
-        selector = source[:source.index('[ "$(/usr/bin/uname -s)/$(/usr/bin/uname -m)"')]
+        # Exercise argument selection without inspecting an installed host SDK.
+        # The precreated-directory test below checks the filesystem policy.
+        selector = source[:source.index('case "$destination" in')]
         default = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"', 'sh'],
                                  capture_output=True, text=True, check=True)
         explicit = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"',

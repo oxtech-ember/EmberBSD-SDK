@@ -315,13 +315,13 @@ def _relocate_cmake_sonames(exports, identities):
 
 
 def make_relative(root, prefix, host, install_name_tool, codesign, *, dependency_root=None,
-                  dependency_files=None, verified_rpaths=None):
+                  dependency_files=None, verified_rpaths=None, files=None):
     """Rewrite native load commands before release signing, never on a client."""
     changed = []
     cmake_exports = []
     identities = {}
     dependency_root = dependency_root or root
-    for path in sorted(root.rglob('*')):
+    for path in sorted(root.rglob('*') if files is None else files):
         if path.is_symlink() or not path.is_file():
             continue
         with path.open('rb') as stream:
@@ -381,7 +381,11 @@ def make_relative(root, prefix, host, install_name_tool, codesign, *, dependency
             # would then resolve against that consumer (for example bin/),
             # rather than the provider directory supplied by its link RPATH.
             original_id = image['install_name']
-            if original_id.startswith('@rpath/'):
+            if original_id == relative.name:
+                # Some loadable modules use their own filename as LC_ID_DYLIB.
+                # Check the same owned alias as for absolute install names.
+                basename = original_id
+            elif original_id.startswith('@rpath/'):
                 basename = original_id[len('@rpath/'):]
                 if '/' in basename or basename in ('.', '..'):
                     raise SDKError('native library install ID is not a local basename: ' + str(relative))
@@ -443,7 +447,7 @@ def make_relative(root, prefix, host, install_name_tool, codesign, *, dependency
             subprocess.run([str(codesign), '--force', '--sign', '-', str(path)], check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             changed.append(relative.as_posix())
-        result = read_macho_runtime(path, host)
+        result = read_macho_runtime(path, host) if options else image
         if any(not load['name'].startswith(('@loader_path/', *_SYSTEM)) for load in result['loads']):
             raise SDKError('native library remains outside the runtime: ' + str(relative))
     if identities:
@@ -469,7 +473,8 @@ def refresh_checksums(root, packages, *, database=None, selected=None):
     for name in packages:
         path = database / name / '+CONTENTS'
         lines, previous, ignored = [], None, False
-        for line in path.read_text().splitlines():
+        original = path.read_text()
+        for line in original.splitlines():
             if line == '@ignore':
                 ignored = True
             elif line and not line.startswith('@'):
@@ -484,7 +489,9 @@ def refresh_checksums(root, packages, *, database=None, selected=None):
             elif line.startswith('@comment Symlink:') and previous is not None:
                 line = '@comment Symlink:' + os.readlink(previous)
             lines.append(line)
-        _replace_file(path, ('\n'.join(lines) + '\n').encode())
+        updated = '\n'.join(lines) + '\n'
+        if updated != original:
+            _replace_file(path, updated.encode())
 
 
 def _replace_file(path, content):
@@ -523,7 +530,7 @@ def relocate_text(content, old, new):
     return content
 
 
-def package_paths(root, packages, *, database=None):
+def package_paths(root, packages, *, database=None, include_roots=None):
     """Return exact owned payload paths, excluding ignored packing-list entries."""
     database = root / 'pkgdb' if database is None else Path(database)
     paths = {}
@@ -535,6 +542,8 @@ def package_paths(root, packages, *, database=None):
             elif line and not line.startswith('@'):
                 if ignored:
                     ignored = False
+                    continue
+                if include_roots is not None and line.partition('/')[0] not in include_roots:
                     continue
                 path = _destination(root, line)
                 if not os.path.lexists(path):
@@ -621,7 +630,7 @@ def run_install_hooks(root, database, name):
 
 
 def refresh_bytecode(root, packages, changed_sources, *, database=None, only_changed=False,
-                     bytecode_root=None):
+                     bytecode_root=None, indexed_paths=None):
     """Refresh owned caches using this interpreter's checked cache format.
 
     Bootstrap validates all caches; package relocation limits the operation to
@@ -631,7 +640,8 @@ def refresh_bytecode(root, packages, changed_sources, *, database=None, only_cha
     import py_compile
 
     changed = set()
-    owned = set(package_paths(root, packages, database=database))
+    owned = set(package_paths(root, packages, database=database) if indexed_paths is None
+                else indexed_paths)
     for path in sorted(owned):
         if path.suffix != '.pyc' or path.is_symlink():
             continue
@@ -671,16 +681,38 @@ def refresh_bytecode(root, packages, changed_sources, *, database=None, only_cha
     return changed
 
 
-def initialize(root):
-    root = root.resolve()
+def register_packages(root):
+    """Rebuild the installed file index and the reverse dependencies."""
+    command = [str(root / 'sbin/pkg_admin'), '-K', str(root / 'pkgdb')]
+    env = {'PATH': os.pathsep.join(str(root / p) for p in ('bin', 'sbin')), 'LC_ALL': 'C'}
+    for action in ('rebuild', 'rebuild-tree'):
+        result = subprocess.run(command + [action], env=env, capture_output=True)
+        if result.returncode:
+            raise SDKError('cannot register bootstrap packages: ' + result.stderr.decode('utf-8', 'replace'))
+
+
+def check_prefix(root):
     if not re.fullmatch(r'[A-Za-z0-9_./-]+', str(root)):
         raise SDKError('SDK path must contain only letters, digits, _, ., / and - (Ports path contract)')
+
+
+def initialize(root):
+    root = root.resolve()
+    check_prefix(root)
     state = root / 'var/sdk'
+    if (root / 'var').is_symlink() or state.is_symlink():
+        raise SDKError('unsafe SDK state directory')
     state.mkdir(parents=True, exist_ok=True)
     with directory_lock(state / 'bootstrap.lock'):
         metadata = read_json(root / MANIFEST)
         if metadata['schema'] != 'emberbsd.bootstrap.v1':
             raise SDKError('unsupported SDK bootstrap')
+        if 'relocation' in metadata:
+            from .relocatable import _FORMAT, _rebind
+            if metadata['relocation'] != _FORMAT or metadata.get('prefix') != '.':
+                raise SDKError('unsupported movable SDK manifest')
+            _rebind(root, metadata)
+            return metadata
         if metadata['prefix'] == str(root) and metadata.get('initialized'):
             return metadata
         if metadata.get('initialized'):
@@ -709,12 +741,7 @@ def initialize(root):
         for name in metadata['packages']:
             run_install_hooks(root, root / 'pkgdb', name)
             complete_bootstrap(root, root / 'pkgdb', name)
-        command = [str(root / 'sbin/pkg_admin'), '-K', str(root / 'pkgdb')]
-        for action in ('rebuild', 'rebuild-tree'):
-            result = subprocess.run(command + [action], env={'PATH': str(root / 'bin') + ':' + str(root / 'sbin'),
-                                    'LC_ALL': 'C'}, capture_output=True)
-            if result.returncode:
-                raise SDKError('cannot register bootstrap packages: ' + result.stderr.decode('utf-8', 'replace'))
+        register_packages(root)
         metadata['prefix'] = str(root)
         metadata['initialized'] = True
         write_json(root / MANIFEST, metadata, exclusive=False)

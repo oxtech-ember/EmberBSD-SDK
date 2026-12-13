@@ -105,8 +105,9 @@ unchanged binaries. Ordinary builds and installs do not need publication keys. B
 installation uses the [minimal client](docs/sdk-client.md), with a shared cache
 and Ports builds for missing binaries. The [Darwin installer](docs/bootstrap-client.md)
 defaults to `/opt/emberbsd`. Keep source checkouts and [shared build data](docs/build-profile.md)
-outside this native prefix. A self-contained portable bootstrap
-runtime remains separate acceptance work.
+outside this native prefix. To move an installed host toolset, prepare and
+[qualify a local copy](docs/distribution.md#qualify-relocation-and-host-platforms).
+The signed bootstrap and a local copy have different release status.
 The [distribution guide](docs/distribution.md) defines the remaining boundary
 for an installable binary SDK and package channel.
 

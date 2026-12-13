@@ -69,10 +69,11 @@ target sysroot remain separate selections.
 
 Choose a path without spaces or shell metacharacters, as required by Ports.
 An archive can be installed at any such path outside its producer prefix.
-Once initialized, that installation stays at the selected path: adding source
-builds and other packages can introduce fixed paths not owned by the bootstrap.
-To choose a different location, install a fresh archive there. Initialization
-is resumable and registers normal package configuration actions only once.
+Keep the initialized installation at the selected path. Added packages can
+introduce fixed paths outside the bootstrap manifest. For another installation,
+install a fresh archive. To reuse installed tools without a rebuild, prepare a
+[movable local copy](distribution.md#qualify-relocation-and-host-platforms).
+Initialization can resume. It registers package configuration actions only once.
 
 The default state and cache live in `var/sdk` and `var/cache/packages` under the
 SDK. `--config /absolute/client.json` selects an explicit configuration, including
