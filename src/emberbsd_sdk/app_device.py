@@ -250,8 +250,12 @@ ln "$target" "$lease"
 prune || echo "ember-sdk: cache cleanup was skipped" >&2
 release
 set +e
-"$lease" "$@" <&0 &
+# Some shells assign /dev/null to descriptor 0 before they apply the
+# redirections of an asynchronous command. Save the SSH input first.
+exec 3<&0
+"$lease" "$@" <&3 3<&- &
 pid=$!
+exec 3<&-
 trap 'kill -TERM "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; exit 129' HUP
 trap 'kill -INT "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; exit 130' INT
 trap 'kill -TERM "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; exit 143' TERM
