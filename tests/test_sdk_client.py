@@ -23,7 +23,7 @@ from emberbsd_sdk.package_cache import directory_lock
 from emberbsd_sdk.release_catalog import parse_channel
 from emberbsd_sdk.release_s3 import HTTPStatusError, HTTPStore
 from emberbsd_sdk.sdk_client import (
-    ArchiveUnavailable, _adopt_published, _ready_wave, build_options, installation_plan, apply_plan,
+    ArchiveUnavailable, build_options, installation_plan, apply_plan,
     include_source_dependencies, install_selection)
 from emberbsd_sdk.source_wave import SourceWaveLock
 from emberbsd_sdk.package_cache import PackageCache
@@ -664,42 +664,61 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.store.calls, [])
         self.assertEqual(self.installer.actions, [])
 
-    def test_missing_root_downloads_available_dependencies_of_source_graph(self):
-        self.cfg['source'] = {name: str(self.root / name) for name in ('ports_root', 'pkgsrc', 'makeconf', 'state')}
-        (self.root / 'ports_root/profiles/package-sets').mkdir(parents=True)
-        (self.root / 'state').mkdir()
-        (self.root / 'state/packages').write_text('devel/missing@native missing-1\ndevel/lib@native lib-1\n')
+    def test_source_plan_does_not_select_catalog_archives_for_graph_dependencies(self):
+        self._source()
+        missing, lib = 'devel/missing@native', 'devel/lib@native'
+        self._graph([lib, missing], [(lib, lib), (lib, missing), (missing, missing)],
+                    {missing: 'missing-1', lib: 'lib-1'})
         plan = self.plan(roots=['devel/missing@native'])
         with patch('emberbsd_sdk.sdk_client.run_source') as source:
             result = include_source_dependencies(plan, self.release, self.catalogs, self.cfg,
                                                   self.installer, self.cache)
         source.assert_called_once_with(self.cfg, ['devel/missing@native'], 'plan')
-        self.assertEqual([p['pkgname'] for p in result['packages']], ['lib-1'])
+        self.assertEqual(result['packages'], [])
         self.assertEqual(result['build_roots'], ['devel/missing@native'])
         self.assertEqual(result['roots'], ['devel/missing@native'])
+        self.assertEqual(result['source_packages'], {missing: 'missing-1', lib: 'lib-1'})
 
-    def test_source_plan_omits_the_binary_providers_build_tool(self):
+    def test_source_handoff_leaves_archive_reuse_to_ports(self):
         tool, provider, app = 'devel/tool@native', 'devel/lib@native', 'net/app@native'
         order = [tool, provider, app]
         self._source()
-        self._graph(order, [(tool, provider), (provider, app)], dict(zip(order, ['tool-1', 'lib-1', 'app-1'])))
+        self._graph(order, [(tool, tool), (provider, provider), (app, app),
+                            (tool, provider), (provider, app)],
+                    dict(zip(order, ['tool-1', 'lib-1', 'app-1'])))
         release, catalogs = self._channel([('tool', tool, 'tool-1', []), ('lib', provider, 'lib-1', [])])
         plan = installation_plan(release, catalogs, self.cfg, self.installer, self.cache, roots=[app])
         with patch('emberbsd_sdk.sdk_client.run_source'):
             result = include_source_dependencies(plan, release, catalogs, self.cfg, self.installer, self.cache)
-        self.assertEqual([row['root'] for row in result['packages']], [provider])
+        self.assertEqual(result['packages'], [])
         self.assertEqual(result['build_roots'], [app])
         explicit = installation_plan(release, catalogs, self.cfg, self.installer, self.cache, roots=[tool, app])
         with patch('emberbsd_sdk.sdk_client.run_source'):
             result = include_source_dependencies(explicit, release, catalogs, self.cfg, self.installer, self.cache)
-        self.assertEqual({row['root'] for row in result['packages']}, {provider, tool})
+        self.assertEqual({row['root'] for row in result['packages']}, {tool})
         self.assertEqual(result['roots'], [tool, app])
+        self.assertNotIn(provider, {row['root'] for row in result['packages']})
+
+    def test_source_handoff_rejects_symlinked_graph_inputs(self):
+        self._source()
+        root = 'devel/missing@native'
+        state = self._graph([root], [(root, root)], {root: 'missing-1'})
+        external = self.root / 'external-edges'
+        external.write_text(root + ' ' + root + '\n')
+        (state / 'edges').unlink()
+        (state / 'edges').symlink_to(external)
+        plan = self.plan(roots=[root])
+        with patch('emberbsd_sdk.sdk_client.run_source'):
+            with self.assertRaisesRegex(SDKError, 'not a regular file'):
+                include_source_dependencies(plan, self.release, self.catalogs, self.cfg,
+                                            self.installer, self.cache)
+        self.assertTrue((state / 'edges').is_symlink())
 
     def test_source_dependency_version_mismatch_remains_for_ports(self):
-        self.cfg['source'] = {name: str(self.root / name) for name in ('ports_root', 'pkgsrc', 'makeconf', 'state')}
-        (self.root / 'ports_root/profiles/package-sets').mkdir(parents=True)
-        (self.root / 'state').mkdir()
-        (self.root / 'state/packages').write_text('devel/missing@native missing-1\ndevel/lib@native lib-2\n')
+        self._source()
+        missing, lib = 'devel/missing@native', 'devel/lib@native'
+        self._graph([lib, missing], [(lib, lib), (lib, missing), (missing, missing)],
+                    {missing: 'missing-1', lib: 'lib-2'})
         plan = self.plan(roots=['devel/missing@native'])
         with patch('emberbsd_sdk.sdk_client.run_source'):
             result = include_source_dependencies(plan, self.release, self.catalogs, self.cfg,
@@ -707,13 +726,18 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(result['packages'], [])
 
     def test_requested_binary_conflicting_with_source_dependency_moves_to_source(self):
-        self.cfg['source'] = {name: str(self.root / name) for name in ('ports_root', 'pkgsrc', 'makeconf', 'state')}
-        (self.root / 'ports_root/profiles/package-sets').mkdir(parents=True)
-        (self.root / 'state').mkdir()
+        self._source()
         path = self.root / 'state/packages'
+        names = {'devel/missing@native': 'missing-1', 'devel/lib@native': 'lib-2',
+                 'net/app@native': 'app-2'}
+        self._graph(['devel/lib@native', 'devel/missing@native', 'net/app@native'],
+                    [('devel/lib@native', 'devel/lib@native'),
+                     ('devel/lib@native', 'devel/missing@native'),
+                     ('devel/missing@native', 'devel/missing@native'),
+                     ('devel/lib@native', 'net/app@native'),
+                     ('net/app@native', 'net/app@native')], names)
         def source(config, roots, command):
-            path.write_text('devel/missing@native missing-1\ndevel/lib@native lib-2\n' +
-                            ('net/app@native app-2\n' if 'net/app@native' in roots else ''))
+            path.write_text(''.join(root + ' ' + name + '\n' for root, name in names.items()))
         plan = self.plan(roots=['net/app@native', 'devel/missing@native'])
         with patch('emberbsd_sdk.sdk_client.run_source', side_effect=source):
             result = include_source_dependencies(plan, self.release, self.catalogs, self.cfg,
@@ -789,33 +813,13 @@ class ClientTests(unittest.TestCase):
         errors = io.StringIO()
         with patch('emberbsd_sdk.sdk_client.run_source', side_effect=source), redirect_stderr(errors):
             install_selection(plan, self.cfg, self.installer, self.cache, self.store,
-                              refresh_current=refresh, accepted_release=accepted)
+                              accepted_release=accepted)
         calls = [json.loads(line) for line in call_log.read_text().splitlines()] if call_log.exists() else []
         self.assertEqual((state / 'order').read_bytes(), original_order)
         self.assertEqual((state / 'order').stat().st_ino, order_inode)
         self.assertEqual((state / 'edges').read_bytes(), original_edges)
         self.assertFalse((state / 'build.lock').exists())
         return calls, errors.getvalue()
-
-    def test_adopted_archive_error_identifies_the_release_that_supplied_it(self):
-        app = 'net/app@native'
-        published = self._channel([('app', app, 'app-1', [])])
-        with patch.object(self.store, 'verify', side_effect=HTTPStatusError(403, 'GET', 'app-1.tgz')):
-            with self.assertRaises(ArchiveUnavailable) as failure:
-                self._waves([app], [(app, app)], {app: 'app-1'},
-                            lambda: (*published, 'new-release'), accepted='initial-release')
-        self.assertEqual(failure.exception.release_digest, 'new-release')
-        self.assertFalse(self.installer.actions)
-
-    def test_adoption_shares_candidate_inventory_and_refreshes_the_final_plan(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        self.installer.present.update(('lib-1', 'app-1'))
-        _adopt_published(self.cfg, self.installer, self.cache, self.store, self.release,
-            self.catalogs, {lib: 'lib-1', app: 'app-1'}, [lib, app], {lib, app}, [],
-            roots=[app], dependencies={lib: set(), app: {lib}}, release_digest='release')
-        self.assertEqual(self.installer.recover_args, [False, False])
-        self.assertEqual(self.installer.actions, [])
-        self.assertEqual(self.store.calls, [])
 
     def test_source_wave_reads_each_used_database_once_per_phase(self):
         from emberbsd_sdk.sdk_client import _accept_built_wave, _retain_current
@@ -834,150 +838,16 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(pending, set())
         self.assertEqual(self.installer.recover_args, [False] * 4)
 
-    def test_adoption_refreshes_a_package_removed_during_selection(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        inventories = [{'lib-1', 'app-1'}, {'lib-1'}]
-        with patch.object(self.installer, 'installed', side_effect=inventories):
-            _adopt_published(self.cfg, self.installer, self.cache, self.store, self.release,
-                self.catalogs, {lib: 'lib-1', app: 'app-1'}, [lib, app], {lib, app}, [],
-                roots=[app], dependencies={lib: set(), app: {lib}}, release_digest='release')
-        self.assertEqual([action[0] for action in self.installer.actions], ['check', 'install', 'configure'])
-
-    def test_running_install_adopts_new_current_between_source_waves(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        published = self._channel([('app', app, 'app-1', [])])
-        snapshots = iter(((*self._channel([]), 'same'), (*published, 'newer')))
-
-        def refresh():
-            return next(snapshots)
-
-        calls, errors = self._waves(
-            [lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh)
-        self.assertEqual([call[0] for call in calls], [[lib]])
-        self.assertEqual({call[2] for call in calls}, {'build'})
-        self.assertEqual([call[1] for call in self.store.calls],
-                         ['current/host/darwin-arm64/app-1.tgz'])
-        self.assertIn('Current changed', errors)
-        self.assertIn('installing them instead of building', errors)
-        self.assertNotIn('generation', errors)
-
-    def test_unchanged_current_does_not_rebuild_or_download(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        empty = (*self._channel([]), 'same')
-
-        def refresh():
-            return empty
-
-        calls, errors = self._waves(
-            [lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh)
-        self.assertEqual([call[0] for call in calls], [[lib], [app]])
-        self.assertEqual(self.store.calls, [])
-        self.assertNotIn('Current changed', errors)
-        self.assertNotIn('installing them instead of building', errors)
-
-    def test_binary_provider_omits_its_build_tool_but_preserves_direct_inputs(self):
-        tool, provider, app = 'devel/tool@native', 'devel/lib@native', 'net/app@native'
-        roots = [tool, provider, app]
-        names = dict(zip(roots, ['tool-1', 'lib-1', 'app-1']))
-        graph = [(tool, provider), (provider, app)]
-        channel = (*self._channel([('lib', provider, 'lib-1', [])]), 'published')
-        calls, _ = self._waves(roots, graph, names, lambda: channel, roots=[app])
-        self.assertEqual([call[0] for call in calls], [[app]])
-        self.assertEqual([call[1] for call in self.store.calls], ['current/host/darwin-arm64/lib-1.tgz'])
-
     def test_installed_provider_tool_is_built_when_another_source_consumer_needs_it(self):
         tool, provider, first, second = ('devel/tool@native', 'devel/lib@native',
                                          'net/first@native', 'net/second@native')
         order = [tool, provider, first, second]
-        edges = [(tool, provider), (provider, first), (tool, second)]
+        edges = [(root, root) for root in order]
+        edges.extend([(tool, provider), (provider, first), (tool, second)])
         names = dict(zip(order, ['tool-1', 'lib-1', 'first-1', 'second-1']))
         calls, _ = self._waves(order, edges, names, lambda: (*self._channel([]), 'same'),
                                roots=[first, second], installed=['lib-1'])
-        self.assertEqual([call[0] for call in calls], [[tool, first], [second]])
-
-    def test_expired_current_is_not_adopted_and_the_build_continues(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        seen = {'n': 0}
-
-        def refresh():
-            seen['n'] += 1
-            if seen['n'] > 1:
-                body = dict(schema='emberbsd.channel.v2', channel='current', issued_at=100, expires_at=300,
-                            release=dict(id='rel', path='rel/release.p7m', size=1, sha256='a' * 64))
-                parse_channel(json.dumps(body).encode(), 'current', now=300)
-            return (*self._channel([]), 'same')
-
-        calls, errors = self._waves(
-            [lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh)
-        self.assertEqual([call[0] for call in calls], [[lib], [app]])
-        self.assertEqual(self.store.calls, [])
-        self.assertIn('expired', errors)
-        self.assertNotIn('generation', errors)
-
-    def test_untrusted_current_stops_without_adoption(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        seen = {'n': 0}
-
-        def refresh():
-            seen['n'] += 1
-            if seen['n'] > 1:
-                raise SDKError('CMS signature/certificate verification failed; check trust')
-            return (*self._channel([]), 'same')
-
-        with self.assertRaisesRegex(SDKError, 'CMS signature'):
-            self._waves([lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh,
-                        build=lambda roots, private: (private / 'done').open('a').write(roots[0] + ' lib-1 built\n'))
-        self.assertEqual(self.store.calls, [])
-        self.assertNotIn('app-1', self.installer.present)
-
-    def test_unreachable_current_continues_without_a_new_download(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        seen = {'n': 0}
-
-        def refresh():
-            seen['n'] += 1
-            if seen['n'] > 1:
-                store = HTTPStore('https://packages.example')
-                connections = [unittest.mock.Mock() for _ in range(3)]
-                for connection in connections:
-                    connection.getresponse.side_effect = TimeoutError()
-                with patch('emberbsd_sdk.release_s3.http.client.HTTPSConnection', side_effect=connections):
-                    store.read('current.p7m', 1024)
-            return (*self._channel([]), 'same')
-
-        calls, errors = self._waves(
-            [lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh)
-        self.assertEqual([call[0] for call in calls], [[lib], [app]])
-        self.assertEqual(self.store.calls, [])
-        self.assertIn('could not be reread', errors)
-
-    def test_tls_eof_during_channel_reread_continues_the_build(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        seen = {'n': 0}
-
-        def refresh():
-            seen['n'] += 1
-            if seen['n'] > 1:
-                store = HTTPStore('https://packages.example')
-                connection = unittest.mock.Mock()
-                connection.getresponse.side_effect = ssl.SSLEOFError('unexpected eof')
-                with patch('emberbsd_sdk.release_s3.http.client.HTTPSConnection', return_value=connection):
-                    store.read('current.p7m', 1024)
-            return (*self._channel([]), 'same')
-
-        calls, errors = self._waves(
-            [lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh)
-        self.assertEqual([call[0] for call in calls], [[lib], [app]])
-        self.assertIn('could not be reread', errors)
-        self.assertNotIn('certificate', errors)
-
-    def test_pkgname_mismatch_stays_on_the_source_wave(self):
-        app = 'net/app@native'
-        published = (*self._channel([('app', app, 'app-2', [])]), 'newer')
-        calls, _errors = self._waves([app], [(app, app)], {app: 'app-1'}, lambda: published,
-                                     build=lambda roots, private: (private / 'done').open('a').write(roots[0] + ' app-1 built\n'))
-        self.assertEqual([call[0] for call in calls], [[app]])
-        self.assertEqual(self.store.calls, [])
+        self.assertEqual([call[0] for call in calls], [[tool, first, second]])
 
     def test_newer_installed_native_is_not_replaced_or_rebuilt(self):
         lib = 'devel/lib@native'
@@ -996,102 +866,6 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn('lib-1', self.installer.present)
         self.assertNotIn('without installing', errors)
         self.assertNotIn('generation', errors)
-
-    def test_published_consumer_keeps_a_newer_installed_dependency(self):
-        provider_root, consumer_root = 'textproc/libxml2@native', 'cad/consumer@native'
-        installed_name = 'libxml2-2.15.4nb5'
-        prefix, database = self.root / 'prefix', self.root / 'pkgdb'
-        prefix.mkdir()
-        installed_dir = database / installed_name
-        installed_dir.mkdir(parents=True)
-        (installed_dir / '+CONTENTS').write_text('@cwd /prefix\n@name ' + installed_name + '\n')
-        (installed_dir / '+BUILD_INFO').write_text('PROVIDES=/prefix/lib/libxml2.so.2\n')
-
-        def package_archive(path, name, *, depends=(), providers=()):
-            contents = '@cwd /producer/prefix\n@name ' + name + '\n' + ''.join(
-                '@pkgdep ' + value + '\n' for value in depends)
-            info = ''.join('PROVIDES=/producer/prefix/' + value + '\n' for value in providers)
-            with tarfile.open(path, 'w:gz') as archive:
-                for filename, data in (('+CONTENTS', contents), ('+BUILD_INFO', info)):
-                    content = data.encode()
-                    member = tarfile.TarInfo(filename)
-                    member.size = len(content)
-                    archive.addfile(member, io.BytesIO(content))
-            return path
-
-        provider = package_archive(self.root / 'provider.tgz', 'libxml2-2.15.4nb4',
-                                   providers=('lib/libxml2.so.2',))
-        consumer = package_archive(self.root / 'consumer.tgz', 'consumer-1',
-                                   depends=('libxml2>=2.14.6nb2',))
-        payloads = {'libxml2-2.15.4nb4': provider.read_bytes(), 'consumer-1': consumer.read_bytes()}
-
-        class CatalogStore(Store):
-            def verify(self, key, size, sha256, *, sink):
-                self.calls.append(('get', key))
-                payload = payloads['libxml2-2.15.4nb4' if key.endswith('libxml2-2.15.4nb4.tgz') else 'consumer-1']
-                if len(payload) != size or hashlib.sha256(payload).hexdigest() != sha256:
-                    raise SDKError('invalid downloaded bytes')
-                sink.write(payload)
-
-        class ReuseInstaller(PackageInstaller):
-            def __init__(self):
-                self.crypto = object()
-                self.present = {installed_name}
-                self.checked_updates = []
-                self.installed_paths = []
-            def installed(self, _config, *, recover=True):
-                return self.present
-            def check(self, _path, _config):
-                pass
-            def check_updates(self, packages, _archives, _config):
-                self.checked_updates.extend(packages)
-            def install(self, path, _config, *, checked=False, configure=True, automatic=False):
-                self.installed_paths.append(path.name)
-            def configure(self, _config):
-                pass
-
-        artifacts = []
-        for identity, filename, deps in (('provider', 'libxml2-2.15.4nb4.tgz', []),
-                                        ('consumer', 'consumer-1.tgz', ['provider'])):
-            payload = payloads['libxml2-2.15.4nb4' if identity == 'provider' else 'consumer-1']
-            artifacts.append(dict(id=identity, path='native/' + filename, kind='host-package', host=self.host,
-                                  target=None, size=len(payload), sha256=hashlib.sha256(payload).hexdigest(),
-                                  unpacked_size=1, depends=deps))
-        release = dict(release_id='current', artifacts=artifacts)
-        catalogs = [dict(repository='native', sets={}, packages=[
-            dict(root=provider_root, pkgname='libxml2-2.15.4nb4', artifact='provider'),
-            dict(root=consumer_root, pkgname='consumer-1', artifact='consumer')])]
-        self._source()
-        cfg = dict(host=self.host, prefix=str(prefix), pkgdb=str(database))
-        self.cfg = dict(repositories={'native': cfg}, source=self.cfg['source'])
-        self._graph([provider_root, consumer_root],
-                    [(provider_root, provider_root), (provider_root, consumer_root), (consumer_root, consumer_root)],
-                    {provider_root: 'libxml2-2.15.4nb4', consumer_root: 'consumer-1'})
-        plan = dict(roots=[provider_root, consumer_root], build_roots=[provider_root, consumer_root], packages=[],
-                    source_packages={provider_root: 'libxml2-2.15.4nb4', consumer_root: 'consumer-1'},
-                    download_size=0, unpacked_size=0)
-        installer, store = ReuseInstaller(), CatalogStore(b'')
-        built = []
-
-        def pmatch(_crypto, pattern, name):
-            if pattern.startswith('libxml2>='):
-                return name in ('libxml2-2.15.4nb4', installed_name)
-            return False
-
-        with patch('emberbsd_sdk.sdk_client.check_space'), \
-                patch('emberbsd_sdk.package_install.inspect_install_paths'), \
-                patch('emberbsd_sdk.package_updates._matches', side_effect=pmatch), \
-                patch('emberbsd_sdk.sdk_client._matches', side_effect=pmatch), \
-                patch('emberbsd_sdk.package_automatic.finish'), \
-                patch('emberbsd_sdk.sdk_client.run_source', side_effect=lambda *_args, **_kwargs: built.append(_args)):
-            install_selection(plan, self.cfg, installer, self.cache, store,
-                              refresh_current=lambda: (release, catalogs, 'newer'), accepted_release='same')
-        self.assertEqual(built, [])
-        self.assertEqual(len(installer.installed_paths), 1)
-        provider_row = next(item for item in installer.checked_updates if item['root'] == provider_root)
-        self.assertEqual(provider_row['pkgname'], installed_name)
-        self.assertIsNone(provider_row['artifact'])
-        self.assertNotIn('libxml2-2.15.4nb4', installer.present)
 
     def test_saved_edges_keep_target_fed_native_context(self):
         tool, app = 'cross/cross-libtool-base@native', 'x11/app'
@@ -1133,6 +907,46 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(set(calls[0][0]), {lib, tool})
         self.assertEqual(calls[0][2], 'build')
 
+    def test_source_graph_is_handed_to_ports_once_without_catalog_refresh(self):
+        from unittest.mock import Mock
+        lib, app = 'devel/lib@native', 'net/app@native'
+        current = Mock(side_effect=AssertionError('source handoff reread the binary channel'))
+        calls, _errors = self._waves(
+            [lib, app], [(lib, lib), (lib, app), (app, app)],
+            {lib: 'lib-1', app: 'app-1'}, current)
+        self.assertEqual([call[0] for call in calls], [[lib, app]])
+        self.assertEqual(current.call_count, 0)
+        self.assertEqual(self.store.calls, [])
+
+    def test_run_source_passes_release_url_and_complete_roots_to_ports(self):
+        from types import SimpleNamespace
+        from emberbsd_sdk.sdk_client import run_source
+        self._source()
+        self.cfg.update(host_prefix=str(self.root / 'host'), url='https://mirror.example/base/',
+                        url_prefix='device/releases')
+        native = SimpleNamespace(path='/selected/bin', tool=lambda name: '/selected/bin/' + name)
+        roots = ['devel/lib@native', 'net/app@native']
+
+        def selector(arguments, **_kwargs):
+            self.assertEqual(arguments, ['--ports-root', self.cfg['source']['ports_root'], 'build',
+                '--host-prefix', self.cfg['host_prefix'], '--state', self.cfg['source']['state'],
+                '--package', roots[0], '--package', roots[1]])
+            self.assertEqual(os.environ['CROSS_BULK_RELEASE_URL'],
+                             'https://mirror.example/base/device/releases')
+            return 0
+
+        destination = '\n'.join((self.cfg['repositories']['native']['prefix'],
+                                 self.cfg['repositories']['native']['pkgdb'], '',
+                                 self.host['os'], self.host['arch'])) + '\n'
+        with patch.dict(os.environ, {'CROSS_BULK_RELEASE_URL': 'https://old.example'}), \
+             patch('emberbsd_sdk.sdk_client.load_host_prefix', return_value=native), \
+             patch('emberbsd_sdk.sdk_client.subprocess.run',
+                   return_value=SimpleNamespace(returncode=0, stdout=destination, stderr='')) as query, \
+             patch('emberbsd_sdk.package_selection.main', side_effect=selector):
+            run_source(self.cfg, roots, 'build')
+            self.assertEqual(os.environ['CROSS_BULK_RELEASE_URL'], 'https://old.example')
+        self.assertEqual(query.call_count, 1)
+
     def test_missing_saved_graph_keeps_one_selected_build(self):
         self._source()
         plan = dict(roots=['devel/missing@native'], build_roots=['devel/missing@native'], packages=[],
@@ -1140,13 +954,12 @@ class ClientTests(unittest.TestCase):
         with patch('emberbsd_sdk.sdk_client.build_missing') as build, \
                 patch('emberbsd_sdk.sdk_client.run_source') as source:
             install_selection(plan, self.cfg, self.installer, self.cache, self.store,
-                              refresh_current=lambda: (self.release, self.catalogs, 'same'),
                               accepted_release='same')
         build.assert_called_once()
         self.assertEqual(build.call_args.args[1], ['devel/missing@native'])
         source.assert_not_called()
 
-    def test_narrowed_order_is_restored_when_the_wave_fails(self):
+    def test_full_graph_is_built_once_and_original_order_survives_failure(self):
         lib, app = 'devel/lib@native', 'net/app@native'
         self._source()
         state = self._graph([lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'})
@@ -1157,8 +970,8 @@ class ClientTests(unittest.TestCase):
 
         def source(config, roots, command, binaries=(), controller_mode=None):
             private = Path(config['source']['state'])
-            self.assertEqual(roots, [lib])
-            self.assertEqual((private / 'order').read_text().split(), [lib])
+            self.assertEqual(roots, [lib, app])
+            self.assertEqual((private / 'order').read_text().split(), [lib, app])
             self.assertEqual((state / 'order').stat().st_ino, inode)
             self.assertIn(f'{lib} {app}', (private / 'edges').read_text())
             raise SDKError('Ports build failed (1); compatible objects and logs were retained')
@@ -1166,84 +979,13 @@ class ClientTests(unittest.TestCase):
         with patch('emberbsd_sdk.sdk_client.run_source', side_effect=source):
             with self.assertRaisesRegex(SDKError, 'Ports build failed'):
                 install_selection(plan, self.cfg, self.installer, self.cache, self.store,
-                                  refresh_current=lambda: (*self._channel([]), 'same'),
                                   accepted_release='same')
         self.assertEqual((state / 'order').read_bytes(), original)
         self.assertEqual((state / 'order').stat().st_ino, inode)
         self.assertFalse((state / 'build.lock').exists())
 
-    def test_http_status_during_channel_reread_does_not_restart_the_install(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        for status in (404, 503):
-            with self.subTest(status=status):
-                seen = {'n': 0}
-
-                def refresh(status=status):
-                    seen['n'] += 1
-                    if seen['n'] > 1:
-                        raise HTTPStatusError(status, 'GET', '/current.p7m')
-                    return (*self._channel([]), 'same')
-
-                calls, errors = self._waves(
-                    [lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh)
-                self.assertEqual([call[0] for call in calls], [[lib], [app]])
-                self.assertIn(f'HTTP {status}', errors)
-                self.assertIn('could not be reread', errors)
-                self.assertNotIn('displaced', errors)
-
-    def test_certificate_schema_and_not_yet_valid_stop_the_reread(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        graph = ([lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'})
-
-        def certificate():
-            store = HTTPStore('https://packages.example')
-            connection = unittest.mock.Mock()
-            connection.request.side_effect = ssl.SSLCertVerificationError('invalid certificate')
-            with patch('emberbsd_sdk.release_s3.http.client.HTTPSConnection', return_value=connection):
-                store.read('current.p7m', 1024)
-
-        def not_yet_valid():
-            body = dict(schema='emberbsd.channel.v2', channel='current', issued_at=100, expires_at=300,
-                        release=dict(id='rel', path='rel/release.p7m', size=1, sha256='a' * 64))
-            parse_channel(json.dumps(body).encode(), 'current', now=99)
-
-        def schema():
-            body = dict(schema='emberbsd.channel.v1', channel='current', issued_at=100, expires_at=300,
-                        release=dict(id='rel', path='rel/release.p7m', size=1, sha256='a' * 64))
-            parse_channel(json.dumps(body).encode(), 'current', now=200)
-
-        def signature():
-            raise SDKError('CMS signature/certificate verification failed; check trust')
-
-        cases = (
-            (certificate, 'certificate verification failed', False),
-            (not_yet_valid, 'not yet valid', False),
-            (schema, 'unsupported channel schema', False),
-            (signature, 'CMS signature', False),
-        )
-        for failure, message, expired in cases:
-            with self.subTest(message=message):
-                seen = {'n': 0}
-
-                def refresh(failure=failure):
-                    seen['n'] += 1
-                    if seen['n'] > 1:
-                        failure()
-                    return (*self._channel([]), 'same')
-
-                with self.assertRaisesRegex(SDKError, message) as caught:
-                    self._waves(*graph, refresh)
-                self.assertEqual(isinstance(caught.exception, (TransportError, ChannelExpired, HTTPStatusError)), expired)
-
-    def test_broken_catalog_closure_is_not_a_source_build(self):
-        app = 'net/app@native'
-        published = (*self._channel([('app', app, 'app-1', ['missing'])]), 'newer')
-        with self.assertRaisesRegex(SDKError, 'authenticated catalog closure is incomplete'):
-            self._waves([app], [(app, app)], {app: 'app-1'}, lambda: published)
-
-    def test_exact_catalog_upgrade_replaces_an_older_install(self):
+    def test_installed_older_source_package_stays_with_ports(self):
         lib = 'devel/lib@native'
-        published = (*self._channel([('lib', lib, 'lib-2', [])]), 'newer')
         self.installer.crypto = object()
 
         def matches(_crypto, pattern, name):
@@ -1251,10 +993,10 @@ class ClientTests(unittest.TestCase):
             return False
 
         with patch('emberbsd_sdk.sdk_client._matches', side_effect=matches):
-            calls, errors = self._waves([lib], [(lib, lib)], {lib: 'lib-2'}, lambda: published, installed={'lib-1'})
-        self.assertEqual(calls, [])
-        self.assertEqual([call[1] for call in self.store.calls], ['current/host/darwin-arm64/lib-2.tgz'])
-        self.assertIn('installing them instead of building', errors)
+            calls, _errors = self._waves([lib], [(lib, lib)], {lib: 'lib-2'},
+                                         lambda: self.fail('source build reread the catalog'), installed={'lib-1'})
+        self.assertEqual([call[0] for call in calls], [[lib]])
+        self.assertEqual(self.store.calls, [])
 
     def test_skipped_native_blocks_the_dependent(self):
         lib, app = 'devel/lib@native', 'net/app@native'
@@ -1266,7 +1008,7 @@ class ClientTests(unittest.TestCase):
             self._waves([lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'},
                         lambda: (*self._channel([]), 'same'), build=build)
         calls = [json.loads(line) for line in (self.root / 'wave-calls.jsonl').read_text().splitlines()]
-        self.assertEqual([call[0] for call in calls], [[lib]])
+        self.assertEqual([call[0] for call in calls], [[lib, app]])
 
     def test_target_acceptance_ignores_the_native_package_database(self):
         app = 'x11/app'
@@ -1277,25 +1019,6 @@ class ClientTests(unittest.TestCase):
         with self.assertRaisesRegex(SDKError, 'without installing'):
             self._waves([app], [(app, app)], {app: 'app-1'}, lambda: (*self._channel([]), 'same'),
                         build=lambda _roots, _private: None)
-
-    def test_shared_stage_pair_stays_in_one_wave(self):
-        llvm, devel = 'lang/llvm', 'lang/llvm-devel'
-        calls, _errors = self._waves(
-            [llvm, devel], [(llvm, llvm), (llvm, devel), (devel, devel)],
-            {llvm: 'llvm-1', devel: 'llvm-devel-1'}, lambda: (*self._channel([]), 'same'))
-        self.assertEqual([call[0] for call in calls], [[llvm, devel]])
-        self.assertEqual(calls[0][3].split(), [llvm, devel])
-
-    def test_shared_stage_pair_waits_for_another_dependency(self):
-        llvm, devel, gate, held = 'lang/llvm', 'lang/llvm-devel', 'devel/gate', 'devel/held'
-        calls, _errors = self._waves(
-            [llvm, gate, held, devel],
-            [(llvm, llvm), (gate, gate), (held, held), (devel, devel),
-             (gate, held), (llvm, devel), (held, devel)],
-            {llvm: 'llvm-1', devel: 'llvm-devel-1', gate: 'gate-1', held: 'held-1'},
-            lambda: (*self._channel([]), 'same'))
-        self.assertEqual(calls[0][0], [llvm, gate])
-        self.assertNotIn(devel, calls[0][0])
 
     def test_newer_target_is_not_scheduled_for_replacement(self):
         app = 'x11/app'
@@ -1350,57 +1073,6 @@ class ClientTests(unittest.TestCase):
 
         with self.assertRaisesRegex(SDKError, 'does not match the graph'):
             self._waves([app], [(app, app)], {app: 'app-1'}, lambda: (*self._channel([]), 'same'), build=build)
-
-    def test_channel_reread_keeps_the_source_lock(self):
-        lib, app = 'devel/lib@native', 'net/app@native'
-        seen = {'n': 0}
-
-        def refresh():
-            seen['n'] += 1
-            if seen['n'] > 1:
-                state = self.root / 'state'
-                self.assertTrue((state / 'build.lock').is_dir())
-                self.assertNotEqual((state / 'build.lock' / 'pid').read_text().strip(), str(os.getpid()))
-                with self.assertRaisesRegex(SDKError, 'writer is busy'):
-                    with directory_lock(state / 'build.lock'):
-                        pass
-            return (*self._channel([]), 'same')
-
-        calls, _errors = self._waves(
-            [lib, app], [(lib, lib), (lib, app), (app, app)], {lib: 'lib-1', app: 'app-1'}, refresh)
-        self.assertEqual([call[0] for call in calls], [[lib], [app]])
-        self.assertFalse((self.root / 'state' / 'build.lock').exists())
-
-    def test_shared_stage_grouping_follows_each_role(self):
-        llvm, native, devel, native_devel = (
-            'lang/llvm', 'lang/llvm@native', 'lang/llvm-devel', 'lang/llvm-devel@native')
-        blocker, later = 'devel/blocker', 'devel/later'
-        order = [llvm, native, devel, native_devel, blocker, later]
-        deps = {
-            llvm: [],
-            native: [blocker],
-            devel: [llvm],
-            native_devel: [native],
-            blocker: [later],
-            later: [blocker],
-        }
-        code = (
-            'import json\n'
-            'from emberbsd_sdk.sdk_client import _ready_wave\n'
-            f'order = {order!r}\n'
-            f'deps = {deps!r}\n'
-            'print(json.dumps(_ready_wave(order, deps, set(order))))\n'
-        )
-        checkout = Path(__file__).resolve().parents[1]
-        results = []
-        for seed in range(8):
-            env = os.environ.copy()
-            env['PYTHONHASHSEED'] = str(seed)
-            env['PYTHONPATH'] = str(checkout / 'src')
-            out = subprocess.check_output([sys.executable, '-c', code], env=env, cwd=checkout)
-            results.append(out)
-        self.assertEqual(len(set(results)), 1)
-        self.assertEqual(json.loads(results[0]), [llvm, devel])
 
     def test_ports_receipt_rotation_does_not_change_the_shared_order(self):
         self._source()

@@ -1,6 +1,6 @@
 # Minimal SDK client
 
-For CMake applications, start with [app init, deps and build](applications.md).
+For CMake, Meson, Cargo, Go and Python applications, start with [app init, deps and build](applications.md).
 Only `app deps` requests packages. Local builds reuse the selected tools and sysroot.
 
 The client connects the signed `current` catalog to pkg_tools and the existing
@@ -318,30 +318,15 @@ selection; ordinary explicit source builds keep their existing behavior.
 Version mismatches remain source work. Runtime dependency selection in the
 binary catalog and build dependency resolution in Ports remain separate.
 
-`install` keeps that order. Before each ready source wave it rereads the
-authenticated [`current.p7m`](signed-releases.md) pointer: issuance, expiry,
-and the release size and SHA256. There is no generation counter and no saved
-channel state. A changed authenticated pointer is adopted in the same process.
-Packages that have not started, whose PKGNAME and runtime closure match the
-Ports graph exactly, are installed from that pointer instead of compiled.
-The client follows build dependencies from the requested source roots until it
-reaches an installed or selected binary package. That package brings its signed
-runtime dependencies. Its build tools enter the schedule only if another source
-consumer needs them or the user requests them directly.
-The running install is not restarted because the pointer changed. `plan`
-remains the snapshot from when it ran.
+The client uses a single verified catalog for binary selection.
+It sends the remaining dependency graph to one Ports controller.
+As soon as the dependencies of a package finish, Ports can schedule it.
+An independent slow build does not delay the next ready package.
+Ports uses [one reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/docs/reuse-key.md)
+for local archives and the signed S3 cache. A new installation reads the current catalog.
 
-An unchanged pointer does not download again and does not rebuild a package
-the current install already finished. An expired pointer, an HTTP error, or a
-transport failure is not adopted; the source build continues with the last
-verified catalog. That reread does not restart the install. A certificate,
-signature, schema, hash or not-yet-valid failure stops the install and does
-not install those bytes. A broken authenticated catalog is the same kind of
-failure, not a reason to compile the package.
-
-The source schedule holds the Ports `build.lock` for the whole interval:
-the saved graph is read under that lock, current is reread under that lock,
-and every wave's controller runs under that lock. The lock PID is the process
+The source schedule holds the Ports `build.lock` while it reads the saved graph
+and runs the controller. The lock PID is the process
 that starts the controller, not the client. That directory carries a token
 only that owner writes. A second client whose `mkdir` is rejected does not
 read, signal, or remove it. Before the controller may exec, the owner records its PID, the `ps` creation
@@ -401,9 +386,8 @@ between hosts.
 The private copy keeps the full edges, so a native tool that
 a later target package feeds still receives that target's settings.
 The client does not order a native-only subset with `selected-build`.
-`lang/llvm` with `lang/llvm-devel`, and the Qt and ICU pairs, stay in one wave
-when the second package is waiting only on the first, so the same-run shared
-stage still applies. A package recorded skipped or failed is not treated as
+Ports schedules the LLVM, Qt and ICU pairs with their shared stages.
+A package recorded skipped or failed is not treated as
 built, even when Ports exits 0 for a skip; its dependents do not start. A
 done row names the PKGPATH and the PKGNAME that was built. That PKGNAME has
 to be the graph package. A native package that Ports reused because the host
@@ -414,11 +398,9 @@ otherwise `package` and `replace` it with the older graph package. An
 installed target of the same package base is not scheduled when pkg_tools
 cannot show that it is older. A target
 package is accepted from an exact name in its own database or from a matching
-done row. The same PKGNAME in the other database does not count. An older
-installed package is replaced by the exact catalog package. A newer installed
-package is not. A
-transitive dependency of a newly published package can keep a newer installed
-package when the existing compatible-reuse check accepts it.
+done row. The same PKGNAME in the other database does not count. For an older
+installed package, the client selects a matching binary or lets Ports
+produce the exact package in the graph. It keeps newer installed packages.
 If `STATE/order` or `STATE/edges` is
 missing, or does not contain every source root, the client keeps one
 `selected-build` of the remaining roots and does not split that build.
@@ -554,9 +536,7 @@ Sizes and SHA256 come from the signed release; pkg_admin also authenticates each
 package. If an archive GET returns HTTP 403 or 404, the client reads signed metadata again.
 It replans once only if the verified release digest changed. With the same
 release, it reports the original HTTP error. Invalid signatures and corrupt
-archives stop the installation. Separately, a source install rereads the
-authenticated current pointer between build waves and installs a newly
-published exact package without starting the client again.
+archives stop the installation. Source compilation uses the Ports reuse key.
 
 The default cache budget is 512 MiB. The active selection may temporarily exceed
 it; older archives are removed first and the budget is restored after success.

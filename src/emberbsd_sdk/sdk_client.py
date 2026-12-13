@@ -11,17 +11,19 @@ from itertools import islice
 import os
 from pathlib import Path
 import platform
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from urllib.parse import urlsplit, urlunsplit
 
-from . import sysroot_package, package_automatic, package_runtime, prefix_lock
+from . import paths, sysroot_package, package_automatic, package_runtime, prefix_lock
 from .binary_catalog import load_release_catalogs, select_packages
 from .desktop_apps import bind_installed_desktops
 from .binary_release import _arch, _matches
 from .client_config import load_config, validate_config
-from .errors import ChannelExpired, SDKError, TransportError
+from .errors import SDKError
 from .host_prefix import load_host_prefix
 from .host_identity import native_cpu
 from .jsonio import json_bytes, read_json, write_json
@@ -314,7 +316,23 @@ def run_source(config, roots, command, *, binaries=(), controller_mode=None, con
     from . import package_selection
     source = config['source']
     native = load_host_prefix(config['host_prefix'], required_roles={'make', 'sh'})
-    values = dict(BMAKE=native.tool('make'), MAKECONF=source['makeconf'], PKGSRCDIR=source['pkgsrc'])
+    base_url = urlsplit(config.get('url', DEFAULT_URL))
+    if (base_url.scheme != 'https' or not base_url.hostname or base_url.username is not None or
+            base_url.password is not None or base_url.query or base_url.fragment):
+        raise SDKError('repository base must be an HTTPS URL without credentials, query or fragment')
+    base_prefix = base_url.path.strip('/')
+    url_prefix = config.get('url_prefix', '')
+    if base_prefix:
+        _key(base_prefix, 'current.p7m')
+    if url_prefix:
+        _key(url_prefix, 'current.p7m')
+    release_prefix = '/'.join(part for part in (base_prefix, url_prefix) if part)
+    if release_prefix:
+        _key(release_prefix, 'current.p7m')
+    release_url = urlunsplit((base_url.scheme, base_url.netloc,
+                              '/' + release_prefix if release_prefix else '', '', ''))
+    values = dict(BMAKE=native.tool('make'), MAKECONF=source['makeconf'], PKGSRCDIR=source['pkgsrc'],
+                  CROSS_BULK_RELEASE_URL=release_url)
     # Validate the producer's effective destinations before it can change them.
     for role in ('host', 'target'):
         configs = [c for c in config['repositories'].values() if c.get(role)]
@@ -394,50 +412,44 @@ def _required_source_inputs(roots, dependencies, supplied):
 
 
 def include_source_dependencies(plan, release, catalogs, config, installer, cache):
-    """Read the owner's resolved graph once, selecting exact available binaries."""
+    """Read the owner's graph once and move binary roots with mismatched inputs to Ports."""
     if not plan['build_roots'] or not config.get('source'):
         return plan
     _source_config(config, plan['build_roots'])
     path = Path(config['source']['state']) / 'packages'
-    selected = [c for c in catalogs if c['repository'] in config['repositories']]
-    records = {p['artifact']: p for c in selected for p in c['packages']}
     build_roots = set(plan['build_roots'])
-    while True:
-        run_source(config, sorted(build_roots), 'plan')
-        if not path.is_file():
-            raise SDKError('update Ports: source plan did not produce package identities')
-        names = {}
-        for line in path.read_text().splitlines():
-            root, name = line.split()
-            names[_parse_root(root, 'Ports graph')] = name
-        conflicts = set()
-        for root in set(plan['roots']) - build_roots:
-            closure = select_packages(release, selected, roots=[root])['packages']
-            if any(records[p['id']]['root'] in names and
-                   names[records[p['id']]['root']] != records[p['id']]['pkgname'] for p in closure):
-                conflicts.add(root)
-        if not conflicts:
-            break
-        # Each pass moves at least one original root to the owner's graph.
-        # A binary dependent must not survive replacement of its library.
-        build_roots.update(conflicts)
-    candidates = []
-    for package in records.values():
-        root = package['root']
-        if names.get(root) != package['pkgname']:
+    # Ask Ports to resolve the complete requested graph in one pass. It owns
+    # local archive and S3 reuse after this handoff.
+    run_source(config, sorted(plan['roots']), 'plan')
+    names = _read_source_names(path)
+    package_by_id = {package['artifact']['id']: package for package in plan['packages']}
+    for root in set(plan['roots']) - build_roots:
+        package = next((item for item in plan['packages'] if item['root'] == root), None)
+        if package is None:
             continue
-        closure = select_packages(release, selected, roots=[root])['packages']
-        if all(names.get(records[p['id']]['root']) == records[p['id']]['pkgname'] for p in closure):
-            candidates.append(root)
+        pending = [package['artifact']['id']]
+        seen = set()
+        mismatch = False
+        while pending:
+            identity = pending.pop()
+            if identity in seen:
+                continue
+            seen.add(identity)
+            item = package_by_id.get(identity)
+            if item is None:
+                raise SDKError(f'authenticated catalog omits closure package {identity}')
+            if names.get(item['root'], item['pkgname']) != item['pkgname']:
+                mismatch = True
+                break
+            pending.extend(item['artifact']['depends'])
+        if mismatch:
+            build_roots.add(root)
     graph = _read_source_graph(path.parent)
-    if graph and set(graph[0]) == names.keys() and build_roots <= names.keys():
-        installed = {role: _installed_names(config, installer, role) for role in ('host', 'target')}
-        supplied = {root for root, name in names.items() if
-                    _installed_is_current(installer, name, installed['host' if root.endswith('@native') else 'target'])}
-        needed = _required_source_inputs(build_roots, graph[1], supplied.union(candidates))
-        candidates = [root for root in candidates if root in needed]
-    result = installation_plan(release, catalogs, config, installer, cache,
-                               roots=[r for r in plan['roots'] if r not in build_roots] + candidates)
+    if graph is None or set(graph[0]) != names.keys() or build_roots - names.keys():
+        raise SDKError('update Ports: source graph does not prove every selected package identity')
+    binary_roots = [root for root in plan['roots'] if root not in build_roots]
+    result = (installation_plan(release, catalogs, config, installer, cache, roots=binary_roots)
+              if build_roots != set(plan['build_roots']) else plan)
     result['roots'] = plan['roots']
     result['build_roots'] = sorted(build_roots)
     result['source_packages'] = names
@@ -658,94 +670,62 @@ def _remove_conflicting(installer, cfg, repository, name, pending, automatic_sta
 
 
 def _read_source_graph(state):
-    """Return the saved build order and dependency edges, or None when either is absent.
-
-    Edges are `dependency dependent`, including a self-edge for every node.
-    The order file is the producer's schedule. Both must stay the full graph:
-    a later wave may build only the ready nodes, but target-fed native tools
-    are identified from edges to target packages that are not in that wave.
-    """
+    """Return one complete regular-file Ports graph or None when it is absent."""
     order_path, edges_path = state / 'order', state / 'edges'
-    if not order_path.is_file() or not edges_path.is_file():
-        return None
-    order = [line.strip() for line in order_path.read_text().splitlines() if line.strip()]
+    for path in (order_path, edges_path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise SDKError(f'Ports graph is not a regular file: {path.name}')
+    order = [line.strip() for line in _source_text(order_path).splitlines() if line.strip()]
+    if len(order) != len(set(order)):
+        raise SDKError('Ports graph order contains duplicate packages')
     deps = {root: [] for root in order}
-    for line in edges_path.read_text().splitlines():
+    self_edges = set()
+    for line in _source_text(edges_path).splitlines():
         parts = line.split()
-        if len(parts) < 2 or parts[0] == parts[1]:
-            continue
-        deps.setdefault(parts[1], []).append(parts[0])
+        if len(parts) != 2 or parts[0] not in deps or parts[1] not in deps:
+            raise SDKError('Ports dependency graph has an invalid edge')
+        if parts[0] == parts[1]:
+            self_edges.add(parts[0])
+        else:
+            deps[parts[1]].append(parts[0])
+    if self_edges != set(order):
+        raise SDKError('Ports dependency graph is incomplete')
     return order, deps
 
 
-def _catalog_closure_matches(root, names, release, catalogs, config):
-    """True when the signed catalog names this graph node and its runtime closure exactly."""
-    selected = [catalog for catalog in catalogs if catalog['repository'] in config['repositories']]
-    records, by_root = {}, {}
-    for catalog in selected:
-        for package in catalog['packages']:
-            records[package['artifact']] = package
-            by_root.setdefault(package['root'], package)
-    record = by_root.get(root)
-    if record is None or record['pkgname'] != names.get(root):
-        return False
+def _read_source_names(path):
+    """Read package identities without following symlinks or accepting duplicates."""
     try:
-        closure = select_packages(release, selected, roots=[root])['packages']
-    except KeyError as exc:
-        raise SDKError('authenticated catalog closure is incomplete') from exc
-    for item in closure:
-        closed = records.get(item['id'])
-        if closed is None:
-            raise SDKError(f"authenticated catalog omits closure package {item['id']}")
-        if names.get(closed['root']) != closed['pkgname']:
-            return False
-    return True
+        info = path.lstat()
+    except FileNotFoundError as exc:
+        raise SDKError('update Ports: source plan did not produce package identities') from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise SDKError('update Ports: source package list is not a regular file')
+    text = _source_text(path)
+    names = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) != 2:
+            raise SDKError('update Ports: source plan returned invalid package identities')
+        root = _parse_root(fields[0], 'Ports graph')
+        if root in names:
+            raise SDKError(f'update Ports: source graph repeats package identity for {root}')
+        names[root] = fields[1]
+    return names
 
 
-def _refresh_channel(refresh_current):
-    """Reread authenticated current.
-
-    An expired pointer, an HTTP status, or a transport failure keeps the last
-    verified catalog. Certificate, signature, schema, hash and not-yet-valid
-    failures are not transport errors and stop the install.
-    """
+def _source_text(path):
+    stream, before = paths.open_regular(path)
     try:
-        return refresh_current()
-    except (HTTPStatusError, TransportError, ChannelExpired) as exc:
-        print(f'Current channel could not be reread ({exc}); continuing with the last verified catalog.',
-              file=sys.stderr)
-        return None
-
-
-# Producer/consumer packages that cross-bulk compiles from one staged work
-# directory when both are in the same build. Keeping only one of the pair in
-# the schedule disables that handoff and builds each package alone.
-_SHARED_STAGE_PAIRS = (
-    ('lang/llvm', 'lang/llvm-devel'),
-    ('x11/qt6-qtbase', 'x11/qt6-qtbase-devel'),
-    ('textproc/icu', 'textproc/icu-devel'),
-)
-
-
-def _ready_wave(order, deps, pending):
-    ready = [root for root in order if root in pending and
-             not any(dep in pending for dep in deps.get(root, ()))]
-    selected = set(ready)
-    # Target and native copies of one PKGPATH are different packages. Walk
-    # both roles explicitly so set iteration order cannot pick one of them.
-    changed = True
-    while changed:
-        changed = False
-        for producer, consumer in _SHARED_STAGE_PAIRS:
-            for suffix in ('', '@native'):
-                producer_root = producer + suffix
-                consumer_root = consumer + suffix
-                if producer_root not in selected or consumer_root not in pending or consumer_root in selected:
-                    continue
-                if all(dep in selected or dep not in pending for dep in deps.get(consumer_root, ())):
-                    selected.add(consumer_root)
-                    changed = True
-    return [root for root in order if root in selected]
+        data = stream.read()
+    finally:
+        stream.close()
+    paths.verify_stable(path, before)
+    return data.decode('utf-8', 'strict')
 
 
 def _installed_names(config, installer, role, inventories=None):
@@ -795,70 +775,6 @@ def _replacement_is_upgrade(installer, graph_name, installed):
     base, pattern = _version_pattern(graph_name)
     siblings = [name for name in installed if name.rsplit('-', 1)[0] == base and name != graph_name]
     return bool(siblings) and all(not _matches(crypto, pattern, name) for name in siblings)
-
-
-def _adopt_published(config, installer, cache, store, release, catalogs, names, order, pending, binaries,
-                     *, roots, dependencies, release_digest):
-    """Download exact not-yet-started packages, including an older installed package.
-
-    A newer installed package stays on the source wave. An installer that cannot
-    ask pkg_tools whether the installed package is older does not download a
-    replacement.
-    """
-    candidates = []
-    inventories = None
-    for root in order:
-        if root not in pending or not _catalog_closure_matches(root, names, release, catalogs, config):
-            continue
-        if inventories is None:
-            # Candidate plans share one inventory. The final installation plan
-            # reads the databases again after candidate selection.
-            repositories = {catalog['repository'] for catalog in catalogs}
-            inventories = {repo: installer.installed(cfg, recover=False)
-                           for repo, cfg in config['repositories'].items() if repo in repositories}
-        one = installation_plan(release, catalogs, config, installer, cache, roots=[root], installed=inventories)
-        own = [package for package in one['packages'] if package['root'] == root]
-        # A newer installed package stays with Ports. An older installed package
-        # is an exact catalog upgrade and is downloaded. Dependencies may still
-        # be reused by apply_plan when the installer can prove that.
-        if one['build_roots'] or len(own) != 1 or own[0]['pkgname'] != names[root]:
-            continue
-        if own[0]['replaces']:
-            role = 'host' if root.endswith('@native') else 'target'
-            if not _replacement_is_upgrade(installer, names[root], _installed_names(config, installer, role, inventories)):
-                continue
-        candidates.append(root)
-    supplied = set(order).difference(pending).union(candidates)
-    needed = _required_source_inputs(roots, dependencies, supplied)
-    candidates = [root for root in candidates if root in needed]
-    if not candidates:
-        return binaries, []
-    merged = installation_plan(release, catalogs, config, installer, cache, roots=candidates)
-    if merged['build_roots']:
-        return binaries, []
-    dependency_replacements = [package for package in merged['packages']
-                               if package['replaces'] and package['root'] not in candidates]
-    if dependency_replacements and not isinstance(installer, PackageInstaller):
-        return binaries, []
-    fresh = [package for package in merged['packages'] if package['action'] != 'installed']
-    reused = []
-    if fresh:
-        with directory_lock(cache.root / '.lock'):
-            apply_plan(merged, config, installer, cache, store, source_locked=True, release_digest=release_digest)
-        reused = list(merged.get('compatible_reuse') or [])
-        binaries = list(binaries) + [(package['root'], package['pkgname'])
-                                     for package in merged['packages'] if package.get('pkgname')]
-        # Reuse can keep a newer installed dependency, so count only packages
-        # that were actually added from this pointer.
-        added = [package for package in merged['packages'] if package['action'] != 'installed' and package.get('artifact')]
-        if added:
-            size = sum(package['artifact']['size'] for package in added)
-            label = 'package' if len(added) == 1 else 'packages'
-            print(f"Current supplies {len(added)} {label} ({size} bytes); "
-                  f"installing them instead of building.", file=sys.stderr)
-    for package in merged['packages']:
-        pending.discard(package['root'])
-    return binaries, reused
 
 
 def _receipt_roots(rows):
@@ -941,69 +857,46 @@ def _accept_built_wave(config, installer, names, ready, pending, receipts):
         raise SDKError('Ports build finished without installing ' + ', '.join(missing))
 
 
-def _install_source_waves(plan, config, installer, cache, store, refresh_current, accepted_release, binaries):
-    """Re-read current between waves. Return reuse rows, or None to keep one selected build."""
+def _install_source_graph(plan, config, installer, binaries):
+    """Hand the full remaining graph to Ports once and verify its receipts."""
     source = config.get('source')
     names = plan.get('source_packages')
-    if refresh_current is None or not names or not source:
+    if not names or not source:
         return None
     state = Path(source['state'])
     from .source_wave import SourceWaveLock, drop_resolved_receipts
-    # The lock covers the graph read, every channel reread and every controller.
-    # The controller writes a private copy and locks only that copy.
+    # Keep the graph snapshot stable while the private controller builds it.
     session = SourceWaveLock(state)
     try:
         graph = _read_source_graph(state)
         if graph is None:
             return None
         order, deps = graph
-        if any(root not in order for root in plan['build_roots']):
+        current_names = _read_source_names(state / 'packages')
+        if (current_names != names or set(order) != names.keys() or
+                any(root not in order for root in plan['build_roots'])):
             return None
         handled = {package['root'] for package in plan['packages']}
         nodes = set(order)
         pending = (nodes - handled) & _required_source_inputs(plan['build_roots'], deps, handled)
-        reused, seen = [], accepted_release
-        while pending:
-            snapshot = _refresh_channel(refresh_current)
-            scheduled = set(pending)
-            _retain_current(config, installer, names, pending)
-            retained = scheduled - pending
-            if retained:
-                resolved = [(root, names[root]) for root in retained]
-                drop_resolved_receipts(state, resolved, planned=names)
-                pending.intersection_update(_required_source_inputs(plan['build_roots'], deps, nodes - pending))
-            if snapshot is not None:
-                release, catalogs, identity = snapshot
-                if seen != identity:
-                    if seen is not None:
-                        print('Current changed; checking for published packages.', file=sys.stderr)
-                    seen = identity
-                binaries, extra = _adopt_published(config, installer, cache, store, release, catalogs,
-                                                   names, order, pending, binaries,
-                                                   roots=plan['build_roots'], dependencies=deps, release_digest=identity)
-                reused.extend(extra)
-                pending.intersection_update(_required_source_inputs(plan['build_roots'], deps, nodes - pending))
-            if not pending:
-                break
-            ready = _ready_wave(order, deps, pending)
-            if not ready:
-                raise SDKError('source graph has no ready package')
-            receipts = session.build(config, ready, binaries, planned=names)
-            _accept_built_wave(config, installer, names, ready, pending, receipts)
-        return reused
+        scheduled = set(pending)
+        _retain_current(config, installer, names, pending)
+        retained = scheduled - pending
+        if retained:
+            resolved = [(root, names[root]) for root in retained]
+            drop_resolved_receipts(state, resolved, planned=names)
+            pending.intersection_update(_required_source_inputs(plan['build_roots'], deps, nodes - pending))
+        if not pending:
+            return []
+        roots = [root for root in order if root in pending]
+        receipts = session.build(config, roots, binaries, planned=names)
+        _accept_built_wave(config, installer, names, roots, pending, receipts)
+        return []
     finally:
         session.close()
 
 
-def _read_channel(crypto, store, trust, state, prefix, metadata):
-    """Load one authenticated current into memory. The snapshot directory does not outlive this call."""
-    with release_snapshot(crypto, store, trust, state, prefix=prefix, cache=metadata) as (release, snapshot):
-        catalogs = load_release_catalogs(release, snapshot, ())
-        identity = hashlib.sha256((snapshot / 'release.p7m').read_bytes()).hexdigest()
-        return release, catalogs, identity
-
-
-def install_selection(plan, config, installer, cache, store, *, refresh_current=None, accepted_release=None):
+def install_selection(plan, config, installer, cache, store, *, accepted_release=None):
     sysroot = plan.get('sysroot')
     bind_compiler = sysroot and sysroot['action'] != 'replace'
     if bind_compiler:
@@ -1015,8 +908,7 @@ def install_selection(plan, config, installer, cache, store, *, refresh_current=
     # Compilation may be long; it must not monopolize another target's downloads.
     binaries = [(package['root'], package['pkgname']) for package in plan['packages'] if package.get('pkgname')]
     reused = list(plan.get('compatible_reuse') or [])
-    extra = _install_source_waves(plan, config, installer, cache, store, refresh_current,
-                                  accepted_release, binaries) if plan['build_roots'] else None
+    extra = _install_source_graph(plan, config, installer, binaries) if plan['build_roots'] else None
     if extra is None:
         build_missing(config, plan['build_roots'], binaries)
     else:
@@ -1314,10 +1206,7 @@ def main(argv=None, *, default_config=None):
                         print(f"Retain {package['repository']}/{package['pkgname']}: {package['reason']}", file=sys.stderr)
                     try:
                         compatible_reuse = install_selection(
-                            plan, config, installer, cache, store,
-                            refresh_current=lambda: _read_channel(
-                                crypto, store, trust, state, config.get('url_prefix', ''), metadata),
-                            accepted_release=identity)
+                            plan, config, installer, cache, store, accepted_release=identity)
                     except ArchiveUnavailable as exc:
                         if attempt:
                             raise

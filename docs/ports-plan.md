@@ -99,7 +99,7 @@ Only new and changed nodes are impacted: a consumer of a changed provider is
 not. The Ports build rebuilds that consumer when the provider ABI changed
 (SONAME, exported symbols, public headers, pkg-config, libtool and CMake
 statements), by the
-[reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/README.md#reuse-key).
+[reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/docs/reuse-key.md#reuse-key).
 A shared context change invalidates all candidate nodes. A target or triplet change is explicit and
 also invalidates all candidate nodes. Never reuse old target artifacts for it.
 Waves describe ordering, not permission to execute all nodes concurrently.
