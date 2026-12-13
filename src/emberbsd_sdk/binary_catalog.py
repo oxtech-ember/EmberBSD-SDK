@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import io
 import re
+import sys
 import zlib
 
 from .errors import SDKError
@@ -92,16 +93,14 @@ def summary_conflicts(data, pkgnames, *, reuse=None):
     except (OSError, EOFError, zlib.error) as exc:
         raise SDKError('pkg_summary is not valid gzip data') from exc
     conflicts = {}
-    keys = set()
     for record in records:
         name = scalar(record, 'PKGNAME')
         if name in conflicts:
             raise SDKError(f'duplicate pkg_summary package: {name}')
         if REUSE_FIELD in record:
             key = scalar(record, REUSE_FIELD)
-            if not re.fullmatch('[0-9a-f]{64}', key) or key in keys:
-                raise SDKError('invalid or duplicate package reuse key')
-            keys.add(key)
+            if not re.fullmatch('[0-9a-f]{64}', key):
+                raise SDKError('invalid package reuse key')
             if reuse is not None:
                 reuse[name] = key
         conflicts[name] = list(record.get('CONFLICTS', []))
@@ -174,6 +173,7 @@ def load_release_catalogs(release, directory, repositories=(), *, reuse_index=No
     """Validate selected local package catalogs against the full release inventory."""
     catalogs = []
     requested = set(repositories)
+    ambiguous = set()
     for artifact in release['artifacts']:
         if artifact['kind'] != 'package-index' or not artifact['path'].endswith('/catalog.json'):
             continue
@@ -199,10 +199,16 @@ def load_release_catalogs(release, directory, repositories=(), *, reuse_index=No
         if reuse_index is not None:
             for package in catalog['packages']:
                 key = keys.get(package['pkgname'])
-                if key is not None:
-                    if key in reuse_index:
-                        raise SDKError('reuse key names several packages')
-                    reuse_index[key] = package
+                if key is None or key in ambiguous:
+                    continue
+                if key in reuse_index:
+                    # Never choose a winner by catalog or package order.
+                    previous = reuse_index.pop(key)
+                    ambiguous.add(key)
+                    print(f"warning: ignoring ambiguous reuse key {key} for "
+                          f"{previous['artifact']} and {package['artifact']}", file=sys.stderr)
+                    continue
+                reuse_index[key] = package
         catalogs.append(catalog)
     if requested - {catalog['repository'] for catalog in catalogs}:
         raise SDKError('requested binary repository is missing')

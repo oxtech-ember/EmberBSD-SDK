@@ -52,6 +52,12 @@ tool such as `moc`) enters the key by its full package name. The Ports
 [reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/README.md#reuse-key)
 section lists every input.
 
+If two signed package records claim one reuse key, the SDK omits that
+key from the index and reports the conflict on standard error. This applies
+within and across repositories. Other keys remain available. A lookup of
+the ambiguous key returns a cache miss. Invalid key syntax, signature or
+digest still fails validation.
+
 Treat configured scratch paths, scheduling limits and Make comments as
 local information. A path in a target install prefix, a changed compiler,
 a different option or a different ABI can change the result. Keep those

@@ -494,8 +494,9 @@ directory. These operations need the SDK trust root and public HTTPS access.
     --snapshot "$work/snapshot" --reuse-key "$key" --output "$work/package.tgz"
 ```
 
-The first command prints only the available target keys. A list entry is
-a lookup hint. The second command verifies the signed channel and its
+The first command prints only the available target keys. If several records
+claim a key, the SDK [omits that key](input-keys.md) and warns on standard
+error. A list entry is a lookup hint. The second command verifies the signed channel and its
 lifetime, release, catalog and summary before download. It verifies the
 archive size and SHA256 before the atomic rename. Exit status 4 means no
 matching package. A missing, expired or invalid snapshot cannot supply

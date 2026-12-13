@@ -4,6 +4,9 @@
 
 import hashlib
 import gzip
+import io
+from contextlib import redirect_stderr
+from unittest.mock import patch
 import time
 from pathlib import Path
 import sys
@@ -100,9 +103,44 @@ class ReuseKeyTests(BinaryReleaseFixture):
         release = self.compose()
         self.assertFalse(_reuse_index(release, self.work / 'release'))
 
-    def test_summary_refuses_a_malformed_or_duplicate_key(self):
-        for keys in (['XYZ', KEY], [KEY, KEY]):
-            summary = ''.join(f'PKGNAME={name}\n{REUSE_FIELD}={key}\n\n'
-                              for name, key in zip(('foo', 'bar'), keys))
-            with self.assertRaisesRegex(SDKError, 'reuse key'):
-                summary_conflicts(gzip.compress(summary.encode()), {'foo', 'bar'})
+    def test_summary_refuses_a_malformed_key(self):
+        with self.assertRaisesRegex(SDKError, 'reuse key'):
+            summary_conflicts(gzip.compress(f'PKGNAME=foo\n{REUSE_FIELD}=XYZ\n\n'.encode()), {'foo'})
+
+    def test_ambiguous_key_never_selects_an_archive(self):
+        self.repository()
+        second = self.repository('amd64', arch='amd64')
+        other = graph()
+        other['context'].update(target='amd64', triplet='amd64--netbsd')
+        path = self.work / 'amd64-graph.json'
+        path.write_bytes(json_bytes(other))
+        second['graph'] = str(path)
+        # Three occurrences of one key, and another collision across targets.
+        unique = 'e' * 64
+        shared = 'a' * 64
+
+        def key(path, name, digest):
+            if name == 'lib-1.0':
+                return shared
+            if 'aarch64' in str(path.parent.name):
+                return unique if name == 'app-1.0' else KEY
+            return KEY if name == 'other-1.0' else None
+
+        with patch('emberbsd_sdk.binary_release._source_reuse_key', side_effect=key):
+            release = self.compose()
+        current = self.work / 'release'
+        self.snapshot(current, release)
+        warnings = io.StringIO()
+        with redirect_stderr(warnings):
+            index = _reuse_index(release, current)
+        self.assertEqual({k: v['root'] for k, v in index.items()}, {unique: 'net/app'})
+        for ambiguous in (KEY, shared):
+            self.assertEqual(warnings.getvalue().count(ambiguous), 1)
+        output = self.work / 'found.tgz'
+        with redirect_stderr(io.StringIO()):
+            self.assertIsNone(fetch_reused_package(self.crypto, LocalPublic(current / 'arm64'), self.ca.certificate,
+                                                   current, KEY, output))
+            self.assertFalse(output.exists())
+            item = fetch_reused_package(self.crypto, LocalPublic(current / 'arm64'), self.ca.certificate,
+                                        current, unique, output)
+        self.assertEqual(item['pkgname'], 'app-1.0')
