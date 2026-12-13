@@ -310,20 +310,25 @@ If missing binaries need this configuration and it is absent, installation
 stops before changing packages and names the roots that require Ports.
 
 Ports package sets supplement the published sets when `source` is configured.
-For missing roots, the existing `selected-order` controller supplies the closure
-and exact names in `STATE/packages`. The client downloads matching binaries
-within that closure, then builds what is still missing. Ports rechecks
-exact installed target names before accepting this authenticated binary
-selection; ordinary explicit source builds keep their existing behavior.
-Version mismatches remain source work. Runtime dependency selection in the
-binary catalog and build dependency resolution in Ports remain separate.
+If a requested package is missing, `plan` and `install` ask Ports for one dependency graph.
+The client uses the same signed catalog snapshot for the entire selection.
 
-The client uses a single verified catalog for binary selection.
-It sends the remaining dependency graph to one Ports controller.
-As soon as the dependencies of a package finish, Ports can schedule it.
-An independent slow build does not delay the next ready package.
-Ports uses [one reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/docs/reuse-key.md)
-for local archives and the signed S3 cache. A new installation reads the current catalog.
+- Match each host tool (`@native`) and target dependency in its configured repository.
+  Require the platform, package path and full package name, including the revision.
+  Check the signed runtime dependencies against the graph too.
+- Stop at a current installation or a matching binary. Omit its build tools
+  unless another source package needs them. Keep explicit requests.
+- Verify and install the selected archives before starting one Ports controller.
+  The controller can start a package as soon as its dependencies finish.
+
+This installation path uses signed package identities. It works with catalogs
+that have no build reuse keys. For example, if only an application is missing,
+its published target library and native generator can both come from the catalog.
+A different revision or an incomplete runtime match leaves the dependency in Ports.
+
+For source work, Ports checks [one reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/docs/reuse-key.md)
+for local archives and the signed S3 cache. An explicit `packages.py build`
+does not substitute an archive based on its package name alone.
 
 The source schedule holds the Ports `build.lock` while it reads the saved graph
 and runs the controller. The lock PID is the process

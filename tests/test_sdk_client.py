@@ -664,7 +664,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.store.calls, [])
         self.assertEqual(self.installer.actions, [])
 
-    def test_source_plan_does_not_select_catalog_archives_for_graph_dependencies(self):
+    def test_missing_root_downloads_exact_native_dependency_without_reuse_key(self):
         self._source()
         missing, lib = 'devel/missing@native', 'devel/lib@native'
         self._graph([lib, missing], [(lib, lib), (lib, missing), (missing, missing)],
@@ -674,12 +674,12 @@ class ClientTests(unittest.TestCase):
             result = include_source_dependencies(plan, self.release, self.catalogs, self.cfg,
                                                   self.installer, self.cache)
         source.assert_called_once_with(self.cfg, ['devel/missing@native'], 'plan')
-        self.assertEqual(result['packages'], [])
+        self.assertEqual([p['root'] for p in result['packages']], [lib])
         self.assertEqual(result['build_roots'], ['devel/missing@native'])
         self.assertEqual(result['roots'], ['devel/missing@native'])
         self.assertEqual(result['source_packages'], {missing: 'missing-1', lib: 'lib-1'})
 
-    def test_source_handoff_leaves_archive_reuse_to_ports(self):
+    def test_binary_provider_prunes_its_build_tools_unless_requested(self):
         tool, provider, app = 'devel/tool@native', 'devel/lib@native', 'net/app@native'
         order = [tool, provider, app]
         self._source()
@@ -690,14 +690,99 @@ class ClientTests(unittest.TestCase):
         plan = installation_plan(release, catalogs, self.cfg, self.installer, self.cache, roots=[app])
         with patch('emberbsd_sdk.sdk_client.run_source'):
             result = include_source_dependencies(plan, release, catalogs, self.cfg, self.installer, self.cache)
-        self.assertEqual(result['packages'], [])
+        self.assertEqual([p['root'] for p in result['packages']], [provider])
         self.assertEqual(result['build_roots'], [app])
         explicit = installation_plan(release, catalogs, self.cfg, self.installer, self.cache, roots=[tool, app])
         with patch('emberbsd_sdk.sdk_client.run_source'):
             result = include_source_dependencies(explicit, release, catalogs, self.cfg, self.installer, self.cache)
-        self.assertEqual({row['root'] for row in result['packages']}, {tool})
+        self.assertEqual({row['root'] for row in result['packages']}, {provider, tool})
         self.assertEqual(result['roots'], [tool, app])
-        self.assertNotIn(provider, {row['root'] for row in result['packages']})
+
+    def test_keyless_mixed_install_builds_only_the_unpublished_consumer(self):
+        self._source()
+        target = dict(arch='aarch64', triplet='aarch64--netbsd', abi='netbsd-11', runtime='libc++')
+        self.cfg['repositories']['arm'] = dict(target=target, prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb',
+                                               sysroot=str(self.root / 'arm'), install_mode='sysroot')
+        tool, library, app = 'devel/lib@native', 'devel/lib', 'net/new'
+        names = {tool: 'lib-1', library: 'lib-1', app: 'new-2'}
+        state = self._graph(list(names), [(r, r) for r in names] + [(tool, app), (library, app)], names)
+        (state / 'failed').write_text(f'{tool} lib-1 build\n{library} lib-2 build\n')
+        (state / 'blocked').write_text(f'{library} {tool}\n')
+        release, catalogs = self._channel([('host', tool, 'lib-1', [])])
+        target_bytes = b'target package'
+        release['artifacts'].append(dict(id='lib', path='arm/lib-1.tgz', kind='target-package', host=None,
+            target=target, size=len(target_bytes), sha256=hashlib.sha256(target_bytes).hexdigest(),
+            unpacked_size=30, depends=[]))
+        catalogs.append(dict(repository='arm', sets={}, packages=[
+            dict(root=library, pkgname='lib-1', artifact='lib')]))
+        inventories = {}
+        plan = installation_plan(release, catalogs, self.cfg, self.installer, self.cache,
+                                 roots=[app], installed=inventories)
+        with patch('emberbsd_sdk.sdk_client.run_source') as source:
+            plan = include_source_dependencies(plan, release, catalogs, self.cfg, self.installer, self.cache,
+                                               installed=inventories)
+        source.assert_called_once_with(self.cfg, [app], 'plan')
+        self.assertEqual(self.installer.recover_args, [False, False])
+        self.assertEqual(plan['roots'], [app])
+        self.assertEqual({p['root'] for p in plan['packages']}, {library, tool})
+        self.assertEqual(plan['download_size'], len(target_bytes) + len(self.store.payload))
+
+        def verify(key, size, digest, *, sink):
+            payload = target_bytes if key == 'current/target/aarch64/lib-1.tgz' else self.store.payload
+            Store(payload).verify(key, size, digest, sink=sink)
+
+        def install(path, config, *, checked, configure):
+            self.assertTrue(checked)
+            self.assertEqual(path.read_bytes(), target_bytes if config.get('target') else self.store.payload)
+            database = self.installer.target_present if config.get('target') else self.installer.present
+            database.add('lib-1')
+
+        def build(config, roots, binaries, *, planned):
+            self.assertEqual(roots, [app])
+            self.assertEqual(planned, names)
+            self.assertEqual((state / 'failed').read_text(), f'{library} lib-2 build\n')
+            self.assertEqual((state / 'blocked').read_text(), '')
+            self.assertEqual(set(binaries), {(tool, 'lib-1'), (library, 'lib-1')})
+            self.assertEqual(self.installer.present, {'lib-1'})
+            self.assertEqual(self.installer.target_present, {'lib-1'})
+            return dict(done=[(app, 'new-2')], skipped=[], failed=[], blocked=[])
+
+        with patch.object(self.store, 'verify', side_effect=verify) as fetch, \
+             patch.object(self.installer, 'install', side_effect=install), \
+             patch('emberbsd_sdk.source_wave.SourceWaveLock.build', side_effect=build) as controller:
+            install_selection(plan, self.cfg, self.installer, self.cache, self.store)
+        self.assertEqual(fetch.call_count, 2)
+        controller.assert_called_once()
+
+    def test_incomplete_or_stale_runtime_closure_cannot_supply_a_build_dependency(self):
+        self._source()
+        library, provider, app = 'devel/lib@native', 'net/app@native', 'net/missing@native'
+        for version in (None, 'lib-2', 'lib-1'):
+            with self.subTest(version=version):
+                names = {provider: 'app-1', app: 'missing-1'}
+                edges = [(provider, app)]
+                if version:
+                    names[library] = version
+                    edges.append((library, provider))
+                self._graph(list(names), edges + [(r, r) for r in names], names)
+                plan = self.plan(roots=[app])
+                with patch('emberbsd_sdk.sdk_client.run_source'):
+                    result = include_source_dependencies(plan, self.release, self.catalogs, self.cfg,
+                                                          self.installer, self.cache)
+                expected = [library, provider] if version == 'lib-1' else []
+                self.assertEqual([p['root'] for p in result['packages']], expected)
+
+    def test_installed_only_branch_needs_no_tool_archive(self):
+        self._source()
+        tool, provider, app = 'devel/lib@native', 'devel/provider@native', 'net/new@native'
+        names = {tool: 'lib-1', provider: 'provider-1', app: 'new-1'}
+        self._graph(list(names), [(r, r) for r in names] + [(tool, provider), (provider, app)], names)
+        self.installer.present.add('provider-1')
+        plan = self.plan(roots=[app])
+        with patch('emberbsd_sdk.sdk_client.run_source'):
+            result = include_source_dependencies(plan, self.release, self.catalogs, self.cfg,
+                                                  self.installer, self.cache)
+        self.assertEqual(result['packages'], [])
 
     def test_source_handoff_rejects_symlinked_graph_inputs(self):
         self._source()

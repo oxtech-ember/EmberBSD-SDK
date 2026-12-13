@@ -152,7 +152,8 @@ def installation_plan(release, catalogs, config, installer, cache, *, sets=(), r
         requested.extend(all_sets[name])
     requested = list(dict.fromkeys(_parse_root(r, 'selection') for r in requested))
     records, platforms = {}, {}
-    installed = {} if installed is None else dict(installed)
+    # A mixed plan reuses this inventory across the binary and Ports selections.
+    installed = {} if installed is None else installed
     artifacts = {a['id']: a for a in release['artifacts']}
     for catalog in catalogs:
         repository = catalog['repository']
@@ -411,45 +412,82 @@ def _required_source_inputs(roots, dependencies, supplied):
     return needed
 
 
-def include_source_dependencies(plan, release, catalogs, config, installer, cache):
-    """Read the owner's graph once and move binary roots with mismatched inputs to Ports."""
+def _catalog_inputs(release, catalogs, config, names):
+    """Check each signed runtime edge once, including shared and cyclic closures."""
+    artifacts = {a['id']: a for a in release['artifacts']}
+    records = {p['artifact']: p for c in catalogs if c['repository'] in config['repositories']
+               for p in c['packages']}
+    consumers = {}
+    mismatched, outside = set(), set()
+    pending = [key for key, item in records.items() if item['root'] in names]
+    visited = set()
+    while pending:
+        identity = pending.pop()
+        if identity in visited:
+            continue
+        visited.add(identity)
+        root = records[identity]['root']
+        if root not in names:
+            outside.add(identity)
+        elif names[root] != records[identity]['pkgname']:
+            mismatched.add(identity)
+        for dependency in artifacts[identity]['depends']:
+            if dependency not in records:
+                raise SDKError(f'authenticated catalog omits closure package {dependency}')
+            consumers.setdefault(dependency, []).append(identity)
+            pending.append(dependency)
+
+    def exclude(blocked):
+        pending = list(blocked)
+        while pending:
+            for consumer in consumers.get(pending.pop(), ()):
+                if consumer not in blocked:
+                    blocked.add(consumer)
+                    pending.append(consumer)
+        return {records[key]['root'] for key in blocked}
+
+    conflicts = exclude(mismatched)
+    # Explicit binary roots may have extra signed runtime packages. A package
+    # substituted for a build dependency needs the full match in the Ports graph.
+    available = {records[key]['root'] for key in visited} - conflicts - exclude(outside)
+    return available, conflicts
+
+
+def include_source_dependencies(plan, release, catalogs, config, installer, cache, *, installed=None):
+    """Select published dependencies before handing the remaining graph to Ports."""
     if not plan['build_roots'] or not config.get('source'):
         return plan
     _source_config(config, plan['build_roots'])
-    path = Path(config['source']['state']) / 'packages'
-    build_roots = set(plan['build_roots'])
-    # Ask Ports to resolve the complete requested graph in one pass. It owns
-    # local archive and S3 reuse after this handoff.
+    state = Path(config['source']['state'])
     run_source(config, sorted(plan['roots']), 'plan')
-    names = _read_source_names(path)
-    package_by_id = {package['artifact']['id']: package for package in plan['packages']}
-    for root in set(plan['roots']) - build_roots:
-        package = next((item for item in plan['packages'] if item['root'] == root), None)
-        if package is None:
-            continue
-        pending = [package['artifact']['id']]
-        seen = set()
-        mismatch = False
-        while pending:
-            identity = pending.pop()
-            if identity in seen:
-                continue
-            seen.add(identity)
-            item = package_by_id.get(identity)
-            if item is None:
-                raise SDKError(f'authenticated catalog omits closure package {identity}')
-            if names.get(item['root'], item['pkgname']) != item['pkgname']:
-                mismatch = True
-                break
-            pending.extend(item['artifact']['depends'])
-        if mismatch:
-            build_roots.add(root)
-    graph = _read_source_graph(path.parent)
-    if graph is None or set(graph[0]) != names.keys() or build_roots - names.keys():
+    names = _read_source_names(state / 'packages')
+    graph = _read_source_graph(state)
+    if graph is None or set(graph[0]) != names.keys() or not set(plan['roots']) <= names.keys():
         raise SDKError('update Ports: source graph does not prove every selected package identity')
+    available, conflicts = _catalog_inputs(release, catalogs, config, names)
+    build_roots = set(plan['build_roots']) | (conflicts & set(plan['roots']))
     binary_roots = [root for root in plan['roots'] if root not in build_roots]
-    result = (installation_plan(release, catalogs, config, installer, cache, roots=binary_roots)
-              if build_roots != set(plan['build_roots']) else plan)
+
+    # Stop at an installed or published package. Its build tools are unnecessary
+    # unless another source node needs them. Track host and target separately.
+    inventories = {} if installed is None else installed
+    by_base = {}
+    for role in ('host', 'target'):
+        for name in _installed_names(config, installer, role, inventories):
+            by_base.setdefault((role, name.rsplit('-', 1)[0]), set()).add(name)
+    current = set()
+    for root, name in names.items():
+        role = 'host' if root.endswith('@native') else 'target'
+        siblings = by_base.get((role, name.rsplit('-', 1)[0]))
+        if siblings and _installed_is_current(installer, name, siblings):
+            current.add(root)
+    needed = _required_source_inputs(build_roots, graph[1], current | available)
+    candidates = (needed & available) - current - build_roots - set(binary_roots)
+    if candidates or build_roots != set(plan['build_roots']):
+        result = installation_plan(release, catalogs, config, installer, cache,
+                                   roots=binary_roots + sorted(candidates), installed=inventories)
+    else:
+        result = plan
     result['roots'] = plan['roots']
     result['build_roots'] = sorted(build_roots)
     result['source_packages'] = names
@@ -882,9 +920,11 @@ def _install_source_graph(plan, config, installer, binaries):
         scheduled = set(pending)
         _retain_current(config, installer, names, pending)
         retained = scheduled - pending
-        if retained:
-            resolved = [(root, names[root]) for root in retained]
+        resolved = [(root, name) for root, name in binaries if names.get(root) == name]
+        resolved.extend((root, names[root]) for root in retained)
+        if resolved:
             drop_resolved_receipts(state, resolved, planned=names)
+        if retained:
             pending.intersection_update(_required_source_inputs(plan['build_roots'], deps, nodes - pending))
         if not pending:
             return []
@@ -1188,9 +1228,11 @@ def main(argv=None, *, default_config=None):
                         else:
                             plan = update_plan(release, catalogs, config, installer, cache, roots=args.roots)
                     else:
+                        inventories = {}
                         plan = installation_plan(release, catalogs, config, installer, cache,
-                                                 sets=args.sets, roots=args.roots)
-                        plan = include_source_dependencies(plan, release, catalogs, config, installer, cache)
+                                                 sets=args.sets, roots=args.roots, installed=inventories)
+                        plan = include_source_dependencies(plan, release, catalogs, config, installer, cache,
+                                                           installed=inventories)
                         plan = include_sysroot(plan, release, config, cache, args.target)
                     if args.command == 'plan':
                         sys.stdout.buffer.write(json_bytes(plan))
