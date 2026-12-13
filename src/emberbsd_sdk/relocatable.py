@@ -3,101 +3,25 @@
 """Prepare a local SDK image. The installed producer remains unchanged."""
 
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import importlib.util
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
-import subprocess
 import tempfile
 
-from .bootstrap_bundle import (MANIFEST, _destination, _replace_file, check_prefix,
+from .bootstrap_bundle import (MANIFEST, _TOKEN, _destination, _install_client, _move_counters,
+                               _packages, _prefix_pattern, _replace_file, check_copy, check_prefix,
                                make_relative, package_paths, refresh_bytecode, refresh_checksums,
-                               register_packages, relative_path)
-from .client_bundle import package_client
+                               relocate_text)
 from .cpu_capacity import resolve_jobs
 from .errors import SDKError
 from .jsonio import read_json, write_json
 from .prefix_lock import reading
 from .relocate_elf import make_elf_relative
 
-_TOKEN = b'@EMBERBSD_SDK_ROOT@'
-_FORMAT = 'emberbsd.movable.v1'
-_PAYLOAD = 'libexec/emberbsd-commands'
-_STATE = 'var/sdk'
-_COUNTERS = ('pkgdb.refcount/dirs/', 'pkgdb.refcount/files/')
 # These belong to a running installation, not to its distributable inputs.
 _LOCAL = {'var', 'build', 'pkgdb.readers', 'pkgdb.writer'}
-_PATH = re.compile(r'[A-Za-z0-9_./+-]+')
-
-
-_START = 'set -eu\nroot=$1\nshift\n'
-
-
-def _compile_launcher(prefix, output, host, darwin_sdk):
-    # One native executable serves every command. Do not compile per script.
-    tools = prefix / 'bin'
-    args = [str(tools / 'clang'), '-O2', '-Wall', '-Wextra', '-Werror']
-    if host['os'] == 'Darwin':
-        if not darwin_sdk:
-            raise SDKError('select the Darwin platform SDK to build the command launcher')
-        args += ['-isysroot', str(Path(darwin_sdk).resolve(strict=True)),
-                 '--ld-path=' + str(tools / 'ld64.lld')]
-    else:
-        args += ['--ld-path=' + str(tools / 'ld.lld')]
-    source = Path(__file__).resolve().parents[2] / 'src/sdk-command.c'
-    subprocess.run([*args, str(source), '-o', str(output)], check=True,
-                   env={'PATH': str(tools), 'LC_ALL': 'C'})
-
-
-def _dispatch(root, path, launcher, program):
-    run = root / _PAYLOAD / (path.relative_to(root).as_posix() + '.run')
-    run.parent.mkdir(parents=True, exist_ok=True)
-    with run.open('xb') as stream:
-        stream.write(program)
-    path.unlink(missing_ok=True)
-    os.link(launcher, path)
-
-
-def _command(name, interpreter, options):
-    """Keep the interpreter and the script payload in the same moved SDK."""
-    if not _PATH.fullmatch(name):
-        raise SDKError(f'unsupported SDK command path: {name}')
-    program = '"$root/' + interpreter + '"' if not interpreter.startswith('/') else interpreter
-    return (_START + '''
-current=
-if [ -f "$root/var/sdk/location" ]; then
-    IFS= read -r current < "$root/var/sdk/location" || :
-fi
-if [ "$current" != "$root" ]; then
-    "$root/bin/ember-sdk" --help >/dev/null
-fi
-''' + 'exec ' + program + ' ' + shlex.join(options) +
-            ' "$root/' + _PAYLOAD + '/' + name + '" "$@"\n').encode()
-
-
-def _script(data, prefix):
-    first, _, body = data.partition(b'\n')
-    if not first.startswith(b'#!'):
-        return None
-    args = os.fsdecode(first[2:]).split()
-    if not args:
-        return None
-    path = Path(args[0])
-    if path.is_relative_to(prefix):
-        program = str(path.relative_to(prefix))
-        relative_path(program)
-        if not _PATH.fullmatch(program):
-            raise SDKError(f'invalid SDK interpreter path: {program}')
-    elif str(path) == '/bin/sh':
-        program = 'bin/mksh'
-    elif str(path) == '/bin/bash':
-        program = 'bin/bash'
-    else:
-        return None
-    return program, args[1:], body
 
 
 def _metadata(name, data, pattern):
@@ -124,7 +48,7 @@ build_time_vars = {k: v.replace(%r, _sdk_root) if isinstance(v, str) else v
     return None
 
 
-def _convert(root, prefix, path, pattern, launcher):
+def _convert(root, prefix, path, pattern):
     name = path.relative_to(root).as_posix()
     if path.is_symlink():
         link = Path(os.readlink(path))
@@ -161,64 +85,10 @@ def _convert(root, prefix, path, pattern, launcher):
     if metadata is not None:
         _replace_file(path, metadata)
         return name, False
-    # An executable library module (for example encodings/rot_13.py) is
-    # still importable source. Only replace actual command entry points.
-    if name.startswith(('bin/', 'sbin/', 'libexec/')) or '/bin/' in name:
-        script = _script(data, prefix) if path.stat().st_mode & 0o111 else None
-        if script:
-            interpreter, options, body = script
-            if not interpreter.startswith('/') and not (root / interpreter).is_file():
-                raise SDKError(f'missing SDK interpreter for {name}: {interpreter}')
-            destination = root / _PAYLOAD / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            # A Perl interpreter must not dispatch to the old shebang.
-            with destination.open('xb') as stream:
-                stream.write(pattern.sub(_TOKEN, body))
-            _dispatch(root, path, launcher, _command(name, interpreter, options))
-            return name, destination.relative_to(root).as_posix() if pattern.search(body) else False
-    # The package database, libtool archives and several language runtimes
-    # require literal paths. Bind these on the first invocation at each root.
-    _replace_file(path, pattern.sub(_TOKEN, data))
+    # A kernel shebang needs a literal interpreter. The bootstrap binds it
+    # with the other text fields before the first command at the new prefix.
+    _replace_file(path, relocate_text(data, os.fsencode(prefix), _TOKEN))
     return name, name
-
-
-def _prefix_pattern(prefix):
-    return re.compile(re.escape(os.fsencode(prefix)) + rb'(?=$|[^A-Za-z0-9_.-])')
-
-
-def _move_counters(root, previous, here):
-    """pkg_tools uses the absolute install path as part of the directory name."""
-    for parent in _COUNTERS:
-        source = _destination(root, parent + previous.lstrip('/'))
-        target = _destination(root, parent + here.lstrip('/'))
-        if source.is_symlink() or target.is_symlink():
-            raise SDKError('unsafe SDK reference counter directory')
-        if not source.exists():
-            continue  # The counter is optional. A retry can also find it moved.
-        if not source.is_dir() or target.exists():
-            raise SDKError('conflicting SDK reference counters')
-        target.parent.mkdir(parents=True, exist_ok=True)
-        source.rename(target)
-        directory = source.parent
-        while directory != root / parent:
-            try:
-                directory.rmdir()
-            except OSError:
-                break
-            directory = directory.parent
-
-
-def _packages(root):
-    packages = []
-    if (root / 'pkgdb').is_symlink():
-        raise SDKError('unsafe SDK package database')
-    for path in (root / 'pkgdb').glob('*/+CONTENTS'):
-        name = path.parent.name
-        if (path.parent.is_symlink() or path.is_symlink() or not path.is_file() or
-                not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', name)):
-            raise SDKError('invalid installed package record')
-        packages.append(name)
-    return sorted(packages)
 
 
 def _gdb_scripts(root, packages, host):
@@ -263,51 +133,6 @@ def _gdb_scripts(root, packages, host):
     return changed
 
 
-def _rebind(root, metadata):
-    """Update only indexed, fixed-format fields. Do not replay package hooks."""
-    marker = root / _STATE / 'location'
-    here = str(root)
-    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
-        raise SDKError('unsafe SDK location marker')
-    previous = marker.read_text().strip() if marker.is_file() else None
-    if previous == here:
-        return
-    if previous and (not _PATH.fullmatch(previous) or not Path(previous).is_absolute()
-                     or '..' in Path(previous).parts or str(Path(previous)) != previous
-                     or previous == '/' or root.is_relative_to(previous)
-                     or Path(previous).is_relative_to(root)):
-        raise SDKError('unsafe previous SDK prefix')
-    if not metadata['packages'] or _packages(root) != metadata['packages']:
-        raise SDKError('package selection changed: prepare a new copy from the updated SDK')
-    _move_counters(root, previous or _TOKEN.decode(), here)
-    pattern = _prefix_pattern(previous) if previous else re.compile(_TOKEN)
-    changed = set()
-    for name in metadata['bindings']:
-        if name.startswith(_COUNTERS):
-            name = name.replace(_TOKEN.decode(), here.lstrip('/'), 1)
-        path = _destination(root, name)
-        if path.is_symlink() or not path.is_file():
-            raise SDKError(f'missing or invalid SDK binding: {name}')
-        data = path.read_bytes()
-        if b'\0' in data:
-            raise SDKError(f'invalid text binding: {name}')
-        result = pattern.sub(lambda _: os.fsencode(here), data)
-        if result != data:
-            _replace_file(path, result)
-        # Include files from a prior interrupted pass.
-        changed.add(name)
-    if metadata['bytecode']:
-        sources = {root / name for name in changed if name.endswith('.py')}
-        caches = {_destination(root, name) for name in metadata['bytecode']}
-        changed.update(refresh_bytecode(root, metadata['packages'], sources, only_changed=True,
-                                        bytecode_root='.', indexed_paths=sources | caches))
-    refresh_checksums(root, metadata['packages'], selected=changed)
-    register_packages(root)
-    if not marker.exists():
-        marker.touch(exist_ok=False)
-    _replace_file(marker, (here + '\n').encode())
-
-
 def _copy(prefix, stage, pool):
     """Copy only a native tool prefix. Keep locks, build trees and caches local."""
     def ignore(directory, names):
@@ -345,33 +170,32 @@ def _linux_image(stage, prefix, path, machine, patchelf):
     return make_elf_relative(stage, str(prefix), path, machine, patchelf)
 
 
-def _prepare(prefix, stage, metadata, codesign, patchelf, pool, darwin_sdk):
+def _prepare(prefix, stage, metadata, codesign, patchelf, pool):
     host = metadata['host']
     packages = _packages(stage)
     if not packages or not (stage / 'sbin/pkg_admin').is_file():
         raise SDKError('the SDK requires a complete installed package database')
-    for required in ('bin/python3.15', 'bin/mksh', 'bin/clang'):
+    for required in ('bin/python3.15', 'bin/mksh'):
         if not (stage / required).is_file():
             raise SDKError('incomplete native SDK: ' + required)
-    for part in ('bin', 'libexec', 'share', 'share/emberbsd', 'pkgdb'):
+    for part in ('bin', 'share', 'share/emberbsd', 'pkgdb'):
         directory = stage / part
         if directory.is_symlink() or not directory.is_dir():
             raise SDKError(f'invalid SDK directory: {part}')
-    if (stage / _PAYLOAD).exists() or (stage / _PAYLOAD).is_symlink():
-        raise SDKError('the native prefix already contains an SDK command payload')
     # Check links before any native editor can follow a path outside the stage.
     _move_counters(stage, str(prefix), _TOKEN.decode())
     debugger_files = _gdb_scripts(stage, packages, host['os'])
     paths = [p for p in stage.rglob('*') if not p.is_dir() or p.is_symlink()]
     pattern = _prefix_pattern(prefix)
     links = [p for p in paths if p.is_symlink()]
-    launcher = stage.parent / 'sdk-command'
     for path in links:
-        _convert(stage, prefix, path, pattern, launcher)
+        _convert(stage, prefix, path, pattern)
     if host['os'] == 'Darwin':
         editor = prefix / 'bin/llvm-install-name-tool'
-        if not editor.is_file() or not codesign or not Path(codesign).is_absolute():
-            raise SDKError('select the SDK install-name tool and an absolute codesign path')
+        # A signed minimal prefix already has relative loads. It does not
+        # ship the LLVM editor. Only a native edit invokes that exact tool.
+        if not codesign or not Path(codesign).is_absolute():
+            raise SDKError('select an absolute codesign path')
         changed = make_relative(stage, str(prefix), {'os': 'Darwin', 'cpu': host['arch']},
                                 editor, codesign, files=paths)
     elif host['os'] == 'Linux':
@@ -384,9 +208,8 @@ def _prepare(prefix, stage, metadata, codesign, patchelf, pool, darwin_sdk):
     else:
         raise SDKError('unsupported host for a movable SDK')
     # Read each candidate once. Do not re-hash every installed package on a move.
-    _compile_launcher(prefix, launcher, host, darwin_sdk)
     files = (p for p in paths if not p.is_symlink())
-    converted = pool.map(lambda p: _convert(stage, prefix, p, pattern, launcher), files, buffersize=128)
+    converted = pool.map(lambda p: _convert(stage, prefix, p, pattern), files, buffersize=128)
     bindings = []
     touched = set(changed) | debugger_files
     for item in converted:
@@ -403,19 +226,9 @@ def _prepare(prefix, stage, metadata, codesign, patchelf, pool, darwin_sdk):
             sources.add(Path(importlib.util.source_from_cache(str(stage / name))))
     touched.update(refresh_bytecode(stage, packages, sources, only_changed=True,
                                     bytecode_root='.', indexed_paths=paths))
-    bytecode = [name for name in touched if name.endswith('.pyc') and
-                importlib.util.source_from_cache(name) in bindings]
-    client = stage / 'share/emberbsd/ember-sdk.pyz'
-    client.unlink(missing_ok=True)
-    package_client(client, bootstrap=True)
-    _dispatch(stage, stage / 'bin/ember-sdk', launcher, (_START +
-                  'exec "$root/bin/python3.15" -I -B "$root/share/emberbsd/ember-sdk.pyz" "$@"\n').encode())
-    with client.open('rb') as stream:
-        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    metadata = dict(schema='emberbsd.bootstrap.v1', relocation=_FORMAT, prefix='.', initialized=True,
+    metadata = dict(schema='emberbsd.bootstrap.v1', prefix=_TOKEN.decode(), initialized=True,
                     host=host, repository=metadata['repository'], https_ca=metadata['https_ca'],
-                    packages=packages, bindings=sorted(bindings), bytecode=sorted(bytecode),
-                    client_sha256=digest)
+                    packages=packages, text_files=sorted(bindings), client_sha256=_install_client(stage))
     write_json(stage / MANIFEST, metadata, exclusive=not (stage / MANIFEST).exists())
     refresh_checksums(stage, packages, selected=touched)
     return dict(packages=len(packages), native_edits=len(changed),
@@ -423,7 +236,7 @@ def _prepare(prefix, stage, metadata, codesign, patchelf, pool, darwin_sdk):
 
 
 def prepare_copy(prefix, output, *, codesign=None, patchelf=None, jobs=None,
-                 darwin_sdk=None, linux_config=None):
+                 linux_config=None):
     """Stage away from a shared prefix. Publish only a complete local copy."""
     prefix, output = Path(prefix).resolve(strict=True), Path(output).absolute()
     check_prefix(output.resolve())
@@ -462,7 +275,8 @@ def prepare_copy(prefix, output, *, codesign=None, patchelf=None, jobs=None,
                         if (stage / name).is_symlink():
                             raise SDKError('invalid Linux SDK directory: ' + name)
                         (stage / name).mkdir(exist_ok=True)
-                result = _prepare(prefix, stage, metadata, codesign, patchelf, pool, darwin_sdk)
+                result = _prepare(prefix, stage, metadata, codesign, patchelf, pool)
+            check_copy(stage, [prefix], jobs=workers)
             if output.exists() or output.is_symlink():
                 raise SDKError('SDK destination appeared during preparation')
             stage.rename(output)

@@ -768,7 +768,7 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                              ['PRE-INSTALL', 'POST-INSTALL', 'rebuild', 'rebuild-tree'])
 
-    def test_same_prefix_fresh_bundle_is_registered_but_installed_move_is_refused(self):
+    def test_same_prefix_fresh_bundle_and_second_move_use_one_manifest(self):
         unpack_package(self.package(), self.root)
         (self.root / MANIFEST).parent.mkdir(parents=True)
         write_json(self.root / MANIFEST, dict(schema='emberbsd.bootstrap.v1', prefix=str(self.root),
@@ -779,8 +779,13 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
         moved = self.work / 'moved'
         self.root.rename(moved)
-        with self.assertRaisesRegex(SDKError, 'cannot be moved'):
+        with patch('emberbsd_sdk.bootstrap_bundle.register_packages') as register, \
+                patch('emberbsd_sdk.bootstrap_bundle.run_install_hooks') as hooks:
             initialize(moved)
+            initialize(moved)
+            register.assert_called_once_with(moved)
+            hooks.assert_not_called()
+        self.assertEqual(read_json(moved / MANIFEST)['prefix'], str(moved))
 
 
 if __name__ == '__main__':

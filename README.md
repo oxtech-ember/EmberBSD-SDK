@@ -107,7 +107,8 @@ and Ports builds for missing binaries. The [Darwin installer](docs/bootstrap-cli
 defaults to `/opt/emberbsd`. Keep source checkouts and [shared build data](docs/build-profile.md)
 outside this native prefix. To move an installed host toolset, prepare and
 [qualify a local copy](docs/distribution.md#qualify-relocation-and-host-platforms).
-The signed bootstrap and a local copy have different release status.
+Both use one bootstrap manifest and one initializer. Only the signed
+archive carries a release signature.
 The [distribution guide](docs/distribution.md) defines the remaining boundary
 for an installable binary SDK and package channel.
 

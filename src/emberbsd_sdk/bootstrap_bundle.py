@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from .binary_release import _package_payload
+from .binary_release import _package_payload, prefix_pattern, scan_prefix_paths
 from .darwin_runtime import read_macho_runtime
 from .errors import SDKError
 from .release_catalog import _pattern, _SLUG
@@ -24,6 +24,8 @@ from .jsonio import read_json, write_json
 from .package_cache import directory_lock
 
 MANIFEST = 'share/emberbsd/bootstrap.json'
+_TOKEN = b'@EMBERBSD_SDK_ROOT@'
+_COUNTERS = ('pkgdb.refcount/dirs/', 'pkgdb.refcount/files/')
 _SYSTEM = ('/usr/lib/', '/System/Library/')
 _MACHO = (b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf')
 _FAT_ARCHIVES = {
@@ -509,13 +511,52 @@ def _replace_file(path, content):
             os.unlink(temporary)
 
 
+def _prefix_pattern(prefix):
+    return prefix_pattern((os.fsencode(prefix),))
+
+
+def _move_counters(root, previous, here):
+    """pkg_tools uses the absolute install path as part of the directory name."""
+    for parent in _COUNTERS:
+        source = _destination(root, parent + previous.lstrip('/'))
+        target = _destination(root, parent + here.lstrip('/'))
+        if source.is_symlink() or target.is_symlink():
+            raise SDKError('unsafe SDK reference counter directory')
+        if not source.exists():
+            continue  # The counter is optional. A retry can also find it moved.
+        if not source.is_dir() or target.exists():
+            raise SDKError('conflicting SDK reference counters')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(target)
+        directory = source.parent
+        while directory != root / parent:
+            try:
+                directory.rmdir()
+            except OSError:
+                break
+            directory = directory.parent
+
+
+def _packages(root):
+    packages = []
+    if (root / 'pkgdb').is_symlink():
+        raise SDKError('unsafe SDK package database')
+    for path in (root / 'pkgdb').glob('*/+CONTENTS'):
+        name = path.parent.name
+        if (path.parent.is_symlink() or path.is_symlink() or not path.is_file() or
+                not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9+_.-]*', name)):
+            raise SDKError('invalid installed package record')
+        packages.append(name)
+    return sorted(packages)
+
+
 def relocate_text(content, old, new):
     """Replace path tokens. Overlapping prefixes cannot be retried unambiguously."""
     if b'\0' in content:
         raise SDKError('bootstrap text contains a NUL byte')
     if new.startswith(old + b'/'):
         raise SDKError('SDK destination must not be inside its producer prefix')
-    token = re.compile(re.escape(old) + rb'(?=$|[^A-Za-z0-9_.-])')
+    token = _prefix_pattern(old)
     if new != old and token.search(new):
         raise SDKError('SDK destination must not repeat its producer prefix')
     # A repeated pass must not discover the old token across either edge of
@@ -696,6 +737,98 @@ def check_prefix(root):
         raise SDKError('SDK path must contain only letters, digits, _, ., / and - (Ports path contract)')
 
 
+def check_copy(root, forbidden_prefixes, *, jobs=None):
+    """Check all payload bytes once at the copy or qualification boundary."""
+    found = scan_prefix_paths(root, forbidden_prefixes, jobs=jobs)
+    if found:
+        raise SDKError('previous SDK prefix in ' + str(len(found)) + ' files:\n' + '\n'.join(found))
+
+
+def _live_text(root, packages):
+    """Pick up added packages and the records created by install hooks."""
+    from .package_relocation import declaration
+    files = set()
+    for package in packages:
+        directory = root / 'pkgdb' / package
+        contents = directory / '+CONTENTS'
+        files.add(contents.relative_to(root).as_posix())
+        selected = declaration(contents.read_text().splitlines())
+        if selected:
+            files.update(selected[1])
+        for path in directory.glob('+*'):
+            if path.name in ('+BUILD_INFO', '+BUILD_VERSION', '+COMMENT', '+DESC'):
+                continue
+            if path.is_symlink() or not path.is_file():
+                raise SDKError('unsafe installed package metadata: ' + path.name)
+            files.add(path.relative_to(root).as_posix())
+    return files
+
+
+def _bind(root, metadata):
+    """Bind the same manifest for installation and for every subsequent move."""
+    previous, here = metadata['prefix'], str(root)
+    fresh = not metadata.get('initialized')
+    if previous != _TOKEN.decode() and (not Path(previous).is_absolute() or
+            previous == '/' or '..' in Path(previous).parts or str(Path(previous)) != previous):
+        raise SDKError('unsafe previous SDK prefix')
+    old, new = os.fsencode(previous), os.fsencode(here)
+    relocate_text(b'', old, new)
+    files = set(metadata['text_files'])
+    packages = metadata['packages']
+    if not fresh:
+        live = _packages(root)
+        if not live:
+            raise SDKError('empty SDK package selection')
+        if set(live) != set(packages):
+            # Drop deleted package entries. A surviving payload must still
+            # belong to the installed selection before we modify it.
+            owned = {path.relative_to(root).as_posix() for path in package_paths(root, live)}
+            files.intersection_update(owned)
+        if previous != _TOKEN.decode():
+            files.update(_live_text(root, live))
+        packages = live
+    if previous != here:
+        _move_counters(root, previous, here)
+    # Counter records refer to the owning package by absolute path. Install
+    # hooks can create and remove them after the manifest was written.
+    files = {name for name in files if not name.startswith(_COUNTERS)}
+    counters = set()
+    for parent in _COUNTERS:
+        directory = _destination(root, parent + here.lstrip('/'))
+        if directory.is_symlink():
+            raise SDKError('unsafe SDK reference counter directory')
+        for path in directory.rglob('*'):
+            if not path.is_dir() or path.is_symlink():
+                counters.add(path.relative_to(root).as_posix())
+    changed = set()
+    for name in sorted(files | counters):
+        path = _destination(root, name)
+        if path.is_symlink() or not path.is_file():
+            raise SDKError('bootstrap text file changed type: ' + name)
+        content = path.read_bytes()
+        updated = relocate_text(content, old, new)
+        if updated != content:
+            _replace_file(path, updated)
+        # Include files already replaced by a previous interrupted attempt.
+        changed.add(name)
+    for name in packages:
+        relocate_build_info(root / 'pkgdb' / name / '+BUILD_INFO', old, new)
+    sources = {root / name for name in changed if name.endswith('.py')}
+    if fresh or sources:
+        changed.update(refresh_bytecode(root, packages, sources, only_changed=not fresh,
+                                        bytecode_root='.'))
+    refresh_checksums(root, packages, selected=None if fresh else changed)
+    if fresh:
+        from .package_relocation import complete_bootstrap
+        for name in packages:
+            run_install_hooks(root, root / 'pkgdb', name)
+            complete_bootstrap(root, root / 'pkgdb', name)
+    register_packages(root)
+    metadata.update(prefix=here, initialized=True, text_files=sorted(files), packages=packages)
+    write_json(root / MANIFEST, metadata, exclusive=False)
+    return metadata
+
+
 def initialize(root):
     root = root.resolve()
     check_prefix(root)
@@ -707,45 +840,13 @@ def initialize(root):
         metadata = read_json(root / MANIFEST)
         if metadata['schema'] != 'emberbsd.bootstrap.v1':
             raise SDKError('unsupported SDK bootstrap')
-        if 'relocation' in metadata:
-            from .relocatable import _FORMAT, _rebind
-            if metadata['relocation'] != _FORMAT or metadata.get('prefix') != '.':
-                raise SDKError('unsupported movable SDK manifest')
-            _rebind(root, metadata)
+        if metadata.get('initialized') and metadata['prefix'] == str(root):
             return metadata
-        if metadata['prefix'] == str(root) and metadata.get('initialized'):
-            return metadata
-        if metadata.get('initialized'):
-            raise SDKError('an installed SDK cannot be moved; unpack a fresh bootstrap at the new path')
-        old = metadata['prefix'].encode()
-        if str(root).startswith(metadata['prefix'] + '/'):
-            raise SDKError('SDK destination must not be inside its producer prefix')
-        changed_sources = set()
-        for name in metadata['text_files']:
-            path = _destination(root, name)
-            if path.is_symlink() or not path.is_file():
-                raise SDKError('bootstrap text file changed type: ' + name)
-            content = path.read_bytes()
-            updated = relocate_text(content, old, str(root).encode())
-            if updated != content:
-                _replace_file(path, updated)
-                if path.suffix == '.py':
-                    changed_sources.add(path)
-        for name in metadata['packages']:
-            path = root / 'pkgdb' / name / '+BUILD_INFO'
-            relocate_build_info(path, old, str(root).encode())
-        refresh_bytecode(root, metadata['packages'], changed_sources)
-        refresh_checksums(root, metadata['packages'])
-        # Import lazily: package relocation reuses bootstrap's file helpers.
-        from .package_relocation import complete_bootstrap
-        for name in metadata['packages']:
-            run_install_hooks(root, root / 'pkgdb', name)
-            complete_bootstrap(root, root / 'pkgdb', name)
-        register_packages(root)
-        metadata['prefix'] = str(root)
-        metadata['initialized'] = True
-        write_json(root / MANIFEST, metadata, exclusive=False)
-        return metadata
+        if (root / 'pkgdb').is_symlink() or not (root / 'pkgdb').is_dir():
+            raise SDKError('unsafe SDK package database')
+        from .prefix_lock import writing
+        with writing(root / 'pkgdb', allow_own_readers=False):
+            return _bind(root, metadata)
 
 
 def client_main(argv=None):
@@ -786,10 +887,37 @@ def prepare(root, archives, crypto, *, trust, host, repository, install_name_too
                                  client_pyz=client_pyz, client_sha256=client_sha256)
 
 
+def _install_client(root, client_pyz=None, client_sha256=None):
+    from .client_bundle import package_client
+    (root / 'share/emberbsd').mkdir(parents=True, exist_ok=True)
+    client = root / 'share/emberbsd/ember-sdk.pyz'
+    client.unlink(missing_ok=True)
+    if (client_pyz is None) != (client_sha256 is None):
+        raise SDKError('select both a client archive and its SHA256')
+    if client_pyz is None:
+        package_client(client, bootstrap=True)
+        with client.open('rb') as stream:
+            client_sha256 = hashlib.file_digest(stream, 'sha256').hexdigest()
+    else:
+        client_pyz = Path(client_pyz)
+        if not re.fullmatch(r'[0-9a-f]{64}', client_sha256):
+            raise SDKError('invalid client archive SHA256')
+        shutil.copyfile(client_pyz, client)
+        with client.open('rb') as source:
+            if hashlib.file_digest(source, 'sha256').hexdigest() != client_sha256:
+                client.unlink(missing_ok=True)
+                raise SDKError('client archive SHA256 mismatch')
+    launcher = root / 'bin/ember-sdk'
+    launcher.unlink(missing_ok=True)
+    launcher.write_text('#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "${0%/*}/.." && pwd -P)\n'
+                        'exec "$root/bin/python3.15" -I -B "$root/share/emberbsd/ember-sdk.pyz" "$@"\n')
+    launcher.chmod(0o755)
+    return client_sha256
+
+
 def _prepare_verified(root, archives, crypto, *, host, repository, install_name_tool, codesign, https_ca,
                       client_pyz=None, client_sha256=None):
     from .binary_release import _matches
-    from .client_bundle import package_client
     from .package_install import inspect_install_paths
     from . import package_relocation
     root.mkdir(parents=True, exist_ok=False)
@@ -846,27 +974,7 @@ def _prepare_verified(root, archives, crypto, *, host, repository, install_name_
     make_relative(root, prefix, {'os': host['os'], 'cpu': host['arch']}, install_name_tool, codesign)
     refresh_checksums(root, packages)
     text_files = text_references(root, prefix, packages)
-    (root / 'share/emberbsd').mkdir(parents=True, exist_ok=True)
-    client = root / 'share/emberbsd/ember-sdk.pyz'
-    if (client_pyz is None) != (client_sha256 is None):
-        raise SDKError('select both a client archive and its SHA256')
-    if client_pyz is None:
-        package_client(client, bootstrap=True)
-        with client.open('rb') as stream:
-            client_sha256 = hashlib.file_digest(stream, 'sha256').hexdigest()
-    else:
-        client_pyz = Path(client_pyz)
-        if not re.fullmatch(r'[0-9a-f]{64}', client_sha256):
-            raise SDKError('invalid client archive SHA256')
-        shutil.copyfile(client_pyz, client)
-        with client.open('rb') as source:
-            if hashlib.file_digest(source, 'sha256').hexdigest() != client_sha256:
-                client.unlink(missing_ok=True)
-                raise SDKError('client archive SHA256 mismatch')
-    launcher = root / 'bin/ember-sdk'
-    launcher.write_text('#!/bin/sh\nset -eu\nroot=$(CDPATH= cd -- "${0%/*}/.." && pwd -P)\n'
-                        'exec "$root/bin/python3.15" -I -B "$root/share/emberbsd/ember-sdk.pyz" "$@"\n')
-    launcher.chmod(0o755)
+    client_sha256 = _install_client(root, client_pyz, client_sha256)
     metadata = dict(schema='emberbsd.bootstrap.v1', prefix=prefix, initialized=False, host=host, repository=repository,
                     https_ca=https_ca, packages=packages, text_files=text_files,
                     client_sha256=client_sha256, _producer_tokens=sorted(token.decode('utf-8', 'replace')

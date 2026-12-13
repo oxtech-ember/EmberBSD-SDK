@@ -78,12 +78,13 @@ python3 scripts/packages.py --config /work/client.json cache-clean
 `profile-plan --profile FILE` prints the build plan of a [build profile](build-profile.md);
 `profile-build --profile FILE` builds it.
 It reads the optional `build` section of the configuration and installs nothing.
-The client supplies one profile work root per target and common distfiles from
-`EMBERBSD_CACHE_ROOT` or `$HOME/.cache/emberbsd`. Set `build.work` separately
-for each project. `build.pkgsrc_export_root` selects the shared fingerprinted
-Ports export; it defaults below the native prefix or derives from configured
-`source.pkgsrc`. Both profile builds and the standalone OS release builder use
-that export root and verify its identity before reading it.
+Set `build.work` separately for each project and target. Otherwise the client
+uses one workspace per target under `profile-work` in the shared cache.
+The cache root is `EMBERBSD_CACHE_ROOT` or `$HOME/.cache/emberbsd`. It holds
+`distfiles` and the default `pkgsrc-export` directory. If you set `source.pkgsrc`,
+the client derives the export root from that tree. An explicit
+`build.pkgsrc_export_root` must agree with it. Profile builds and the standalone
+OS release builder verify the same [Ports export](build-profile.md).
 
 `catalog` prints every verified package in the configured repositories. It does
 not install. `desktop_metadata` is false: the signed record is PKGPATH,

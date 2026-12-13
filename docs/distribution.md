@@ -61,7 +61,25 @@ Check compiler subprocesses, linker scripts, CMake/pkg-config metadata, native
 generators and runtime searches. Build and execute the resulting consumers on
 the selected EmberBSD target. Compile success does not establish execution.
 
-### Prepare a local copy
+### Use one bootstrap layout
+
+The Darwin installer selects `/opt/emberbsd` by default. An explicit destination
+changes only the root. A signed bootstrap and a copy of installed tools use
+the same `share/emberbsd/bootstrap.json` manifest, client launcher and binding
+code. Only a fresh installation runs package hooks. The client records the new
+prefix after it updates the text index, Python caches, checksums and pkgdb.
+It skips these operations on subsequent starts at the same path.
+
+Stop all users of a prefix before moving it. Keep the original available
+until the new location passes validation. For a bundle with this client,
+copy the initialized prefix to a new location and run
+`bin/ember-sdk installed` there before you run other commands. Earlier
+archives, including Darwin client 0.27, retain the client that they shipped
+with. Use the preparation step below to package the current client and
+normalize an existing compiler installation. A local copy has no release
+signature of its own.
+
+### Prepare installed tools
 
 Use a trusted, initialized native prefix with a complete package database.
 Keep the source checkout, target sysroot and build trees separate. Use a
@@ -69,13 +87,14 @@ new output path that meets the [Ports path rules](bootstrap-client.md).
 The local copy can include local configuration. Keep it out of release storage.
 
 Run these commands from the SDK checkout. Set `$H` to the source prefix.
-Set `$A` and `$B` to new absolute paths. Set `$PLATFORM_SDK` to the selected macOS
-platform SDK. Use a native toolset with Clang, LLD, LLVM install-name tools,
-Python 3.15, mksh and pkg_tools.
+Set `$A` and `$B` to new absolute paths.
+The preparation step needs Python 3.15, mksh and pkg_tools.
+A Mach-O edit requires the LLVM install-name tool in the source prefix.
+The full consumer probe also needs Clang, LLD and the host generators.
 
 ```sh
 "$H/bin/python3.15" -IBS scripts/prepare-relocatable-sdk.py \
-    --prefix "$H" --output "$A" --darwin-sdk "$PLATFORM_SDK" \
+    --prefix "$H" --output "$A" \
     --codesign /usr/bin/codesign
 cp -RP "$A" "$B"
 ```
@@ -92,22 +111,19 @@ cp -RP "$A" "$B"
 ```
 
 The builder holds a read lock on the source package database. It copies the
-installed tools, builds one command launcher and packages the current client.
-It uses the SDK CPU budget for independent work. Use `--jobs` to override it.
-Mach-O loads use `@loader_path` and local library IDs use `@rpath`. The builder
-signs changed images locally. Linux ELF uses `$ORIGIN` for SDK search paths.
-The launcher finds the SDK shell and script interpreter from its executable
-path. pkg-config and CMake use `${pcfiledir}` and `${CMAKE_CURRENT_LIST_DIR}`.
-Python computes its build variables from the module location.
+installed tools and uses the same bootstrap client as the release builder.
+It uses the SDK CPU budget. Use `--jobs` to override it. Mach-O loads use
+`@loader_path` and local library IDs use `@rpath`. The builder signs changed
+images locally. Linux ELF uses `$ORIGIN` for SDK search paths. pkg-config and
+CMake use `${pcfiledir}` and `${CMAKE_CURRENT_LIST_DIR}`. Python resolves its
+build variables relative to the module. The client binds literal fields
+such as script interpreters and package records at the new location.
 
-Run `bin/ember-sdk installed` once at each new location before direct use
-of native tools. The client binds indexed literal fields, including pkg_tools
-records and reference counters. It rebuilds the installed file index once.
-It does not run package hooks again. Subsequent calls at that location skip
-the binding pass. Keep the copy writable during initialization. To change the
-package selection, update the original prefix and prepare a new copy. This
-reuses installed binaries and the shared build cache. A move does not make
-build provenance, compiler defaults or arbitrary application data path-free.
+Before it publishes the output directory, preparation scans files and
+symbolic links for the producer prefix. The consumer probe repeats the scan
+for all `--forbid-prefix` values after initialization. Each scan reports all
+offending paths. Fix an embedded path in its owning recipe. The scan belongs
+to copy preparation and qualification, never to an ordinary build or startup.
 
 ### Run the consumer probe
 
@@ -115,7 +131,8 @@ Make both previous locations inaccessible to the probe. For example, use an
 isolated runner that only mounts the new copy, checkout, platform inputs and
 sysroot. Keep the shared producer available to its other users. Set `$SYSROOT`
 to the EmberBSD AArch64 sysroot with the matching compiler runtime. Select
-a fresh working directory outside both trees. On Linux omit `--darwin-sdk`.
+a fresh working directory outside both trees. On macOS set `$PLATFORM_SDK`
+to the selected platform SDK. On Linux omit `--darwin-sdk`.
 
 ```sh
 "$B/bin/python3.15" -IBS scripts/qualify-sdk-copy.py \

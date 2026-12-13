@@ -18,7 +18,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prefix', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True, help='new directory outside the source')
-    parser.add_argument('--darwin-sdk', type=Path, help='Darwin platform headers and libraries')
     parser.add_argument('--linux-config', type=Path, help='client configuration for a Ports Linux prefix')
     parser.add_argument('--codesign', type=Path, help='absolute Darwin signing service path')
     parser.add_argument('--patchelf', type=Path, help='absolute SDK patchelf for Linux image edits')

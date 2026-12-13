@@ -3,6 +3,7 @@
 """Compose signed package repositories from existing Ports graphs and archives."""
 
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import io
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -17,6 +19,7 @@ import tempfile
 from .binary_catalog import (CATALOG_SCHEMA, REUSE_FIELD, load_release_catalogs, node_root, parse_catalog, parse_summary,
                              runtime_projection, scalar)
 from .elf import parse_elf_header
+from .cpu_capacity import resolve_jobs
 from .errors import SDKError
 from .jsonio import json_bytes, read_json
 from .package_selection import _package_sets, _parse_root, _read_roots
@@ -95,6 +98,12 @@ def local_producer_prefixes(prefixes, inputs):
     return sorted(values)
 
 
+def prefix_pattern(prefixes, *, streaming=False):
+    # Treat the end of a stream as a boundary only after the final read.
+    suffix = rb'(?=[^A-Za-z0-9_.-])' if streaming else rb'(?=$|[^A-Za-z0-9_.-])'
+    return re.compile(b'(?:' + b'|'.join(map(re.escape, prefixes)) + b')' + suffix)
+
+
 def _producer_paths(prefixes):
     values = set()
     for value in prefixes:
@@ -105,22 +114,76 @@ def _producer_paths(prefixes):
     if not values:
         return None, 0
     # A sibling directory can start with the same characters.
-    pattern = b'(?:' + b'|'.join(map(re.escape, sorted(values))) + rb''')(?=[/\x00-\x20"'=:;,])'''
-    return re.compile(pattern), max(map(len, values))
+    return prefix_pattern(sorted(values), streaming=True), max(map(len, values))
 
 
-def _check_member_paths(stream, initial, pattern, overlap, name):
+def _contains_member_path(stream, initial, pattern, overlap):
     if pattern is None:
-        return
+        return False
     tail = initial
     while True:
         chunk = stream.read(1024 * 1024)
         data = tail + (chunk or b'\0')
         if pattern.search(data):
-            raise SDKError(f'package member contains a producer path: {name}')
+            return True
         if not chunk:
-            return
+            return False
         tail = data[-overlap:]
+
+
+def _check_member_paths(stream, initial, pattern, overlap, name):
+    if _contains_member_path(stream, initial, pattern, overlap):
+        raise SDKError(f'package member contains a producer path: {name}')
+
+
+def scan_prefix_paths(root, forbidden_prefixes, *, jobs=None):
+    """Return every relative file or symlink path containing a forbidden prefix.
+
+    Regular files are opened without following links and scanned in bounded
+    chunks. Symlink text is checked separately; the tree walk scans real targets
+    through their own in-root directory entries.
+    """
+    root = Path(root)
+    try:
+        root = root.resolve(strict=True)
+        if not root.is_dir():
+            raise SDKError(f'expected a directory: {root}')
+    except OSError as exc:
+        raise SDKError(f'cannot inspect scan root {root}: {exc}') from exc
+    pattern, overlap = _producer_paths(forbidden_prefixes)
+    if pattern is None:
+        return []
+    workers = resolve_jobs(jobs)
+
+    def on_walk_error(error):
+        raise SDKError(f'cannot inspect scan tree: {error}') from error
+
+    def walk():
+        # Path.walk lists directory symlinks as files unless asked to follow them.
+        for directory, _, files in root.walk(on_error=on_walk_error):
+            for name in files:
+                yield directory / name
+
+    def check(path):
+        relative = path.relative_to(root).as_posix()
+        try:
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                target = os.fsencode(os.readlink(path))
+                return relative if pattern.search(target + b'\0') else None
+            if not stat.S_ISREG(mode):
+                return None
+            stream, before = open_regular(path)
+            with stream:
+                matched = _contains_member_path(stream, b'', pattern, overlap)
+            verify_stable(path, before)
+        except OSError as exc:
+            raise SDKError(f'cannot read {relative}: {exc}') from exc
+        return relative if matched else None
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = pool.map(check, walk(), buffersize=workers * 4)
+        return sorted(name for name in results if name is not None)
 
 
 def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=()):

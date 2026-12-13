@@ -95,8 +95,10 @@ provide no automatic migration. Keep active source pins and producer paths.
 
 Symbolic-link creation requires host support and the relevant permissions.
 An unsupported operation fails; it does not copy a potentially large tree.
-Keep existing build commands and receipts on their canonical paths until their
-producers support relocation. Tools that validate `realpath` can reject aliases.
+Keep the workspace separate from the [native prefix](distribution.md#qualify-relocation-and-host-platforms).
+Package keys normalize build roots. A stage that records absolute commands still
+needs its producer to regenerate them after a move. Tools that validate
+`realpath` can reject aliases.
 
 ## Reuse contract
 

@@ -69,11 +69,13 @@ target sysroot remain separate selections.
 
 Choose a path without spaces or shell metacharacters, as required by Ports.
 An archive can be installed at any such path outside its producer prefix.
-Keep the initialized installation at the selected path. Added packages can
-introduce fixed paths outside the bootstrap manifest. For another installation,
-install a fresh archive. To reuse installed tools without a rebuild, prepare a
-[movable local copy](distribution.md#qualify-relocation-and-host-platforms).
-Initialization can resume. It registers package configuration actions only once.
+The installer and the [copy procedure](distribution.md#qualify-relocation-and-host-platforms)
+use one bootstrap manifest. Before a move, stop all processes that use the
+prefix. Run the new location's `bin/ember-sdk installed` before using its tools.
+The client updates the indexed paths and registers the package database.
+Only initial installation runs package hooks. Earlier published clients,
+including Darwin 0.27, require the original installation path. Use the
+current copy procedure to prepare installed tools with the new client.
 
 The default state and cache live in `var/sdk` and `var/cache/packages` under the
 SDK. `--config /absolute/client.json` selects an explicit configuration, including

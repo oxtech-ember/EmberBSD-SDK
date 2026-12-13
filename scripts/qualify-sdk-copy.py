@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from emberbsd_sdk.bootstrap_bundle import check_copy
 from emberbsd_sdk.cpu_capacity import resolve_jobs
 from emberbsd_sdk.elf import read_elf_dynamic
 from emberbsd_sdk.errors import SDKError
@@ -89,6 +90,7 @@ def qualify(prefix, sysroot, work, forbid_prefix, darwin_sdk, jobs):
         return proc.stdout.decode().strip()
 
     installed = json.loads(run([tools / 'ember-sdk', 'installed']))
+    check_copy(prefix, forbid_prefix, jobs=jobs)
     run([tools / 'python3.15', '-IBS', '-c',
          'import codecs; assert codecs.decode("FQX", "rot_13") == "SDK"'])
     version = run([tools / 'clang', '--version']).splitlines()[0]

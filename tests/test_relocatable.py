@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import py_compile
 import runpy
@@ -17,10 +18,10 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'src'))
 
-from emberbsd_sdk.bootstrap_bundle import MANIFEST, initialize, refresh_bytecode
+from emberbsd_sdk.bootstrap_bundle import MANIFEST, check_copy, initialize, refresh_bytecode
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.relocatable import (
-    _FORMAT, _TOKEN, _convert, _copy, _gdb_scripts, _metadata, _prefix_pattern, prepare_copy,
+    _TOKEN, _convert, _copy, _gdb_scripts, _metadata, _prefix_pattern, prepare_copy,
 )
 
 
@@ -37,14 +38,14 @@ class MovableSDKTests(unittest.TestCase):
                 'pkgdb/example-1.0/+CONTENTS': b'@cwd ' + _TOKEN +
                     b'\nlib/example.la\n@comment MD5:old\n',
                 counter: _TOKEN + b'/etc/example\n',
-                MANIFEST: json.dumps(dict(schema='emberbsd.bootstrap.v1', relocation=_FORMAT,
-                    prefix='.', initialized=True, packages=[self.package], bytecode=[],
-                    bindings=['lib/example.la', 'pkgdb/example-1.0/+CONTENTS', counter])).encode(),
+                MANIFEST: json.dumps(dict(schema='emberbsd.bootstrap.v1',
+                    prefix=_TOKEN.decode(), initialized=True, packages=[self.package],
+                    text_files=['lib/example.la', 'pkgdb/example-1.0/+CONTENTS', counter])).encode(),
         }.items():
             path = self.root / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes(data)
-        self.register = patch('emberbsd_sdk.relocatable.register_packages').start()
+        self.register = patch('emberbsd_sdk.bootstrap_bundle.register_packages').start()
         self.addCleanup(patch.stopall)
 
     def check_location(self, path):
@@ -59,7 +60,7 @@ class MovableSDKTests(unittest.TestCase):
     def test_one_rebind_per_location_and_no_replay(self):
         initialize(self.root)
         self.check_location(self.root)
-        with patch('emberbsd_sdk.relocatable._packages', side_effect=AssertionError):
+        with patch('emberbsd_sdk.bootstrap_bundle._packages', side_effect=AssertionError):
             initialize(self.root)
         self.register.assert_called_once_with(self.root)
         moved = self.root.rename(self.work / 'sdk-next')
@@ -68,21 +69,66 @@ class MovableSDKTests(unittest.TestCase):
         self.assertEqual(self.register.call_count, 2)
         self.assertFalse((moved / 'pkgdb.refcount/files' / self.root.relative_to('/')).exists())
 
+    def test_install_after_bootstrap_then_move(self):
+        initialize(self.root)
+        old = self.root
+        database = old / 'pkgdb'
+        generated = database / self.package / '+INFO_FILES'
+        generated.write_text(f'#!{old}/bin/mksh\n')
+        item = database / 'extra-1'
+        item.mkdir()
+        (item / '+CONTENTS').write_text(
+            f'@cwd {old}\n@comment emberbsd-prefix-relocation-v1\n'
+            f'@comment emberbsd-relocation-prefix={old}\n'
+            '@comment emberbsd-relocation-text=bin/extra\nbin/extra\n@comment MD5:old\n')
+        (old / 'bin').mkdir()
+        (old / 'bin/extra').write_text(f'#!{old}/bin/mksh\n')
+        ref = old / 'pkgdb.refcount/dirs' / old.relative_to('/') / 'etc/extra/extra-1'
+        ref.parent.mkdir(parents=True)
+        ref.write_text(str(item) + '\n')
+        moved = old.rename(self.work / 'moved')
+        with patch('emberbsd_sdk.bootstrap_bundle.run_install_hooks') as hooks:
+            initialize(moved)
+            initialize(moved)
+            hooks.assert_not_called()
+        self.assertEqual((moved / 'bin/extra').read_text(), f'#!{moved}/bin/mksh\n')
+        self.assertEqual((moved / generated.relative_to(old)).read_text(), f'#!{moved}/bin/mksh\n')
+        self.assertEqual((moved / 'pkgdb.refcount/dirs' / moved.relative_to('/') /
+                          'etc/extra/extra-1').read_text(), f'{moved}/pkgdb/extra-1\n')
+        check_copy(moved, [old])
+
+    def test_removed_package_does_not_bind_a_replacement_file(self):
+        initialize(self.root)
+        old = self.root
+        stale = old / 'lib/removed.la'
+        stale.write_text(f'user content at {old}\n')
+        metadata = json.loads((old / MANIFEST).read_text())
+        metadata['packages'].append('removed-1.0')
+        metadata['text_files'].extend(['pkgdb/removed-1.0/+CONTENTS', 'lib/removed.la'])
+        (old / MANIFEST).write_text(json.dumps(metadata))
+        moved = old.rename(self.work / 'new-prefix')
+        updated = initialize(moved)
+        self.check_location(moved)
+        self.assertEqual(updated['packages'], [self.package])
+        self.assertEqual((moved / 'lib/removed.la').read_text(), f'user content at {old}\n')
+        self.assertNotIn('lib/removed.la', updated['text_files'])
+
+    def test_qualification_reports_all_stale_files(self):
+        old = self.work / 'gone'
+        for name in ('one', 'two'):
+            (self.root / name).write_bytes(b'\0' + os.fsencode(old) + b'/bin\0')
+        with self.assertRaisesRegex(SDKError, r'2 files:\none\ntwo'):
+            check_copy(self.root, [old])
+
     def test_resume_after_register_failure(self):
         self.register.side_effect = [SDKError('interrupted'), None]
         with self.assertRaisesRegex(SDKError, 'interrupted'):
             initialize(self.root)
-        self.assertFalse((self.root / 'var/sdk/location').exists())
+        self.assertEqual(json.loads((self.root / MANIFEST).read_text())['prefix'], _TOKEN.decode())
         initialize(self.root)
         self.check_location(self.root)
 
-    def test_unsafe_marker_and_changed_selection_fail_before_writes(self):
-        marker = self.root / 'var/sdk/location'
-        marker.parent.mkdir(parents=True)
-        marker.symlink_to(self.work / 'missing')
-        with self.assertRaisesRegex(SDKError, 'location marker'):
-            initialize(self.root)
-        marker.unlink()
+    def test_empty_selection_fails_before_writes(self):
         (self.root / 'pkgdb/example-1.0/+CONTENTS').unlink()
         with self.assertRaisesRegex(SDKError, 'package selection'):
             initialize(self.root)
@@ -156,8 +202,7 @@ class MovableSDKTests(unittest.TestCase):
         self.assertIn(b'/first/builder', cache.read_bytes())
         name = cache.relative_to(self.root).as_posix()
         def convert():
-            return _convert(self.root, Path('/installed'), cache, _prefix_pattern('/installed'),
-                            self.work / 'unused')
+            return _convert(self.root, Path('/installed'), cache, _prefix_pattern('/installed'))
         self.assertEqual(convert(), (name, False))
         refresh_bytecode(self.root, [], {source}, only_changed=True, bytecode_root='.',
                          indexed_paths=[source, cache])
@@ -170,8 +215,7 @@ class MovableSDKTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text('#!/native/bin/python3.15\nvalue = 42\n')
         path.chmod(0o755)
-        self.assertEqual(_convert(self.root, Path('/native'), path, _prefix_pattern('/native'),
-                                  self.work / 'unused'), (name, name))
+        self.assertEqual(_convert(self.root, Path('/native'), path, _prefix_pattern('/native')), (name, name))
         namespace = {}
         exec(path.read_bytes(), namespace)
         self.assertEqual(namespace['value'], 42)
@@ -183,13 +227,14 @@ class MovableSDKTests(unittest.TestCase):
         path = tools / 'generate'
         path.write_bytes(b'#!/native/bin/python3.15 -I\nprint("/native/share")\n')
         path.chmod(0o755)
-        launcher = self.work / 'command'
-        launcher.touch()
-        name, binding = _convert(self.root, Path('/native'), path, _prefix_pattern('/native'), launcher)
-        self.assertEqual(name, 'bin/generate')
-        self.assertTrue(path.samefile(launcher))
-        self.assertEqual((self.root / binding).read_bytes(), b'print("' + _TOKEN + b'/share")\n')
-        self.assertIn('exec "$root/bin/python3.15" -I', (self.root / (binding + '.run')).read_text())
+        name, binding = _convert(self.root, Path('/native'), path, _prefix_pattern('/native'))
+        self.assertEqual((name, binding), ('bin/generate', 'bin/generate'))
+        metadata = json.loads((self.root / MANIFEST).read_text())
+        metadata['text_files'].append(binding)
+        (self.root / MANIFEST).write_text(json.dumps(metadata))
+        initialize(self.root)
+        self.assertEqual(path.read_text(), f'#!{self.root}/bin/python3.15 -I\nprint("{self.root}/share")\n')
+        self.assertTrue(os.access(path, os.X_OK))
 
 
 if __name__ == '__main__':
