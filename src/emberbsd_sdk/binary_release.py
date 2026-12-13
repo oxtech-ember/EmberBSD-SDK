@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from .binary_catalog import (CATALOG_SCHEMA, load_release_catalogs, node_root, parse_catalog, parse_summary,
+from .binary_catalog import (CATALOG_SCHEMA, REUSE_FIELD, load_release_catalogs, node_root, parse_catalog, parse_summary,
                              runtime_projection, scalar)
 from .elf import parse_elf_header
 from .errors import SDKError
@@ -221,6 +221,27 @@ def _package_license(record):
     return values[0]
 
 
+def _source_reuse_key(path, name, digest):
+    """Bind the Ports producer receipt to this exact unsigned archive in O(1)."""
+    root = path.parent.parent
+    reverse = root / 'reuse-by-name' / name
+    if not reverse.is_file():
+        return None
+    fields = read_bytes(reverse, limit=160).decode('ascii').split()
+    if len(fields) != 2 or not all(re.fullmatch('[0-9a-f]{64}', field) for field in fields):
+        raise SDKError('invalid Ports reuse key record')
+    key, expected = fields
+    if digest is None:
+        with path.open('rb') as archive:
+            digest = hashlib.file_digest(archive, 'sha256').hexdigest()
+    if digest != expected:
+        return None  # A prior build of the same name cannot label new bytes.
+    forward = root / 'reuse-keys' / key
+    if not forward.is_file() or read_bytes(forward, limit=1024).decode('ascii').split() != [name, digest]:
+        return None
+    return key
+
+
 def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None, *, additions=False,
                         checksums=None, forbidden_prefixes=()):
     fields = ('id', 'host', 'target', 'graph', 'packages', 'sets')
@@ -321,17 +342,17 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
             verify_stable(path, before)
             if digest != checksums[str(path)]:
                 raise SDKError('archive differs from successful Ports result: ' + str(path))
-        paths.append((identity, path, before))
+        paths.append((identity, path, before, (checksums or {}).get(str(path))))
     # Batch metadata queries, bounded below the OS argv limit.
     records = []
     for offset in range(0, len(paths), 64):
         records.extend(parse_summary(crypto.run_package('pkg_info',
-            ['-X', *(path for _, path, _ in paths[offset:offset + 64])])))
+            ['-X', *(path for _, path, _, _ in paths[offset:offset + 64])])))
     if len(records) != len(paths):
         raise SDKError('pkg_info did not return one record per archive')
     entries = dict(reused)
     bases = {item['name'].rsplit('-', 1)[0] for item in reused.values()}
-    for (identity, path, before), record in zip(paths, records):
+    for (identity, path, before, digest), record in zip(paths, records):
         node = nodes[identity]
         name, pkgpath = scalar(record, 'PKGNAME'), scalar(record, 'PKGPATH')
         if additions and path.name != name + '.tgz':
@@ -366,7 +387,9 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
             raise SDKError('package payload exceeds its declared unpacked size')
         verify_stable(path, before)
         old = previous.get(node['root'])
+        key = _source_reuse_key(path, name, digest) if role == 'target' and not signed else None
         entries[identity] = dict(node=node, path=path, before=before, record=record, name=name, size=size, signed=signed,
+                                 reuse_key=key,
                                  license=_package_license(record),
                                  artifact=old['artifact'] if old else
                                  spec['id'] + '-' + hashlib.sha256(identity.encode()).hexdigest()[:24])
@@ -543,6 +566,7 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
             groups.update(sets)
             changed = set()
             signed_paths = []
+            reuse_keys = {}
             for item in entries.values():
                 if item.get('reused'):
                     continue
@@ -556,6 +580,8 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
                 verify_stable(item['path'], item['before'])
                 _reject_withdrawn_bytes(destination, item['artifact'], withdrawn)
                 signed_paths.append((item['node']['root'], destination))
+                if item.get('reuse_key'):
+                    reuse_keys[item['node']['root']] = item['reuse_key']
                 artifacts[item['artifact']] = _artifact(repo, item['artifact'], repo['id'] + '/' + name,
                     ('host' if repo['host'] else 'target') + '-package', size=item['size'],
                     depends=[entries[dep]['artifact'] for dep in item['node']['dependencies']],
@@ -567,7 +593,12 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
                 signed_records = parse_summary(crypto.run_package('pkg_info', ['-X', *(path for _, path in batch)]))
                 if len(signed_records) != len(batch):
                     raise SDKError('signed packages require one summary record per archive')
-                records.update((root, record) for (root, _), record in zip(batch, signed_records))
+                for (root, _), record in zip(batch, signed_records):
+                    # Never accept a key supplied by an archive's own metadata.
+                    record.pop(REUSE_FIELD, None)
+                    if root in reuse_keys:
+                        record[REUSE_FIELD] = [reuse_keys[root]]
+                    records[root] = record
             # Include unchanged reverse consumers when a dependency changes.
             checks = {p['artifact']: dict(name=p['pkgname'], record=records[root],
                        node=dict(dependencies=artifacts[p['artifact']]['depends'])) for root, p in packages.items()}

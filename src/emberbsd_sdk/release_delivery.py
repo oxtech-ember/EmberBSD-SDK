@@ -656,52 +656,83 @@ def _artifact_destination(output):
 def fetch_artifact(crypto, public, trust, output, artifact_id, *, prefix=''):
     """Download one artifact from authenticated current and atomically replace output."""
     _pattern(artifact_id, _SLUG, 'artifact id')
+    # Metadata uses a private temporary directory.
+    with release_snapshot(crypto, public, trust, None, prefix=prefix) as (release, snapshot):
+        selected = [item for item in release['artifacts'] if item['id'] == artifact_id]
+        if len(selected) != 1:
+            raise SDKError('artifact id is absent or ambiguous in current')
+        artifact = selected[0]
+        current = parse_channel(crypto.verify_cms((snapshot / 'current.p7m').read_bytes(), trust), CHANNEL)
+        base = current['release']['path'].removesuffix('/release.p7m')
+        return _download_artifact(public, artifact, _key(prefix, artifact_key(artifact, base)), output)
+
+
+def _reuse_index(release, snapshot):
+    index = {}
+    load_release_catalogs(release, snapshot, reuse_index=index)
+    return index
+
+
+def fetch_reused_package(crypto, public, trust, snapshot, reuse_key, output, *, prefix=''):
+    """Download the available target archive that a signed catalog records for
+    a Ports reuse key; None when no catalog of the snapshot records the key.
+
+    SNAPSHOT is a `fetch` result; its signed release is verified again here."""
+    _pattern(reuse_key, _SHA256, 'reuse key')
+    snapshot = Path(snapshot)
+    pointer = parse_channel(crypto.verify_cms(read_bytes(snapshot / 'current.p7m'), trust), CHANNEL)
+    envelope = read_bytes(snapshot / 'release.p7m')
+    _check(envelope, pointer['release'])
+    release = parse_release(crypto.verify_cms(envelope, trust))
+    if release['release_id'] != pointer['release']['id']:
+        raise SDKError('channel and release identities differ')
+    found = _reuse_index(release, snapshot).get(reuse_key)
+    if found is None:
+        return None
+    artifact = next(item for item in release['artifacts'] if item['id'] == found['artifact'])
+    _download_artifact(public, artifact, _key(prefix, artifact_key(artifact, None)), output)
+    return dict(pkgname=found['pkgname'], sha256=artifact['sha256'])
+
+
+def _download_artifact(public, artifact, key, output):
+    """Verify one signed artifact record's bytes into output, atomically."""
     with _artifact_destination(output) as (output, parent, directory, info), ExitStack() as opened:
+        # All destination access stays relative to the opened directory, including cleanup.
         opened.enter_context(directory_lock(output.name + '.sdk-lock', parent_fd=directory))
-        # Metadata uses a private temporary directory. All destination access
-        # stays relative to the opened directory, including cleanup.
-        with release_snapshot(crypto, public, trust, None, prefix=prefix) as (release, snapshot):
-            selected = [item for item in release['artifacts'] if item['id'] == artifact_id]
-            if len(selected) != 1:
-                raise SDKError('artifact id is absent or ambiguous in current')
-            artifact = selected[0]
-            current = parse_channel(crypto.verify_cms((snapshot / 'current.p7m').read_bytes(), trust), CHANNEL)
-            base = current['release']['path'].removesuffix('/release.p7m')
-            key = _key(prefix, artifact_key(artifact, base))
+        try:
+            before = os.stat(output.name, dir_fd=directory, follow_symlinks=False)
+            if not stat.S_ISREG(before.st_mode):
+                raise SDKError('artifact output must be a regular file or absent')
+        except FileNotFoundError:
+            before = None
+        temporary = '.artifact-' + secrets.token_hex(16)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                public.verify(key, artifact['size'], artifact['sha256'], sink=stream)
+                os.fchmod(stream.fileno(), before.st_mode & 0o777 if before else 0o644)
+                stream.flush()
+                os.fsync(stream.fileno())
             try:
-                before = os.stat(output.name, dir_fd=directory, follow_symlinks=False)
-                if not stat.S_ISREG(before.st_mode):
-                    raise SDKError('artifact output must be a regular file or absent')
+                after = os.stat(output.name, dir_fd=directory, follow_symlinks=False)
             except FileNotFoundError:
-                before = None
-            temporary = '.artifact-' + secrets.token_hex(16)
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+                after = None
+            if ((before is None) != (after is None) or
+                    (before is not None and stable_identity(before) != stable_identity(after))):
+                raise SDKError('artifact output changed during download')
+            if not os.path.samestat(info, parent.stat()):
+                raise SDKError('artifact output directory changed during download')
+            os.replace(temporary, output.name, src_dir_fd=directory, dst_dir_fd=directory)
             try:
-                with os.fdopen(fd, 'wb') as stream:
-                    public.verify(key, artifact['size'], artifact['sha256'], sink=stream)
-                    os.fchmod(stream.fileno(), before.st_mode & 0o777 if before else 0o644)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                try:
-                    after = os.stat(output.name, dir_fd=directory, follow_symlinks=False)
-                except FileNotFoundError:
-                    after = None
-                if ((before is None) != (after is None) or
-                        (before is not None and stable_identity(before) != stable_identity(after))):
-                    raise SDKError('artifact output changed during download')
-                if not os.path.samestat(info, parent.stat()):
-                    raise SDKError('artifact output directory changed during download')
-                os.replace(temporary, output.name, src_dir_fd=directory, dst_dir_fd=directory)
-                try:
-                    os.fsync(directory)
-                except OSError as exc:
-                    raise SDKError(f'artifact installed, but output directory sync failed: {exc}') from exc
-            finally:
-                try:
-                    os.unlink(temporary, dir_fd=directory)
-                except FileNotFoundError:
-                    pass
-            return artifact
+                os.fsync(directory)
+            except OSError as exc:
+                raise SDKError(f'artifact installed, but output directory sync failed: {exc}') from exc
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+        return artifact
 
 
 def fetch_os_update(crypto, public, trust, output, profile, after, target, *, prefix=''):

@@ -1038,15 +1038,15 @@ def include_sysroot(plan, release, config, cache, target):
 
 
 BUILD_REQUIRED = {'os_source', 'host_bfd_config'}
-BUILD_OPTIONAL = {'work', 'distfiles', 'sources', 'kernel_configs'}
+BUILD_OPTIONAL = {'work', 'distfiles', 'sources', 'kernel_configs', 'pkgsrc_export_root'}
 
 
-def build_options(config):
+def build_options(config, target=None):
     """Return the checked build section of CONFIG with the Ports and SDK checkouts."""
     build, source = config.get('build'), config.get('source')
     if not isinstance(build, dict) or not BUILD_REQUIRED <= set(build) <= BUILD_REQUIRED | BUILD_OPTIONAL:
         raise SDKError('the build section needs os_source and host_bfd_config, '
-                       'and accepts work, distfiles, sources and kernel_configs')
+                       'and accepts work, distfiles, sources, kernel_configs and pkgsrc_export_root')
     if not isinstance(source, dict) or not isinstance(source.get('ports_root'), str):
         raise SDKError('builds need the Ports checkout in source.ports_root')
     sources = build.get('sources', {})
@@ -1055,21 +1055,40 @@ def build_options(config):
     kernel_configs = build.get('kernel_configs', [])
     if not isinstance(kernel_configs, list):
         raise SDKError('build.kernel_configs lists directories of kernel configurations')
+    # Give one SDK client a common export cache while keeping profile object
+    # trees and distfiles separate from the host prefix. source.pkgsrc selects
+    # an existing shared stage when configured by the package workflow.
+    source_pkgsrc = source.get('pkgsrc')
+    if source_pkgsrc is not None and (not isinstance(source_pkgsrc, str) or not Path(source_pkgsrc).is_absolute()):
+        raise SDKError('source.pkgsrc must be an absolute shared export path')
+    from . import workspace
+    export_root = workspace.pkgsrc_export_root(config['host_prefix'],
+        configured=build.get('pkgsrc_export_root'), source_pkgsrc=source_pkgsrc)
+    work = build.get('work')
+    distfiles = build.get('distfiles')
+    cache_root = Path(workspace.cache_root()) if work is None or distfiles is None else None
+    if work is None:
+        work = str(cache_root / 'profile-work' / (target or 'unselected') / 'profile-build')
+    if distfiles is None:
+        distfiles = str(cache_root / 'distfiles')
     paths = [(key, value) for key, value in build.items() if key not in ('sources', 'kernel_configs')]
+    paths.extend((('work', work), ('distfiles', distfiles), ('pkgsrc_export_root', export_root)))
     paths += [('ports_root', source['ports_root'])] + [(f'sources.{key}', value) for key, value in sources.items()]
     paths += [('kernel_configs entry', value) for value in kernel_configs]
     for key, value in paths:
         if not isinstance(value, str) or not Path(value).is_absolute():
             raise SDKError(f'build needs an absolute {key}')
-    return dict(build, ports_root=source['ports_root'], selected_sources=dict(sources),
+    return dict(build, work=work, distfiles=distfiles, pkgsrc_export_root=export_root,
+                ports_root=source['ports_root'], source_pkgsrc=source_pkgsrc, selected_sources=dict(sources),
                 sdk_root=str(Path(__file__).resolve().parents[2]), host_prefix=config['host_prefix'])
 
 
 def make_profile_plan(config, profile_path):
     from . import build_profile
-    options = build_options(config)
+    profile = build_profile.load_profile(profile_path)
+    options = build_options(config, profile['platform']['target'])
     return options, build_profile.make_plan(
-        build_profile.load_profile(profile_path), os_root=options['os_source'],
+        profile, os_root=options['os_source'],
         ports_root=options['ports_root'], sdk_root=options['sdk_root'], host_prefix=options['host_prefix'],
         host_bfd_config=options['host_bfd_config'],
         state=options.get('work', os.path.join(config['state_dir'], 'build')),
@@ -1093,11 +1112,9 @@ def build_profile_command(config, config_path, profile_path, *, explain=False):
     if config_path is None:
         raise SDKError('profile-build needs an explicit --config for its Ninja edges')
     options, plan = make_profile_plan(config, profile_path)
-    if not options.get('work') or not options.get('distfiles'):
-        raise SDKError('profile-build needs build.work and build.distfiles')
     print('Plan: ' + build_profile.summary(plan), file=sys.stderr)
     command = [sys.executable, '-B', str(Path(__file__).resolve().parents[2] / 'scripts/packages.py'),
-               '--config', str(Path(config_path).resolve()), 'profile-node']
+               '--config', str(Path(config_path).resolve()), 'profile-node', '--work', options['work']]
     # The OS stages run the tools of the host prefix: keep it unchanged meanwhile.
     with prefix_lock.reading([os.path.join(config['host_prefix'], 'pkgdb')]) as readers:
         return profile_build.build(plan, work=options['work'], command=command,
@@ -1105,13 +1122,15 @@ def build_profile_command(config, config_path, profile_path, *, explain=False):
                                    jobs=resolve_jobs(None), explain=explain, pass_fds=readers)
 
 
-def run_profile_node(config, node, key):
+def run_profile_node(config, node, key, work=None):
     from . import profile_build
     from .cpu_capacity import resolve_jobs
     options = build_options(config)
-    if not options.get('work') or not options.get('distfiles'):
-        raise SDKError('profile-node needs build.work and build.distfiles')
-    return profile_build.run_node(options['work'], node, key, dict(options, jobs=resolve_jobs(None)))
+    selected_work = options['work'] if work is None else work
+    if not Path(selected_work).is_absolute():
+        raise SDKError('profile-node work directory must be absolute')
+    options['work'] = selected_work
+    return profile_build.run_node(selected_work, node, key, dict(options, jobs=resolve_jobs(None)))
 
 
 def load_config(path):
@@ -1159,6 +1178,7 @@ def main(argv=None, *, default_config=None):
     parser.add_argument('--explain', action='store_true', help='profile-build: let Ninja explain each rebuild')
     parser.add_argument('--node', help=argparse.SUPPRESS)
     parser.add_argument('--key', help=argparse.SUPPRESS)
+    parser.add_argument('--work', dest='profile_work', help=argparse.SUPPRESS)
     parser.add_argument('--set', action='append', default=[], dest='sets')
     parser.add_argument('--package', action='append', default=[], dest='roots')
     parser.add_argument('--target', help='also acquire the application sysroot for this target')
@@ -1208,7 +1228,8 @@ def main(argv=None, *, default_config=None):
             raise SDKError(f'{args.command} does not accept --profile' if not profiled
                            else f'{args.command} requires --profile')
         if (args.explain and args.command != 'profile-build') or \
-                ((args.node is not None or args.key is not None) != (args.command == 'profile-node')):
+                ((args.node is not None or args.key is not None) != (args.command == 'profile-node')) or \
+                (args.profile_work is not None and args.command != 'profile-node'):
             raise SDKError('--explain belongs to profile-build; --node and --key to profile-node')
         config = load_config(args.config) if args.config else validate_config(default_config)
         if profiled or args.command == 'profile-node':
@@ -1218,7 +1239,7 @@ def main(argv=None, *, default_config=None):
                 return plan_profile(config, args.profile)
             if args.command == 'profile-build':
                 return build_profile_command(config, args.config, args.profile, explain=args.explain)
-            return run_profile_node(config, args.node, args.key)
+            return run_profile_node(config, args.node, args.key, args.profile_work)
         if args.command == 'source-plan':
             if args.target or args.state_dir or args.cache_dir:
                 raise SDKError('source-plan uses configured source.state and target; no binary state/cache/sysroot options')

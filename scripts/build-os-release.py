@@ -58,6 +58,10 @@ def main():
                         help='target compiler family, independent of host; defaults to Clang')
     parser.add_argument('--gcc-archive', action=UniqueOption, help='required only for an explicit GCC runtime')
     parser.add_argument('--pkgsrc', action=UniqueOption, help='exported catalog for the explicit GCC runtime')
+    parser.add_argument('--pkgsrc-export-root', action=UniqueOption,
+                        help='common ROOT for the fingerprinted pkgsrc export; defaults under --host-prefix')
+    parser.add_argument('--source-pkgsrc', action=UniqueOption,
+                        help='bind the shared export to source.pkgsrc at ROOT/FINGERPRINT/pkgsrc')
     parser.add_argument('--llvm-source', action=UniqueOption, help='common Ports prepared LLVM source')
     parser.add_argument('--llvm-runtime-original-source', action=UniqueOption,
                         help='prepared LLVM source used by a reused runtime')

@@ -478,3 +478,26 @@ of it, while signed artifact downloads still require the exact size.
 Protocol references: [AWS conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html),
 [AWS ListObjectsV2](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html),
 [Timeweb S3 API](https://timeweb.cloud/docs/s3-storage/manage-storage/s3-guide).
+
+## Reuse a target build
+
+Ports requests one authenticated snapshot at the first local miss in a
+build. Use an empty output path for the snapshot, inside a private work
+directory. These operations need the SDK trust root and public HTTPS access.
+
+```sh
+"$sdk/bin/python3.15" -B scripts/s3-release.py --host-prefix "$sdk" fetch \
+    --url "$url" --trust-root trust/emberbsd-release-root.pem \
+    --output "$work/snapshot" --list-reuse-keys
+"$sdk/bin/python3.15" -B scripts/s3-release.py --host-prefix "$sdk" fetch-reuse \
+    --url "$url" --trust-root trust/emberbsd-release-root.pem \
+    --snapshot "$work/snapshot" --reuse-key "$key" --output "$work/package.tgz"
+```
+
+The first command prints only the available target keys. A list entry is
+a lookup hint. The second command verifies the signed channel and its
+lifetime, release, catalog and summary before download. It verifies the
+archive size and SHA256 before the atomic rename. Exit status 4 means no
+matching package. A missing, expired or invalid snapshot cannot supply
+a package. Ports can continue with the local source recipe. The format is
+in [binary catalogs](binary-catalog.md#reuse-target-packages-from-another-build).

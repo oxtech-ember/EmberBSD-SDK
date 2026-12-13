@@ -12,7 +12,9 @@ The client reads authenticated metadata in a private temporary directory and
 cleans it up after use. It downloads and verifies the entire binary selection
 before installing.
 Target sysroots use pkg_add's alternate root and no-script mode; an explicit live target uses native package hooks.
-There is no separate dependency resolver, toolchain or build tree per task.
+There is no separate dependency resolver or toolchain per task. Profile builds
+keep project and target work directories apart while sharing the configured
+distfiles and fingerprinted pkgsrc export.
 
 The client starts `pkg_add` with `umask 022` in every install mode.
 This gives implicit package directories consistent permissions.
@@ -76,6 +78,12 @@ python3 scripts/packages.py --config /work/client.json cache-clean
 `profile-plan --profile FILE` prints the build plan of a [build profile](build-profile.md);
 `profile-build --profile FILE` builds it.
 It reads the optional `build` section of the configuration and installs nothing.
+The client supplies one profile work root per target and common distfiles from
+`EMBERBSD_CACHE_ROOT` or `$HOME/.cache/emberbsd`. Set `build.work` separately
+for each project. `build.pkgsrc_export_root` selects the shared fingerprinted
+Ports export; it defaults below the native prefix or derives from configured
+`source.pkgsrc`. Both profile builds and the standalone OS release builder use
+that export root and verify its identity before reading it.
 
 `catalog` prints every verified package in the configured repositories. It does
 not install. `desktop_metadata` is false: the signed record is PKGPATH,

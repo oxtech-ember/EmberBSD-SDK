@@ -474,7 +474,9 @@ class BuildProfileTests(ProfileFixture):
                       cache_dir=str(self.root / 'cache'), state_dir=str(self.root / 'state'),
                       repositories={'native': dict(host=host, prefix=str(self.root / 'prefix'),
                                                    pkgdb=str(self.root / 'prefix/pkgdb'))},
-                      source=dict(ports_root=str(self.ports), pkgsrc='/p', makeconf='/m', state='/s'),
+                      source=dict(ports_root=str(self.ports),
+                                  pkgsrc=str(self.root / 'stages/pkgsrc-export' / ('a' * 64) / 'pkgsrc'),
+                                  makeconf='/m', state='/s'),
                       build=dict(os_source=str(self.os), host_bfd_config=str(self.bfd)))
         path = self.write('client.json', json.dumps(config))
         profile = self.write('profile.json', json.dumps(PROFILE))
@@ -485,8 +487,10 @@ class BuildProfileTests(ProfileFixture):
             self.assertEqual(main(['--config', str(path), 'profile-plan', '--profile', str(profile)]), 0)
         self.assertEqual(json.loads(output.getvalue()), {'nodes': []})
         options = plan.call_args.kwargs
+        from emberbsd_sdk import workspace
         self.assertEqual((options['os_root'], options['ports_root'], options['host_bfd_config'], options['state']),
-                         (str(self.os), str(self.ports), str(self.bfd), str(self.root / 'state/build')))
+                         (str(self.os), str(self.ports), str(self.bfd),
+                          str(Path(workspace.cache_root()) / 'profile-work/aarch64/profile-build')))
         for arguments in (['profile-plan'], ['plan', '--profile', str(profile)],
                           ['profile-plan', '--profile', str(profile), '--package', 'net/x@native']):
             with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()):

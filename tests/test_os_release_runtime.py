@@ -14,6 +14,17 @@ from emberbsd_sdk.sysroot_builder import SysrootBuilder
 
 
 class ReleaseRuntimeSequenceTests(unittest.TestCase):
+    def test_release_builder_releases_shared_export_lock_after_failure(self):
+        from unittest import mock
+        builder = OSReleaseBuilder.__new__(OSReleaseBuilder)
+        builder.pkgsrc_export_lock = 123
+        with mock.patch.object(SysrootBuilder, 'run', side_effect=SDKError('build stopped')), \
+             mock.patch('emberbsd_sdk.workspace.release_shared_pkgsrc_export') as release:
+            with self.assertRaisesRegex(SDKError, 'build stopped'):
+                builder.run()
+        release.assert_called_once_with(123)
+        self.assertIsNone(builder.pkgsrc_export_lock)
+
     def test_gettext_preflight_checks_the_ports_host_tools_before_building_libs(self):
         builder = OSReleaseBuilder({'target': 'aarch64', 'compiler-family': 'clang', 'sdk': '/sdk',
                                     'runtime-work': '/work/runtime', 'destination': '/stage'})
@@ -177,6 +188,15 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'ports/scripts').mkdir(parents=True)
+            (root / 'ports/scripts/pkgsrc-source-identity.py').write_text(
+                'import fcntl, os\n'
+                'def open_stage_lock(directory, operation):\n'
+                '    path = os.path.join(os.path.dirname(directory), ".lock-" + os.path.basename(directory))\n'
+                '    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)\n'
+                '    fcntl.flock(fd, operation)\n'
+                '    return fd\n'
+                'def verify_shared_export(directory, ports_root, git, sdk_source, patch):\n'
+                '    return os.path.join(directory, "pkgsrc")\n')
             (root / 'sdk').mkdir()
             (root / 'destination').mkdir()
             builder = OSReleaseBuilder.__new__(OSReleaseBuilder)
@@ -185,12 +205,19 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
                              'destination': str(root / 'destination'), 'os': '/os',
                              'host-prefix': str(root / 'host')}
             builder.native = mock.Mock(bundle_root='/host')
+            builder.options = {'pkgsrc-export-root': str(root / 'shared/pkgsrc-export')}
+            builder.pkgsrc_export_lock = None
             builder.receipt = {}
             builder.sources = {'os': {'commit': 'a' * 40}}
             calls, key = [], 'e' * 64
-            stage = str(root / 'sdk/stages/pkgsrc-export' / key)
+            stage = str(root / 'shared/pkgsrc-export' / key)
             replies = {'fingerprint': {'fingerprint': key}, 'prepare': {'directory': stage, 'fingerprint': key, 'reused': True}}
-            builder.capture = lambda *argv: (calls.append(argv) or json.dumps(replies[argv[3]]), '')
+            def capture(*argv):
+                calls.append(argv)
+                if argv[3] == 'prepare':
+                    Path(argv[4]).mkdir(parents=True, exist_ok=True)
+                return json.dumps(replies[argv[3]]), ''
+            builder.capture = capture
             selector = mock.Mock(**{'tool.return_value': '/host/bin/gpatch'})
             with mock.patch('emberbsd_sdk.native_toolset.load_host_prefix', return_value=selector):
                 # An older Ports pin cannot silently select another producer.
@@ -221,9 +248,12 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(SDKError, 'stop after the commands'):
                     builder.build_payload()
                 self.assertEqual(events, [('dispatch', 'prepare')])
-                self.assertEqual(calls[-1][3:5], ('prepare', str(root / 'sdk/stages/pkgsrc-export')))
+                self.assertEqual(calls[-1][3:5], ('prepare', str(root / 'shared/pkgsrc-export')))
                 self.assertEqual(builder.receipt['pkgsrc_export'], {'fingerprint': key, 'reused': True})
-                self.assertTrue(os.path.isdir(root / 'sdk/stages/pkgsrc-export'))
+                self.assertTrue(os.path.isdir(root / 'shared/pkgsrc-export'))
+                from emberbsd_sdk.workspace import release_shared_pkgsrc_export
+                release_shared_pkgsrc_export(builder.pkgsrc_export_lock)
+                builder.pkgsrc_export_lock = None
                 # A stage for other inputs is refused.
                 replies['prepare'] = dict(replies['prepare'], directory=stage[:-1] + 'd')
                 with self.assertRaisesRegex(SDKError, 'pkgsrc export stage differs'):

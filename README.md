@@ -103,7 +103,9 @@ An [optional maintainer command](docs/s3-distribution.md#optional-maintainer-com
 adds successful Ports packages to current, preserving other artifacts and reusing
 unchanged binaries. Ordinary builds and installs do not need publication keys. Binary
 installation uses the [minimal client](docs/sdk-client.md), with a shared cache
-and Ports builds for missing binaries. A self-contained portable bootstrap
+and Ports builds for missing binaries. The [Darwin installer](docs/bootstrap-client.md)
+defaults to `/opt/emberbsd`. Keep source checkouts and [shared build data](docs/build-profile.md)
+outside this native prefix. A self-contained portable bootstrap
 runtime remains separate acceptance work.
 The [distribution guide](docs/distribution.md) defines the remaining boundary
 for an installable binary SDK and package channel.

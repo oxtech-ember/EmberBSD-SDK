@@ -31,6 +31,44 @@ def snapshot(root):
 
 
 class WorkspaceTests(TemporaryCase):
+    def test_shared_pkgsrc_export_root_binds_client_and_builders(self):
+        host = self.root / 'host'
+        expected = Path(w.cache_root()) / 'pkgsrc-export'
+        self.assertEqual(w.pkgsrc_export_root(host), str(expected))
+        shared = self.root / 'shared'
+        package_tree = shared / ('a' * 64) / 'pkgsrc'
+        self.assertEqual(w.pkgsrc_export_root(host, source_pkgsrc=package_tree), str(shared))
+        self.assertEqual(w.pkgsrc_export_root(host, configured=shared, source_pkgsrc=package_tree), str(shared))
+        with self.assertRaisesRegex(SDKError, 'differs from the export'):
+            w.pkgsrc_export_root(host, configured=self.root / 'other', source_pkgsrc=package_tree)
+        with self.assertRaisesRegex(SDKError, 'ROOT/FINGERPRINT/pkgsrc'):
+            w.pkgsrc_export_root(host, source_pkgsrc=self.root / 'pkgsrc')
+        shared.mkdir()
+        with self.assertRaisesRegex(SDKError, 'does not select the current'):
+            w.pkgsrc_export_stage(shared, 'b' * 64, package_tree)
+        self.assertEqual(list(shared.iterdir()), [])
+        alias = self.root / 'alias'
+        alias.symlink_to(shared, target_is_directory=True)
+        with self.assertRaisesRegex(SDKError, 'must not be a symlink'):
+            w.pkgsrc_export_root(host, configured=alias)
+
+    def test_shared_pkgsrc_export_hold_calls_ports_identity_contract(self):
+        ports = self.root / 'ports'; (ports / 'scripts').mkdir(parents=True)
+        identity = ports / 'scripts/pkgsrc-source-identity.py'
+        identity.write_text('import fcntl, os\n'
+                            'def open_stage_lock(directory, operation):\n'
+                            '    path = os.path.join(os.path.dirname(directory), ".lock-" + os.path.basename(directory))\n'
+                            '    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)\n'
+                            '    fcntl.flock(fd, operation)\n'
+                            '    return fd\n'
+                            'def verify_shared_export(directory, ports_root, git, sdk_source, patch):\n'
+                            '    assert str(directory).endswith("/stage")\n'
+                            '    return str(directory) + "/pkgsrc"\n')
+        stage = self.root / 'stage'; stage.mkdir()
+        descriptor, tree = w.hold_shared_pkgsrc_export(stage, ports, self.root, '/usr/bin/git', '/usr/bin/patch')
+        self.assertEqual(tree, str(stage / 'pkgsrc'))
+        w.release_shared_pkgsrc_export(descriptor)
+
     def legacy(self, name='source'):
         root = self.root / name; root.mkdir()
         for child in w.REQUIRED:

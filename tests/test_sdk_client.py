@@ -17,13 +17,14 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from emberbsd_sdk import package_automatic, prefix_lock
+from emberbsd_sdk import package_automatic, prefix_lock, workspace
 from emberbsd_sdk.errors import ChannelExpired, SDKError, TransportError
 from emberbsd_sdk.package_cache import directory_lock
 from emberbsd_sdk.release_catalog import parse_channel
 from emberbsd_sdk.release_s3 import HTTPStatusError, HTTPStore
 from emberbsd_sdk.sdk_client import (
-    ArchiveUnavailable, _adopt_published, _ready_wave, installation_plan, apply_plan, include_source_dependencies, install_selection)
+    ArchiveUnavailable, _adopt_published, _ready_wave, build_options, installation_plan, apply_plan,
+    include_source_dependencies, install_selection)
 from emberbsd_sdk.source_wave import SourceWaveLock
 from emberbsd_sdk.package_cache import PackageCache
 from emberbsd_sdk.package_install import PackageInstaller
@@ -69,6 +70,41 @@ class ClientTests(unittest.TestCase):
         self.catalogs = [dict(repository='native', sets={'task': ['net/app@native']}, packages=[
             dict(root='net/app@native', pkgname='app-1', artifact='app'),
             dict(root='devel/lib@native', pkgname='lib-1', artifact='lib')])]
+
+    def test_profile_build_defaults_share_pkgsrc_and_separate_project_work(self):
+        host_prefix = self.root / 'prefix'
+        export = self.root / 'shared/pkgsrc-export' / ('a' * 64) / 'pkgsrc'
+        state = self.root / 'projects/app/aarch64/package-state'
+        config = dict(host_prefix=str(host_prefix), state_dir=str(self.root / 'state'),
+                      cache_dir=str(self.root / 'cache'), source=dict(ports_root=str(self.root / 'ports'),
+                          pkgsrc=str(export), state=str(state)),
+                      build=dict(os_source=str(self.root / 'os'), host_bfd_config=str(self.root / 'bfd.mk')))
+        options = build_options(config, 'aarch64')
+        self.assertEqual(options['pkgsrc_export_root'], str(export.parent.parent))
+        self.assertEqual(Path(options['work']).parents[0].name, 'aarch64')
+        other_target = build_options(config, 'amd64')['work']
+        self.assertNotEqual(options['work'], other_target)
+        self.assertEqual(Path(other_target).parents[0].name, 'amd64')
+        alternate_source = deepcopy(config)
+        alternate_source['build']['os_source'] = str(self.root / 'another-os-checkout')
+        self.assertEqual(build_options(alternate_source, 'aarch64')['work'], options['work'])
+        self.assertEqual(options['distfiles'], str(Path(workspace.cache_root()) / 'distfiles'))
+        config['build']['pkgsrc_export_root'] = str(self.root / 'other-export')
+        with self.assertRaisesRegex(SDKError, 'differs from the export selected by source.pkgsrc'):
+            build_options(config)
+        config['build']['pkgsrc_export_root'] = str(export.parent.parent)
+        config['build']['work'] = str(self.root / 'explicit-work')
+        config['build']['distfiles'] = str(self.root / 'explicit-distfiles')
+        with patch.dict(os.environ, {'HOME': ''}):
+            explicit = build_options(config, 'aarch64')
+        self.assertEqual(explicit['work'], config['build']['work'])
+        self.assertEqual(explicit['distfiles'], config['build']['distfiles'])
+        config['source'].pop('pkgsrc')
+        config['build'].pop('work')
+        config['build'].pop('distfiles')
+        config['build'].pop('pkgsrc_export_root')
+        self.assertEqual(build_options(config)['pkgsrc_export_root'],
+                         str(Path(workspace.cache_root()) / 'pkgsrc-export'))
 
     def plan(self, **kw):
         return installation_plan(self.release, self.catalogs, self.cfg, self.installer, self.cache, **kw)

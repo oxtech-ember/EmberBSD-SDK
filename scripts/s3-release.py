@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.jsonio import json_bytes
 from emberbsd_sdk.package_publish import check_package_names
-from emberbsd_sdk.release_delivery import fetch_artifact, fetch_release, publish_release
+from emberbsd_sdk.release_delivery import _reuse_index, fetch_artifact, fetch_release, fetch_reused_package, publish_release
 from emberbsd_sdk.release_s3 import HTTPStore, S3Store
 from emberbsd_sdk.release_signing import ReleaseCrypto, SigningIdentity
 
@@ -23,8 +23,9 @@ def main(argv=None):
     parser.add_argument('--host-prefix', required=True)
     parser.add_argument('--tls-ca-file', type=Path, help='HTTPS trust bundle; separate from the release root')
     parser.add_argument('--https-proxy', help='explicit HTTP CONNECT proxy URL for HTTPS')
+    parser.add_argument('--timeout', type=int, default=60, help='HTTPS socket timeout in seconds')
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('publish', 'fetch', 'fetch-artifact', 'check-package-names'):
+    for name in ('publish', 'fetch', 'fetch-artifact', 'fetch-reuse', 'check-package-names'):
         command = commands.add_parser(name)
         command.add_argument('--url', required=True, help='public HTTPS base URL, without S3 credentials')
         command.add_argument('--prefix', default='', help='optional repository key prefix, shared by S3 and HTTPS')
@@ -54,16 +55,27 @@ def main(argv=None):
             command.add_argument('--history', action='append', default=[], type=Path, metavar='RELEASE.P7M',
                                  help='signed release used to identify previously withdrawn names')
         elif name == 'fetch':
+            command.add_argument('--list-reuse-keys', action='store_true',
+                                 help='write only the available target reuse keys, one per line')
             command.add_argument('--output', required=True, type=Path, help='new local metadata snapshot directory')
             command.add_argument('--repository', action='append', default=[])
+        elif name == 'fetch-reuse':
+            command.add_argument('--snapshot', required=True, type=Path, help='metadata snapshot from fetch')
+            command.add_argument('--reuse-key', required=True, help='Ports reuse key of a target archive')
+            command.add_argument('--output', required=True, type=Path, help='local archive file to create or replace')
         else:
             command.add_argument('--output', required=True, type=Path, help='local artifact file to create or replace')
             command.add_argument('--artifact', required=True, help='exact signed artifact ID')
     args = parser.parse_args(argv)
+    if args.timeout <= 0:
+        parser.error('--timeout must be positive')
+    if args.command == 'fetch' and args.list_reuse_keys and args.repository:
+        parser.error('--list-reuse-keys needs a complete snapshot')
     try:
         with ExitStack() as transports:
             crypto = ReleaseCrypto.from_prefix(args.host_prefix, packages=args.command == 'publish')
-            public = transports.enter_context(HTTPStore(args.url, ca_file=args.tls_ca_file, proxy_url=args.https_proxy))
+            public = transports.enter_context(HTTPStore(args.url, ca_file=args.tls_ca_file, proxy_url=args.https_proxy,
+                                                          timeout=args.timeout))
             if args.command in ('publish', 'check-package-names'):
                 store = transports.enter_context(S3Store.from_environment(
                     endpoint=args.endpoint, region=args.region, bucket=args.bucket, ca_file=args.tls_ca_file, proxy_url=args.https_proxy))
@@ -95,6 +107,15 @@ def main(argv=None):
             elif args.command == 'fetch':
                 value = fetch_release(crypto, public, args.trust_root, args.output,
                                       prefix=args.prefix, repositories=args.repository)
+                if args.list_reuse_keys:
+                    for key in sorted(_reuse_index(value, args.output)):
+                        print(key)
+                    return 0
+            elif args.command == 'fetch-reuse':
+                value = fetch_reused_package(crypto, public, args.trust_root, args.snapshot,
+                                             args.reuse_key, args.output, prefix=args.prefix)
+                if value is None:
+                    return 4  # No available package of the snapshot has this key.
             else:
                 value = fetch_artifact(crypto, public, args.trust_root, args.output,
                                        args.artifact, prefix=args.prefix)

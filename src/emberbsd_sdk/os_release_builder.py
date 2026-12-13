@@ -526,6 +526,7 @@ class OSReleaseBuilder(SysrootBuilder):
         # Set by the LLVM coordinator when it found the tools directory new
         # before this run's first phase.
         self.tools_new_in_run = False
+        self.pkgsrc_export_lock = None
         target = options.get('target')
         self.FLAGS = flags_for(target, options.get('compiler-family', 'clang'), bool(options.get('x11-source')),
                                options.get('mk', ()))
@@ -610,7 +611,13 @@ class OSReleaseBuilder(SysrootBuilder):
         record = jsonio.loads_json(self.capture(*self.pkgsrc_export_command('fingerprint'))[0])
         fingerprint = record.get('fingerprint') if isinstance(record, dict) else None
         check(full_hash(fingerprint), 'invalid pkgsrc export fingerprint')
-        self.paths['pkgsrc-export'] = os.path.join(self.paths['sdk'], 'stages', 'pkgsrc-export', fingerprint)
+        from . import workspace
+        export_root = workspace.pkgsrc_export_root(
+            self.paths['host-prefix'], configured=self.options.get('pkgsrc-export-root'),
+            source_pkgsrc=self.options.get('source-pkgsrc'))
+        self.paths['pkgsrc-export-root'] = export_root
+        self.paths['pkgsrc-export'] = workspace.pkgsrc_export_stage(
+            export_root, fingerprint, self.options.get('source-pkgsrc'))
         # pkg_admin knows only the database path of the place where the host
         # prefix was built. The mk.conf of the prefix names the database at
         # its current place, also after the prefix moved. The receipt keeps
@@ -623,11 +630,20 @@ class OSReleaseBuilder(SysrootBuilder):
         # A separate step before the first OS build command: it never runs
         # alongside the compile, and later builds reuse the same stage.
         root = os.path.dirname(self.paths['pkgsrc-export'])
-        self.mkdirs(root, self.paths['sdk'])
         result = jsonio.loads_json(self.capture(*self.pkgsrc_export_command('prepare', root))[0])
         check(isinstance(result, dict) and result.get('directory') == self.paths['pkgsrc-export'] and
+              result.get('fingerprint') == os.path.basename(self.paths['pkgsrc-export']) and
               type(result.get('reused')) is bool, 'pkgsrc export stage differs from the selected fingerprint')
         self.receipt['pkgsrc_export'] = dict(fingerprint=result['fingerprint'], reused=result['reused'])
+        from . import workspace
+        patch = native_toolset.load_host_prefix(self.native.bundle_root, required_roles={'gpatch'}).tool('gpatch')
+        if self.pkgsrc_export_lock is None:
+            descriptor, tree = workspace.hold_shared_pkgsrc_export(
+                self.paths['pkgsrc-export'], self.paths['ports'], self.paths['sdk-source'], self.paths['git'], patch)
+            if os.path.normpath(tree) != os.path.normpath(os.path.join(self.paths['pkgsrc-export'], 'pkgsrc')):
+                workspace.release_shared_pkgsrc_export(descriptor)
+                raise SDKError('shared pkgsrc export returned an unexpected tree path')
+            self.pkgsrc_export_lock = descriptor
 
     @staticmethod
     def check_release_host_tools(builder):
@@ -716,7 +732,13 @@ class OSReleaseBuilder(SysrootBuilder):
         return hashes
 
     def run(self):
-        receipt = super().run()
+        try:
+            receipt = super().run()
+        finally:
+            if self.pkgsrc_export_lock is not None:
+                from . import workspace
+                workspace.release_shared_pkgsrc_export(self.pkgsrc_export_lock)
+                self.pkgsrc_export_lock = None
         if self.options.get('plan') or receipt['format'] != 'emberbsd-os-release-build':
             return receipt
         # The coordinator's final child already wrote and checked this profile.

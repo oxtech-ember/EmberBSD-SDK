@@ -48,9 +48,34 @@ class BootstrapDownloadTest(unittest.TestCase):
     def test_installer_uses_only_current_channel_contract(self):
         source = INSTALLER.read_text()
         self.assertIn('emberbsd.channel.v2', source)
+        selector = source[:source.index('[ "$(/usr/bin/uname -s)/$(/usr/bin/uname -m)"')]
+        default = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"', 'sh'],
+                                 capture_output=True, text=True, check=True)
+        explicit = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"',
+                                   'sh', '/Users/dev/ember-sdk'],
+                                  capture_output=True, text=True, check=True)
+        self.assertEqual(default.stdout.strip(), '/opt/emberbsd')
+        self.assertEqual(explicit.stdout.strip(), '/Users/dev/ember-sdk')
         for retired in ('emberbsd.channel.v1', 'commit_channel', 'channel.json'):
             self.assertNotIn(retired, source)
         subprocess.run(['/bin/sh', '-n', str(INSTALLER)], check=True)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'installer ownership checks use macOS stat')
+    def test_precreated_destination_requires_private_user_writable_directory(self):
+        source = INSTALLER.read_text()
+        selector = source[:source.index('[ "$(/usr/bin/uname -s)/$(/usr/bin/uname -m)"')]
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / 'emberbsd'
+            destination.mkdir(mode=0o755)
+            allowed = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"',
+                                      'sh', str(destination)], capture_output=True, text=True)
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            self.assertEqual(allowed.stdout.strip(), str(destination))
+            destination.chmod(0o775)
+            rejected = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"',
+                                       'sh', str(destination)], capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn('group- or world-writable', rejected.stderr)
 
     def test_handshake_timeout_retries_and_downloads_exact_bytes(self):
         self.transfer('handshake')

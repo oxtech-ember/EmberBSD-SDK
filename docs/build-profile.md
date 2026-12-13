@@ -69,12 +69,37 @@ Add the OS checkout and the common Binutils build to the
   "host_bfd_config": "/work/binutils/host-bfd.mk",
   "work": "/work/build",
   "distfiles": "/work/distfiles",
+  "pkgsrc_export_root": "/work/shared/pkgsrc-export",
   "sources": {"EMBER_LLVM_SOURCE": "/work/llvm-source"}
 }
 ```
 
-`work` holds the plan, `build.ninja`, the node records and the build outputs.
-`distfiles` holds the archives of the Ports recipes. `sources` selects prepared
+`work` holds the plan, `build.ninja`, the node records and this project's build
+outputs. Give each project and target its own `work` directory. When omitted,
+the client uses one profile workspace per target under
+`${EMBERBSD_CACHE_ROOT:-$HOME/.cache/emberbsd}/profile-work`. Set `build.work`
+to keep another project's outputs separate. `distfiles` holds
+the archives of the Ports recipes. Its default is the shared
+`${EMBERBSD_CACHE_ROOT:-$HOME/.cache/emberbsd}/distfiles` directory.
+
+`pkgsrc_export_root` names one shared directory for the fingerprinted Ports
+export, not the `pkgsrc` tree itself. The default is
+`${EMBERBSD_CACHE_ROOT:-$HOME/.cache/emberbsd}/pkgsrc-export`. When `source.pkgsrc` is set, the
+client binds this root to `source.pkgsrc` at `ROOT/FINGERPRINT/pkgsrc`; an
+explicit `pkgsrc_export_root` must identify the same root. The profile exporter
+and standalone OS release builder use the same root, verify the export against
+the current Ports inputs, and honor the export's shared reader lock. Keep the
+root outside per-project and per-target work directories. The Ports stage lock
+prevents concurrent duplicate exports and protects a stage from retirement
+while a build reads it. Set `EMBERBSD_CACHE_ROOT` to one absolute shared cache
+location when projects use a common cache on another volume. The default cache,
+distfiles and build-work directories stay outside `/opt/emberbsd`.
+
+Standalone `scripts/build-os-release.py` accepts `--pkgsrc-export-root ROOT`
+and `--source-pkgsrc ROOT/FINGERPRINT/pkgsrc` for the same contract. Without an
+explicit root, it uses the same user cache root as `profile-build`.
+
+`sources` selects prepared
 trees that the plan uses as they are; the common LLVM source is such an input.
 `kernel_configs` lists local directories of trial kernel configurations. A
 name there must not be the name of an OS configuration. The kernel key binds
@@ -223,8 +248,9 @@ missing artifact, even when its recorded key still matches. Each edge writes
 the planner checks the outputs again. An owner with local changes can use
 its incremental builder on each run.
 
-- `ports:pkgsrc-export` runs `scripts/pkgsrc-export-stage.py prepare` into
-  `work/sdk/stages/pkgsrc-export`.
+- `ports:pkgsrc-export` runs `scripts/pkgsrc-export-stage.py prepare` into the
+  common `build.pkgsrc_export_root` (or its user-cache default), outside
+  `work/sdk`. OS release builds use the same fingerprinted stage.
 - A source node runs its producer with the common interface of
   `scripts/source-inputs`: `prepare --distdir DISTFILES --pkgsrc-export STAGE`
   with `gpatch` of the host prefix; a recipe without distfiles gets no

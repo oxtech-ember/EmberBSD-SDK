@@ -4,6 +4,10 @@
 
 import os
 import stat
+import importlib.util
+import re
+import fcntl
+from pathlib import Path
 from .errors import SDKError
 from .jsonio import read_json, write_json
 from .paths import canonical_existing, entry, path_string, real_directory
@@ -15,6 +19,92 @@ MANIFEST_NAME = '.prebuild-sdk.json'
 INCOMPLETE_NAME = '.prebuild-sdk.incomplete'
 MAX_MANIFEST = 4096
 MANIFEST = dict(format='emberbsd-prebuild-sdk-layout', version=1, scope='workspace-layout', directories=list(DIRECTORIES))
+
+
+def cache_root():
+    """Return the user's shared EmberBSD cache root outside the SDK prefix."""
+    selected = os.environ.get('EMBERBSD_CACHE_ROOT')
+    if selected is None:
+        home = os.environ.get('HOME')
+        if not home or not Path(home).is_absolute():
+            raise SDKError('HOME must be absolute to select the EmberBSD cache default')
+        selected = str(Path(home) / '.cache/emberbsd')
+    if not Path(selected).is_absolute():
+        raise SDKError('EMBERBSD_CACHE_ROOT must be absolute')
+    return str(Path(selected))
+
+
+def pkgsrc_export_root(host_prefix, *, configured=None, source_pkgsrc=None):
+    """Select the shared stage root used by profile and release producers.
+
+    source_pkgsrc, when present, names ROOT/FINGERPRINT/pkgsrc. Keeping that
+    relationship prevents the client and OS builders from exporting copies.
+    """
+    root = None
+    if source_pkgsrc is not None:
+        tree = Path(source_pkgsrc)
+        if not tree.is_absolute() or tree.name != 'pkgsrc' or not re.fullmatch(r'[0-9a-f]{64}', tree.parent.name):
+            raise SDKError('source.pkgsrc must name a shared export ROOT/FINGERPRINT/pkgsrc')
+        root = tree.parent.parent
+    if configured is not None:
+        selected = Path(configured)
+        if not selected.is_absolute():
+            raise SDKError('build.pkgsrc_export_root must be absolute')
+        if root is not None and os.path.normpath(str(selected)) != os.path.normpath(str(root)):
+            raise SDKError('build.pkgsrc_export_root differs from the export selected by source.pkgsrc')
+        root = selected
+    if root is None:
+        root = Path(cache_root()) / 'pkgsrc-export'
+    if not root.is_absolute():
+        raise SDKError('shared pkgsrc export root must be absolute')
+    if os.path.lexists(root) and root.is_symlink():
+        raise SDKError('shared pkgsrc export root must not be a symlink')
+    return str(root)
+
+
+def pkgsrc_export_stage(root, fingerprint, source_pkgsrc=None):
+    """Return ROOT/FINGERPRINT, refusing a second stage before it is created."""
+    if not isinstance(fingerprint, str) or not re.fullmatch(r'[0-9a-f]{64}', fingerprint):
+        raise SDKError('invalid shared pkgsrc export fingerprint')
+    root = Path(root)
+    if not root.is_absolute():
+        raise SDKError('shared pkgsrc export root must be absolute')
+    stage = root / fingerprint
+    if source_pkgsrc is not None and os.path.normpath(str(stage / 'pkgsrc')) != os.path.normpath(str(source_pkgsrc)):
+        raise SDKError('source.pkgsrc does not select the current shared export fingerprint')
+    return str(stage)
+
+
+def hold_shared_pkgsrc_export(stage, ports_root, sdk_source, git, patch):
+    """Verify the selected Ports export and return its held shared-lock fd."""
+    identity = Path(ports_root) / 'scripts/pkgsrc-source-identity.py'
+    if not identity.is_file():
+        raise SDKError('Ports source lacks the shared pkgsrc export identity helper')
+    name = f'_emberbsd_pkgsrc_identity_{os.getpid()}_{id(stage)}'
+    spec = importlib.util.spec_from_file_location(name, identity)
+    if spec is None or spec.loader is None:
+        raise SDKError('cannot load the shared pkgsrc export identity helper')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    stage = Path(stage)
+    descriptor = None
+    try:
+        descriptor = module.open_stage_lock(stage, fcntl.LOCK_SH)
+        result = module.verify_shared_export(stage, str(Path(ports_root)), str(Path(git)),
+                                             str(Path(sdk_source)), str(Path(patch)))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        if descriptor is not None:
+            os.close(descriptor)
+        raise SDKError(f'shared pkgsrc export identity or lock check failed: {exc}') from exc
+    return descriptor, str(result)
+
+
+def release_shared_pkgsrc_export(descriptor):
+    """Release a descriptor returned by hold_shared_pkgsrc_export."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
 
 
 def target_manifest(target):

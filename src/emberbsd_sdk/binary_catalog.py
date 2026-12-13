@@ -81,7 +81,10 @@ def parse_summary(data):
     return records
 
 
-def summary_conflicts(data, pkgnames):
+REUSE_FIELD = 'EMBERBSD_REUSE_KEY'
+
+
+def summary_conflicts(data, pkgnames, *, reuse=None):
     """Map each catalog package to its explicit CONFLICTS patterns from the signed summary."""
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
@@ -89,10 +92,18 @@ def summary_conflicts(data, pkgnames):
     except (OSError, EOFError, zlib.error) as exc:
         raise SDKError('pkg_summary is not valid gzip data') from exc
     conflicts = {}
+    keys = set()
     for record in records:
         name = scalar(record, 'PKGNAME')
         if name in conflicts:
             raise SDKError(f'duplicate pkg_summary package: {name}')
+        if REUSE_FIELD in record:
+            key = scalar(record, REUSE_FIELD)
+            if not re.fullmatch('[0-9a-f]{64}', key) or key in keys:
+                raise SDKError('invalid or duplicate package reuse key')
+            keys.add(key)
+            if reuse is not None:
+                reuse[name] = key
         conflicts[name] = list(record.get('CONFLICTS', []))
     if set(conflicts) != set(pkgnames):
         raise SDKError('binary summary and catalog packages differ')
@@ -159,7 +170,7 @@ def parse_catalog(data, release, catalog_artifact):
     return value
 
 
-def load_release_catalogs(release, directory, repositories=()):
+def load_release_catalogs(release, directory, repositories=(), *, reuse_index=None):
     """Validate selected local package catalogs against the full release inventory."""
     catalogs = []
     requested = set(repositories)
@@ -179,7 +190,19 @@ def load_release_catalogs(release, directory, repositories=()):
         data = read_bytes(local_artifact(directory, summary['path']))
         if len(data) != summary['size'] or hashlib.sha256(data).hexdigest() != summary['sha256']:
             raise SDKError('binary summary size or SHA256 differs from signed release')
-        catalog['conflicts'] = summary_conflicts(data, {p['pkgname'] for p in catalog['packages']})
+        # The signed summary can carry a build key without changing the catalog
+        # wire format. Only selectable records can supply a target archive.
+        keys = {}
+        catalog['conflicts'] = summary_conflicts(data, {p['pkgname'] for p in catalog['packages']}, reuse=keys)
+        if keys and not summary['target']:
+            raise SDKError('native packages cannot carry a target reuse key')
+        if reuse_index is not None:
+            for package in catalog['packages']:
+                key = keys.get(package['pkgname'])
+                if key is not None:
+                    if key in reuse_index:
+                        raise SDKError('reuse key names several packages')
+                    reuse_index[key] = package
         catalogs.append(catalog)
     if requested - {catalog['repository'] for catalog in catalogs}:
         raise SDKError('requested binary repository is missing')

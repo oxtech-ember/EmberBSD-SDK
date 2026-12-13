@@ -52,6 +52,14 @@ tool such as `moc`) enters the key by its full package name. The Ports
 [reuse key](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/README.md#reuse-key)
 section lists every input.
 
+Treat configured scratch paths, scheduling limits and Make comments as
+local information. A path in a target install prefix, a changed compiler,
+a different option or a different ABI can change the result. Keep those
+inputs in the key. For an update to a library, rebuild its new version and
+compare the provider interface before rebuilding consumers. A change in a
+static archive or an executable generator can change consumer output even
+when shared objects have the same SONAME.
+
 A required file is met in a target tree when it exists; a required
 `lib*.so.MAJOR.MINOR` is also met by its SONAME link `lib*.so.MAJOR` naming a
 file of that major with an equal or newer minor (`src/emberbsd_sdk/requires.py`,

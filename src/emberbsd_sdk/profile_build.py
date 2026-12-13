@@ -129,8 +129,8 @@ def prepare_sources(plan, work, config):
     """Prepare the source and export nodes of PLAN in order, without Ninja.
 
     PLAN comes from build_profile.source_plan. A node whose record has its
-    input key is ready and does not run again. CONFIG['workspace'] is the
-    Prebuild SDK workspace that keeps the shared pkgsrc export."""
+    input key is ready and does not run again. CONFIG selects the shared
+    pkgsrc export root outside this workspace."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     with open(work / '.lock', 'w') as lock:
@@ -211,8 +211,12 @@ def builder_sources(options, builder, **plan_options):
     if pending and options.get('plan'):
         return dict(format='emberbsd-prepared-source-plan', version=1,
                     prepare={node['id']: node['decision']['why'] for node in pending})
+    export_root = workspace.pkgsrc_export_root(
+        options['host-prefix'], configured=options.get('pkgsrc-export-root'),
+        source_pkgsrc=options.get('source-pkgsrc'))
     config = dict(host_prefix=options['host-prefix'], ports_root=options['ports'], sdk_root=options['sdk-source'],
-                  distfiles=options.get('distdir'), selected_sources=selected, workspace=root)
+                  distfiles=options.get('distdir'), selected_sources=selected, workspace=root,
+                  pkgsrc_export_root=export_root, source_pkgsrc=options.get('source-pkgsrc'))
     if pending:
         prepare_sources(plan, work, config)
     for node in plan['nodes']:
@@ -266,9 +270,13 @@ def run_node(work, node_id, key, config):
             _run(argv, env=env)
         _write_record(work, node, {identity['variable']: str(output)})
     elif node['kind'] == 'export':
-        # The export stage keeps one export per fingerprint in the workspace,
-        # where the OS release builder of that workspace finds it too.
-        root = Path(config.get('workspace') or _workspace(work, plan), 'stages', 'pkgsrc-export')
+        # Keep the fingerprinted export outside project/target object work so
+        # package builds and standalone OS release builds can share it.
+        from . import workspace
+        root = Path(config.get('pkgsrc_export_root') or
+                    workspace.pkgsrc_export_root(config['host_prefix']))
+        selected = config.get('source_pkgsrc')
+        stage = workspace.pkgsrc_export_stage(root, node['inputs']['fingerprint'], selected)
         root.mkdir(parents=True, exist_ok=True)
         data = subprocess.run([sys.executable, '-B', os.path.join(config['ports_root'], build_profile.EXPORT_TOOL),
                                'prepare', str(root), '--sdk-source', config['sdk_root'], '--git', git,
@@ -281,6 +289,8 @@ def run_node(work, node_id, key, config):
             raise SDKError(f'{build_profile.EXPORT_TOOL} printed no JSON result') from exc
         _require(result.get('fingerprint') == node['inputs']['fingerprint'],
                  f'{node_id}: the Ports export inputs changed; run profile-build again')
+        _require(Path(result['directory']) == Path(stage),
+                 f'{node_id}: Ports returned an export outside the shared root')
         _write_record(work, node, {'pkgsrc-export': result['directory']})
     elif node_id == 'os:tools':
         # build.sh of each consumer builds or reuses the tools in its object tree.
@@ -380,6 +390,8 @@ def _release(work, node, nodes, plan, config, prefix):
     destination.parent.mkdir(exist_ok=True)
     options = {'sdk': root, 'os': config['os_source'], 'ports': config['ports_root'], 'compiler': prefix,
                'sdk-source': config['sdk_root'], 'host-prefix': prefix,
+               'pkgsrc-export-root': config.get('pkgsrc_export_root'),
+               'source-pkgsrc': config.get('source_pkgsrc'),
                'host-binutils': os.path.dirname(config['host_bfd_config']),
                'runtime-work': os.path.join(root, 'obj', f'llvm-runtime-{tools_key}'),
                'llvm-stage-root': os.path.join(root, 'stages', f'llvm-{tools_key}'),

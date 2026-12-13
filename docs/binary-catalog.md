@@ -179,6 +179,29 @@ The command returns the current release if every remaining consumer still has
 a missing dependency. In that case it creates no output directory. Publish a
 changed candidate with the current channel digest as the precondition.
 
+## Reuse target packages from another build
+
+The authenticated `pkg_summary.gz` index can carry one optional
+`EMBERBSD_REUSE_KEY` per target package. This field has 64 lowercase hex
+digits. The key identifies the recipe, effective options, selected compiler,
+target ABI and resolved provider interfaces. The archive SHA256 identifies
+the distributed bytes. A key alone cannot authorize a download.
+
+For an unsigned archive in `PACKAGES/All`, the publisher reads
+`PACKAGES/reuse-by-name/PKGNAME` (key, unsigned SHA256). It checks the
+digest against the archive and the reverse relation in
+`PACKAGES/reuse-keys/KEY` (package name, unsigned SHA256). These two direct
+lookups do not scan previous builds. A missing or stale record supplies no
+key. Only the publisher can add a key to the signed summary. A retained
+package keeps the original record. Catalog selection and the summary must
+agree. A withdrawn package cannot supply its retained artifact through this
+mechanism.
+
+The SDK accepts existing indexes without keys for normal installation. The
+catalog JSON schema and the package archive format do not change. A reader
+that needs an exact source match uses a verified key or builds from source.
+See [signed archive reuse](s3-distribution.md#reuse-a-target-build).
+
 ## Read and select
 
 ```sh

@@ -10,16 +10,42 @@ their runtime packages. It has no compiler, application sysroot, GUI or source
 checkout. All files retain ordinary Ports package ownership; the tar archive is
 a delivery container, not another package database or toolchain.
 
-Download the installer from this repository and select a new absolute directory:
+The default Darwin prefix is `/opt/emberbsd`. Run the installer as the
+ordinary SDK owner. For a new installation, reserve an empty directory
+for that user. Only directory creation and the first ownership change
+need administrator rights. Keep existing installations at their selected
+paths and use their own `bin/ember-sdk`.
 
 ```sh
-curl -fL https://raw.githubusercontent.com/oxtech-ember/EmberBSD-SDK/main/scripts/install-sdk.sh -o install-sdk.sh
-sh install-sdk.sh "$HOME/Downloads/ember-sdk"
-"$HOME/Downloads/ember-sdk/bin/ember-sdk" list
-"$HOME/Downloads/ember-sdk/bin/ember-sdk" plan --set host-fetch
-"$HOME/Downloads/ember-sdk/bin/ember-sdk" install --set host-fetch
-"$HOME/Downloads/ember-sdk/bin/ember-sdk" install --set sdk-source-tools
+(
+  set -e
+  if [ -e /opt/emberbsd ] || [ -L /opt/emberbsd ]; then
+    echo 'Check the existing prefix before installation.' >&2
+    exit 1
+  fi
+  curl -fL https://raw.githubusercontent.com/oxtech-ember/EmberBSD-SDK/main/scripts/install-sdk.sh -o install-sdk.sh
+  if [ ! -d /opt ]; then sudo mkdir -m 0755 /opt; fi
+  sudo mkdir -m 0755 /opt/emberbsd
+  sudo chown "$(id -un)" /opt/emberbsd
+  sh install-sdk.sh
+)
 ```
+
+After installation, select the native sets you need.
+
+```sh
+/opt/emberbsd/bin/ember-sdk list
+/opt/emberbsd/bin/ember-sdk plan --set host-fetch
+/opt/emberbsd/bin/ember-sdk install --set host-fetch
+/opt/emberbsd/bin/ember-sdk install --set sdk-source-tools
+```
+
+For a development install, pass its exact absolute path, such as
+`sh install-sdk.sh "$HOME/Downloads/ember-sdk"`, then use that prefix's client.
+The installer accepts a missing destination or an empty directory owned and
+writable by the current user with no group/world write bits. It refuses to
+replace a nonempty prefix. It never changes existing ownership or permissions
+or runs downloaded code with elevated privilege.
 
 The first installer uses macOS curl, LibreSSL, plutil, osascript and tar.
 It selects the host archive in one pass over the verified manifest. Each initial

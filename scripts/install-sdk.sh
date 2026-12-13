@@ -6,10 +6,22 @@ set -eu
 LC_ALL=C; export LC_ALL
 
 fail() { echo "install-sdk: $*" >&2; exit 1; }
-[ "$#" -eq 1 ] || fail "usage: sh install-sdk.sh /absolute/new/sdk-directory"
-case "$1" in /*) destination=$1 ;; *) fail "select an absolute SDK directory" ;; esac
+[ "$#" -le 1 ] || fail "usage: sh install-sdk.sh [/absolute/new/sdk-directory]"
+destination=${1:-/opt/emberbsd}
+case "$destination" in /*) ;; *) fail "select an absolute SDK directory" ;; esac
 case "$destination" in *[!A-Za-z0-9_./-]*) fail "Ports requires a path without spaces or shell metacharacters" ;; esac
-[ ! -e "$destination" ] && [ ! -L "$destination" ] || fail "destination already exists; use its ember-sdk client"
+[ "$(/usr/bin/id -u)" -ne 0 ] || fail "run this installer as the SDK owner, never as root"
+destination_precreated=no
+if [ -e "$destination" ] || [ -L "$destination" ]; then
+    [ ! -L "$destination" ] && [ -d "$destination" ] || fail "destination exists and is not a real directory"
+    owner=$(/usr/bin/stat -f %u "$destination")
+    [ "$owner" = "$(/usr/bin/id -u)" ] || fail "precreated destination must be owned by the current user"
+    [ -w "$destination" ] || fail "precreated destination must be writable by the current user"
+    mode=$(/usr/bin/stat -f %Lp "$destination")
+    [ "$((0$mode & 0022))" -eq 0 ] || fail "precreated destination must not be group- or world-writable"
+    [ -z "$(/bin/ls -A "$destination")" ] || fail "destination is not empty; use its ember-sdk client"
+    destination_precreated=yes
+fi
 [ "$(/usr/bin/uname -s)/$(/usr/bin/uname -m)" = Darwin/arm64 ] || fail "this binary bootstrap supports macOS arm64; for Linux use https://github.com/oxtech-ember/EmberBSD-SDK/blob/main/docs/linux-bootstrap.md"
 major=$(/usr/bin/sw_vers -productVersion); major=${major%%.*}
 [ "$major" -ge 27 ] || fail "this published bootstrap requires macOS 27 or newer"
@@ -17,7 +29,11 @@ parent=${destination%/*}; [ -n "$parent" ] || parent=/
 [ -d "$parent" ] || fail "destination parent does not exist"
 parent=$(CDPATH= cd -- "$parent" && pwd -P)
 destination=$parent/${destination##*/}
-temporary=$(/usr/bin/mktemp -d "$parent/.ember-install.XXXXXX")
+if [ "$destination_precreated" = yes ]; then
+    temporary=$(/usr/bin/mktemp -d "$destination/.ember-install.XXXXXX")
+else
+    temporary=$(/usr/bin/mktemp -d "$parent/.ember-install.XXXXXX")
+fi
 trap '/bin/rm -rf "$temporary"' EXIT HUP INT TERM
 base=https://emberbsd-pkg.oxteam.me
 get() {
@@ -118,7 +134,16 @@ check_file "$temporary/sdk.tar.gz" "$(field "$temporary/release.json" "artifacts
 /bin/mkdir "$temporary/unpack"
 /usr/bin/tar -xzf "$temporary/sdk.tar.gz" -C "$temporary/unpack"
 [ -x "$temporary/unpack/ember-sdk/bin/ember-sdk" ] || fail "bootstrap has no SDK launcher"
-/bin/mv "$temporary/unpack/ember-sdk" "$destination"
+if [ "$destination_precreated" = yes ]; then
+    payload=$temporary/unpack/ember-sdk
+    for item in "$payload"/* "$payload"/.[!.]* "$payload"/..?*; do
+        [ -e "$item" ] || [ -L "$item" ] || continue
+        /bin/mv -n "$item" "$destination/"
+        [ ! -e "$item" ] && [ ! -L "$item" ] || fail "destination changed during installation"
+    done
+else
+    /bin/mv "$temporary/unpack/ember-sdk" "$destination"
+fi
 "$destination/bin/ember-sdk" --help >/dev/null
 echo "SDK installed: $destination/bin/ember-sdk"
 echo "List components: $destination/bin/ember-sdk list"
