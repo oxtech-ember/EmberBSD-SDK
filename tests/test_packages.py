@@ -202,7 +202,8 @@ exit 2
 
         built_status, built_output, selector = self.run_main('build', *common)
         self.assertEqual(built_status, 0, built_output)
-        self.assertIn('build prefixes/sysroot', built_output)
+        self.assertIn('Ports completed the selected build.', built_output)
+        self.assertNotIn('were installed', built_output)
         controller_lines = self.controller_output.read_text().splitlines()
         self.assertEqual(controller_lines[3:], [
             'Target: NetBSD aarch64 (aarch64--netbsd)', 'Selected roots: 3',

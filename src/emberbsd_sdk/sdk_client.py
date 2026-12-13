@@ -333,7 +333,7 @@ def run_source(config, roots, command, *, binaries=(), controller_mode=None, con
     release_url = urlunsplit((base_url.scheme, base_url.netloc,
                               '/' + release_prefix if release_prefix else '', '', ''))
     values = dict(BMAKE=native.tool('make'), MAKECONF=source['makeconf'], PKGSRCDIR=source['pkgsrc'],
-                  CROSS_BULK_RELEASE_URL=release_url)
+                  CROSS_BULK_RELEASE_URL=release_url, CROSS_BULK_INSTALL_LEAVES='yes')
     # Validate the producer's effective destinations before it can change them.
     for role in ('host', 'target'):
         configs = [c for c in config['repositories'].values() if c.get(role)]
@@ -847,15 +847,15 @@ def _retain_current(config, installer, names, pending):
                 'without proof it is older')
 
 
-def _accept_built_wave(config, installer, names, ready, pending, receipts):
+def _accept_built_wave(config, installer, names, ready, pending, receipts, *, install_roots=()):
     """Honor this wave's done, skipped and failed receipts.
 
     A done row is ``PKGPATH PKGNAME ...``. The PKGNAME has to be the graph
     package; a newer or older name in that row is not success. A native
     package Ports reused through ``pkg_info -e BASE>=version`` has no done
-    row and is accepted from the host database. A target package is accepted
-    from an exact target-database name or a matching done row, never from
-    the host database and never from a newer target that Ports would replace.
+    row and is accepted from the host database. A matching done row can
+    describe an archive alone. For a requested target, confirm the exact
+    installed name in the target database as well.
     """
     skipped = set(_receipt_roots(receipts['skipped']))
     failed = set(_receipt_roots(receipts['failed'])) | set(_receipt_roots(receipts['blocked']))
@@ -878,7 +878,7 @@ def _accept_built_wave(config, installer, names, ready, pending, receipts):
     missing = []
     inventories = {}
     for root in ready:
-        if root in done:
+        if root in done and (root.endswith('@native') or root not in install_roots):
             pending.discard(root)
             continue
         role = 'host' if root.endswith('@native') else 'target'
@@ -927,10 +927,12 @@ def _install_source_graph(plan, config, installer, binaries):
         if retained:
             pending.intersection_update(_required_source_inputs(plan['build_roots'], deps, nodes - pending))
         if not pending:
+            print('Source selection: all requested packages are installed. No build needed.', file=sys.stderr)
             return []
         roots = [root for root in order if root in pending]
         receipts = session.build(config, roots, binaries, planned=names)
-        _accept_built_wave(config, installer, names, roots, pending, receipts)
+        _accept_built_wave(config, installer, names, roots, pending, receipts,
+                           install_roots=set(plan['build_roots']))
         return []
     finally:
         session.close()
@@ -1243,7 +1245,7 @@ def main(argv=None, *, default_config=None):
                           f"cached {sum(p['action'] == 'cache' for p in plan['packages'])}; "
                           f"{int(bool(plan.get('sysroot')) and plan['sysroot']['action'] != 'installed')} sysroots; "
                           f"download {plan['download_size']} bytes; unpack {plan['unpacked_size']} bytes; "
-                          f"build {len(plan['build_roots'])} roots", file=sys.stderr)
+                          f"check {len(plan['build_roots'])} source roots", file=sys.stderr)
                     for package in plan.get('retained', []):
                         print(f"Retain {package['repository']}/{package['pkgname']}: {package['reason']}", file=sys.stderr)
                     try:

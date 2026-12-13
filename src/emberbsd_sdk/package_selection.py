@@ -329,7 +329,7 @@ def main(argv=None, *, controller_stdout=None, controller_mode=None, controller_
         if status:
             return status
         if args.command == "build":
-            print("Selected packages were installed into the configured build prefixes/sysroot.")
+            print("Ports completed the selected build.")
         return 0
     except (OSError, ValueError, RuntimeError) as error:
         print(f"packages.py: {error}", file=sys.stderr)

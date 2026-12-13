@@ -320,6 +320,8 @@ The client uses the same signed catalog snapshot for the entire selection.
   unless another source package needs them. Keep explicit requests.
 - Verify and install the selected archives before starting one Ports controller.
   The controller can start a package as soon as its dependencies finish.
+  For `install` it also installs the final target packages. The SDK checks
+  their exact names in the target package database before it reports success.
 
 This installation path uses signed package identities. It works with catalogs
 that have no build reuse keys. For example, if only an application is missing,

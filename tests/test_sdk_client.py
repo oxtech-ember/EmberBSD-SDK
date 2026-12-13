@@ -745,6 +745,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(set(binaries), {(tool, 'lib-1'), (library, 'lib-1')})
             self.assertEqual(self.installer.present, {'lib-1'})
             self.assertEqual(self.installer.target_present, {'lib-1'})
+            self.installer.target_present.add('new-2')
             return dict(done=[(app, 'new-2')], skipped=[], failed=[], blocked=[])
 
         with patch.object(self.store, 'verify', side_effect=verify) as fetch, \
@@ -858,7 +859,8 @@ class ClientTests(unittest.TestCase):
         catalogs = [dict(repository='native', sets={}, packages=entries)]
         return release, catalogs
 
-    def _waves(self, order, edges, names, refresh, *, installed=(), accepted='same', build=None, roots=None):
+    def _waves(self, order, edges, names, refresh, *, installed=(), accepted='same', build=None,
+               roots=None, installed_targets=()):
         self._source()
         state = self._graph(order, edges, names)
         original_order = (state / 'order').read_bytes()
@@ -895,8 +897,17 @@ class ClientTests(unittest.TestCase):
                     for root in roots:
                         stream.write(root + ' ' + names[root] + ' built\n')
 
+        # The controller runs in a child process. Model the target database
+        # separately from its done receipts, visible after the child builds.
+        installed_names = self.installer.installed
+        def inventory(config, *, recover=True):
+            if installed_targets and config.get('target') and call_log.is_file():
+                return set(installed_targets)
+            return installed_names(config, recover=recover)
+
         errors = io.StringIO()
-        with patch('emberbsd_sdk.sdk_client.run_source', side_effect=source), redirect_stderr(errors):
+        with patch.object(self.installer, 'installed', side_effect=inventory), \
+             patch('emberbsd_sdk.sdk_client.run_source', side_effect=source), redirect_stderr(errors):
             install_selection(plan, self.cfg, self.installer, self.cache, self.store,
                               accepted_release=accepted)
         calls = [json.loads(line) for line in call_log.read_text().splitlines()] if call_log.exists() else []
@@ -947,12 +958,14 @@ class ClientTests(unittest.TestCase):
             calls, errors = self._waves([lib], [(lib, lib)], {lib: 'lib-1'}, lambda: published,
                                         installed={'lib-2'}, build=lambda _roots, _private: None)
         self.assertEqual(calls, [])
+        self.assertIn('No build needed.', errors)
         self.assertEqual(self.store.calls, [])
         self.assertNotIn('lib-1', self.installer.present)
         self.assertNotIn('without installing', errors)
         self.assertNotIn('generation', errors)
 
     def test_saved_edges_keep_target_fed_native_context(self):
+        self.cfg['repositories']['target'] = dict(target=dict(arch='aarch64'))
         tool, app = 'cross/cross-libtool-base@native', 'x11/app'
         edges = [(tool, tool), (tool, app), (app, app)]
 
@@ -969,7 +982,8 @@ class ClientTests(unittest.TestCase):
         with patch('emberbsd_sdk.sdk_client._matches', side_effect=matches):
             calls, _errors = self._waves(
                 [tool, app], edges, {tool: 'libtool-base-1', app: 'app-1'},
-                lambda: (*self._channel([]), 'same'), installed={'libtool-base-2'}, build=build)
+                lambda: (*self._channel([]), 'same'), installed={'libtool-base-2'}, build=build,
+                installed_targets={'app-1'})
         self.assertEqual([call[0] for call in calls], [[app]])
         self.assertTrue(all(call[1] == 'build' and call[2] == 'build' for call in calls))
         self.assertIn(f'{tool} {app}', calls[0][4])
@@ -982,6 +996,15 @@ class ClientTests(unittest.TestCase):
         with self.assertRaisesRegex(SDKError, 'without installing'):
             self._waves([app], [(app, app)], {app: 'app-1'}, lambda: (*self._channel([]), 'same'),
                         build=lambda _roots, _private: None)
+
+    def test_target_archive_receipt_does_not_prove_installation(self):
+        from emberbsd_sdk.sdk_client import _accept_built_wave
+        app = 'net/app'
+        self.cfg['repositories']['target'] = dict(target=dict(arch='aarch64'))
+        receipts = dict(done=[(app, 'app-1')], skipped=[], failed=[], blocked=[])
+        with self.assertRaisesRegex(SDKError, 'without installing'):
+            _accept_built_wave(self.cfg, self.installer, {app: 'app-1'}, [app], {app},
+                               receipts, install_roots={app})
 
     def test_independent_source_packages_share_one_build_wave(self):
         lib, tool = 'devel/lib@native', 'devel/tool@native'
@@ -1016,6 +1039,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(arguments, ['--ports-root', self.cfg['source']['ports_root'], 'build',
                 '--host-prefix', self.cfg['host_prefix'], '--state', self.cfg['source']['state'],
                 '--package', roots[0], '--package', roots[1]])
+            self.assertEqual(os.environ['CROSS_BULK_INSTALL_LEAVES'], 'yes')
             self.assertEqual(os.environ['CROSS_BULK_RELEASE_URL'],
                              'https://mirror.example/base/device/releases')
             return 0
@@ -1137,7 +1161,7 @@ class ClientTests(unittest.TestCase):
 
         with patch('emberbsd_sdk.sdk_client._matches', side_effect=matches):
             calls, _errors = self._waves([app], [(app, app)], {app: 'app-1'},
-                                         lambda: (*self._channel([]), 'same'))
+                                         lambda: (*self._channel([]), 'same'), installed_targets={'app-1'})
         self.assertEqual([call[0] for call in calls], [[app]])
 
     def test_uncompared_target_is_not_replaced(self):
