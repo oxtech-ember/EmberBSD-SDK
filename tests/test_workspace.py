@@ -31,9 +31,19 @@ def snapshot(root):
 
 
 class WorkspaceTests(TemporaryCase):
+    def test_cache_is_relative_to_the_sdk_and_works_without_home(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(w.cache_root(self.root), str(self.root / 'var/cache'))
+            os.environ['EMBERBSD_CACHE_ROOT'] = str(self.root / 'volume')
+            self.assertEqual(w.cache_root(self.root), str(self.root / 'volume'))
+            os.environ['EMBERBSD_CACHE_ROOT'] = 'not-absolute'
+            with self.assertRaisesRegex(SDKError, 'absolute'):
+                w.cache_root(self.root)
+
     def test_shared_pkgsrc_export_root_binds_client_and_builders(self):
         host = self.root / 'host'
-        expected = Path(w.cache_root()) / 'pkgsrc-export'
+        expected = Path(w.cache_root(host)) / 'pkgsrc-export'
         self.assertEqual(w.pkgsrc_export_root(host), str(expected))
         shared = self.root / 'shared'
         package_tree = shared / ('a' * 64) / 'pkgsrc'

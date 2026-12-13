@@ -20,6 +20,7 @@ from . import sysroot_package, package_automatic, package_runtime, prefix_lock
 from .binary_catalog import load_release_catalogs, select_packages
 from .desktop_apps import bind_installed_desktops
 from .binary_release import _arch, _matches
+from .client_config import load_config, validate_config
 from .errors import ChannelExpired, SDKError, TransportError
 from .host_prefix import load_host_prefix
 from .host_identity import native_cpu
@@ -1055,9 +1056,8 @@ def build_options(config, target=None):
     kernel_configs = build.get('kernel_configs', [])
     if not isinstance(kernel_configs, list):
         raise SDKError('build.kernel_configs lists directories of kernel configurations')
-    # Give one SDK client a common export cache while keeping profile object
-    # trees and distfiles separate from the host prefix. source.pkgsrc selects
-    # an existing shared stage when configured by the package workflow.
+    # Share the export and distfiles. Keep profile objects separate by target.
+    # source.pkgsrc selects an existing stage from the package workflow.
     source_pkgsrc = source.get('pkgsrc')
     if source_pkgsrc is not None and (not isinstance(source_pkgsrc, str) or not Path(source_pkgsrc).is_absolute()):
         raise SDKError('source.pkgsrc must be an absolute shared export path')
@@ -1066,7 +1066,7 @@ def build_options(config, target=None):
         configured=build.get('pkgsrc_export_root'), source_pkgsrc=source_pkgsrc)
     work = build.get('work')
     distfiles = build.get('distfiles')
-    cache_root = Path(workspace.cache_root()) if work is None or distfiles is None else None
+    cache_root = Path(workspace.cache_root(config['host_prefix'])) if work is None or distfiles is None else None
     if work is None:
         work = str(cache_root / 'profile-work' / (target or 'unselected') / 'profile-build')
     if distfiles is None:
@@ -1114,7 +1114,8 @@ def build_profile_command(config, config_path, profile_path, *, explain=False):
     options, plan = make_profile_plan(config, profile_path)
     print('Plan: ' + build_profile.summary(plan), file=sys.stderr)
     command = [sys.executable, '-B', str(Path(__file__).resolve().parents[2] / 'scripts/packages.py'),
-               '--config', str(Path(config_path).resolve()), 'profile-node', '--work', options['work']]
+               '--config', str(Path(config_path).resolve()), 'profile-node', '--target',
+               plan['profile']['platform']['target']]
     # The OS stages run the tools of the host prefix: keep it unchanged meanwhile.
     with prefix_lock.reading([os.path.join(config['host_prefix'], 'pkgdb')]) as readers:
         return profile_build.build(plan, work=options['work'], command=command,
@@ -1122,50 +1123,25 @@ def build_profile_command(config, config_path, profile_path, *, explain=False):
                                    jobs=resolve_jobs(None), explain=explain, pass_fds=readers)
 
 
-def run_profile_node(config, node, key, work=None):
+def run_profile_node(config, node, key, target):
     from . import profile_build
     from .cpu_capacity import resolve_jobs
-    options = build_options(config)
-    selected_work = options['work'] if work is None else work
-    if not Path(selected_work).is_absolute():
-        raise SDKError('profile-node work directory must be absolute')
-    options['work'] = selected_work
-    return profile_build.run_node(selected_work, node, key, dict(options, jobs=resolve_jobs(None)))
-
-
-def load_config(path):
-    return validate_config(read_json(path))
-
-
-def validate_config(value):
-    if value.get('schema') != 'emberbsd.sdk-client.v1':
-        raise SDKError('unsupported SDK client configuration')
-    for key in ('host_prefix', 'cache_dir', 'state_dir'):
-        if not isinstance(value.get(key), str) or not Path(value[key]).is_absolute():
-            raise SDKError(f'configuration requires absolute {key}')
-    repositories = value.get('repositories')
-    if not isinstance(repositories, dict) or not repositories:
-        raise SDKError('configuration requires explicit platform repositories')
-    targets = 0
-    for name, cfg in repositories.items():
-        if bool(cfg.get('host')) == bool(cfg.get('target')):
-            raise SDKError(f'{name}: select exactly one host or target platform')
-        install_paths(cfg)
-        if cfg.get('host'):
-            host = cfg['host']
-            if host['os'] != platform.system() or _arch(host['arch']) != _arch(native_cpu()):
-                raise SDKError('native repository differs from this host platform')
-        else:
-            targets += 1
-            if not isinstance(cfg.get('os_version'), str):
-                raise SDKError('target installation requires pkg_tools os_version')
-    if value.get('source') and targets > 1:
-        raise SDKError('one Ports build configuration selects one target; use a configuration per target')
-    return value
+    from .targets import BUILD_TARGETS, target_definition
+    target_definition(target, BUILD_TARGETS)
+    options = build_options(config, target)
+    work = Path(options['work']).resolve()
+    if work != Path.cwd():
+        raise SDKError('profile-node must run in the configured Ninja build directory')
+    return profile_build.run_node(str(work), node, key, dict(options, jobs=resolve_jobs()))
 
 
 def main(argv=None, *, default_config=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    if 'app' in (argv if argv is not None else sys.argv[1:])[:3]:
+        from .client_entry import app_command
+        result = app_command(argv, default_config=default_config)
+        if result is not None:
+            return result
+    parser = argparse.ArgumentParser(description=__doc__, epilog='Use app --help for application builds.')
     parser.add_argument('--config', type=Path, required=default_config is None)
     parser.add_argument('command', choices=('list', 'show', 'plan', 'source-plan', 'profile-plan', 'profile-build',
                                             'profile-node', 'catalog', 'install', 'installed', 'update',
@@ -1178,7 +1154,6 @@ def main(argv=None, *, default_config=None):
     parser.add_argument('--explain', action='store_true', help='profile-build: let Ninja explain each rebuild')
     parser.add_argument('--node', help=argparse.SUPPRESS)
     parser.add_argument('--key', help=argparse.SUPPRESS)
-    parser.add_argument('--work', dest='profile_work', help=argparse.SUPPRESS)
     parser.add_argument('--set', action='append', default=[], dest='sets')
     parser.add_argument('--package', action='append', default=[], dest='roots')
     parser.add_argument('--target', help='also acquire the application sysroot for this target')
@@ -1229,17 +1204,17 @@ def main(argv=None, *, default_config=None):
                            else f'{args.command} requires --profile')
         if (args.explain and args.command != 'profile-build') or \
                 ((args.node is not None or args.key is not None) != (args.command == 'profile-node')) or \
-                (args.profile_work is not None and args.command != 'profile-node'):
+                (args.command == 'profile-node' and not (args.node and args.key and args.target)):
             raise SDKError('--explain belongs to profile-build; --node and --key to profile-node')
         config = load_config(args.config) if args.config else validate_config(default_config)
         if profiled or args.command == 'profile-node':
-            if args.sets or args.roots or args.target or args.installed or args.state_dir or args.cache_dir:
+            if args.sets or args.roots or (profiled and args.target) or args.installed or args.state_dir or args.cache_dir:
                 raise SDKError(f'{args.command} takes its selection from --profile')
             if args.command == 'profile-plan':
                 return plan_profile(config, args.profile)
             if args.command == 'profile-build':
                 return build_profile_command(config, args.config, args.profile, explain=args.explain)
-            return run_profile_node(config, args.node, args.key, args.profile_work)
+            return run_profile_node(config, args.node, args.key, args.target)
         if args.command == 'source-plan':
             if args.target or args.state_dir or args.cache_dir:
                 raise SDKError('source-plan uses configured source.state and target; no binary state/cache/sysroot options')

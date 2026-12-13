@@ -8,7 +8,7 @@ import zipfile
 
 def package_client(output, *, bootstrap=False):
     source = Path(__file__).resolve().parents[2]
-    entry = 'bootstrap_bundle import client_main as main' if bootstrap else 'sdk_client import main'
+    entry = 'client_entry import client_main as main' if bootstrap else 'client_entry import main'
     with Path(output).open('xb') as stream:
         with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr('__main__.py', 'from emberbsd_sdk.' + entry + '\nraise SystemExit(main())\n')

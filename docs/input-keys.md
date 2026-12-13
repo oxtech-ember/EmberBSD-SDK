@@ -20,6 +20,11 @@ Include every real input of the step in its key. Add any previously omitted inpu
 that the step reads. Use the existing Git hash and clean worktree to identify
 sources directly, instead of computing another source hash or creating an archive.
 
+Clang package reuse also depends on the host toolchain. `_EMBER_TARGET_COMPILER_ID`
+includes SHA-256 digests of the host LLVM binaries. Identical target settings
+on macOS and Linux can produce different keys. Moving an unchanged toolchain
+does not change these digests.
+
 ## Reuse rule
 
 1. Make the input key for the step.

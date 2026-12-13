@@ -21,16 +21,13 @@ MAX_MANIFEST = 4096
 MANIFEST = dict(format='emberbsd-prebuild-sdk-layout', version=1, scope='workspace-layout', directories=list(DIRECTORIES))
 
 
-def cache_root():
-    """Return the user's shared EmberBSD cache root outside the SDK prefix."""
+def cache_root(host_prefix):
+    """Share build data under the selected writable SDK, or on an explicit volume."""
     selected = os.environ.get('EMBERBSD_CACHE_ROOT')
     if selected is None:
-        home = os.environ.get('HOME')
-        if not home or not Path(home).is_absolute():
-            raise SDKError('HOME must be absolute to select the EmberBSD cache default')
-        selected = str(Path(home) / '.cache/emberbsd')
-    if not Path(selected).is_absolute():
-        raise SDKError('EMBERBSD_CACHE_ROOT must be absolute')
+        selected = str(Path(host_prefix) / 'var/cache')
+    if not Path(selected).is_absolute() or '..' in Path(selected).parts:
+        raise SDKError('EMBERBSD_CACHE_ROOT must be absolute and normalized')
     return str(Path(selected))
 
 
@@ -54,7 +51,7 @@ def pkgsrc_export_root(host_prefix, *, configured=None, source_pkgsrc=None):
             raise SDKError('build.pkgsrc_export_root differs from the export selected by source.pkgsrc')
         root = selected
     if root is None:
-        root = Path(cache_root()) / 'pkgsrc-export'
+        root = Path(cache_root(host_prefix)) / 'pkgsrc-export'
     if not root.is_absolute():
         raise SDKError('shared pkgsrc export root must be absolute')
     if os.path.lexists(root) and root.is_symlink():

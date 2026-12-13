@@ -58,13 +58,13 @@ HOST_MODULES = (
     'jsonio', 'native_toolset', 'paths', 'process', 'publication')
 SOURCE_MODULES = (*HOST_MODULES, 'archive_metadata', 'provenance', 'sourceprep')
 OS_MODULES = (
-    *HOST_MODULES, 'build_profile', 'command_directory', 'compiler_bindings', 'graph', 'jobserver', 'link_slots',
+    *HOST_MODULES, 'build_profile', 'client_config', 'client_entry', 'command_directory', 'compiler_bindings', 'graph', 'jobserver', 'link_slots',
     'native_checks', 'native_os', 'native_os_routing', 'prefix_lock', 'prepared_sources', 'profile_build', 'sdk_client', 'targets',
     'workspace')
 # Extra producers for the release traversal, including the SDK API used by
 # the Ports LLVM runtime and target libtool producers.
 SETS_MODULES = (
-    'application_toolchain', 'libedit', 'llvm_runtime', 'llvm_runtime_install', 'llvm_runtime_sets',
+    'app_inputs', 'application_toolchain', 'libedit', 'llvm_runtime', 'llvm_runtime_install', 'llvm_runtime_sets',
     'llvm_source_refresh', 'llvm_stage_inputs', 'llvm_sysroot', 'native_runtime_install', 'os_release',
     'os_release_builder', 'prepared_refresh', 'provenance', 'runtime_refresh', 'sourceprep', 'sysroot_builder',
     'sysroot_transfer', 'target_toolchain', 'tarstream', 'verification_receipts')

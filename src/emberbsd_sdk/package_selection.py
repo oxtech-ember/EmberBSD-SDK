@@ -12,12 +12,12 @@ import sys
 import tempfile
 import time
 
+from .client_config import _parse_root
 from .errors import SDKError
 from .host_prefix import load_host_prefix
 
 
 _SET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
-_PKGPATH = re.compile(r"[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)+\Z")
 
 
 def _package_sets(ports_root):
@@ -25,15 +25,6 @@ def _package_sets(ports_root):
     if not directory.is_dir():
         raise ValueError(f"package-set catalog is missing: {directory}")
     return {path.stem: path for path in sorted(directory.glob("*.txt")) if path.is_file()}
-
-
-def _parse_root(value, source):
-    native = value.endswith("@native")
-    pkgpath = value[:-7] if native else value
-    if (not _PKGPATH.fullmatch(pkgpath) or
-            any(part in (".", "..") for part in pkgpath.split("/"))):
-        raise ValueError(f"{source}: unsafe versionless PKGPATH {value!r}")
-    return pkgpath + ("@native" if native else "")
 
 
 def _read_roots(path):

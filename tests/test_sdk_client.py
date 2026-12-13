@@ -71,6 +71,18 @@ class ClientTests(unittest.TestCase):
             dict(root='net/app@native', pkgname='app-1', artifact='app'),
             dict(root='devel/lib@native', pkgname='lib-1', artifact='lib')])]
 
+    def test_profile_node_uses_the_configured_target_directory(self):
+        from emberbsd_sdk.sdk_client import run_profile_node
+        config = dict(host_prefix=str(self.root / 'sdk'), source=dict(ports_root=str(self.root / 'ports')),
+                      build=dict(os_source=str(self.root / 'os'), host_bfd_config=str(self.root / 'bfd.mk')))
+        options = build_options(config, 'aarch64')
+        with patch('emberbsd_sdk.profile_build.run_node', return_value=0) as run, \
+                patch('pathlib.Path.cwd', return_value=Path(options['work']).resolve()):
+            self.assertEqual(run_profile_node(config, 'os:sets', 'key', 'aarch64'), 0)
+            self.assertEqual(run.call_args.args[0], str(Path(options['work']).resolve()))
+            with self.assertRaisesRegex(SDKError, 'configured Ninja'):
+                run_profile_node(config, 'os:sets', 'key', 'amd64')
+
     def test_profile_build_defaults_share_pkgsrc_and_separate_project_work(self):
         host_prefix = self.root / 'prefix'
         export = self.root / 'shared/pkgsrc-export' / ('a' * 64) / 'pkgsrc'
@@ -88,7 +100,7 @@ class ClientTests(unittest.TestCase):
         alternate_source = deepcopy(config)
         alternate_source['build']['os_source'] = str(self.root / 'another-os-checkout')
         self.assertEqual(build_options(alternate_source, 'aarch64')['work'], options['work'])
-        self.assertEqual(options['distfiles'], str(Path(workspace.cache_root()) / 'distfiles'))
+        self.assertEqual(options['distfiles'], str(Path(workspace.cache_root(config['host_prefix'])) / 'distfiles'))
         config['build']['pkgsrc_export_root'] = str(self.root / 'other-export')
         with self.assertRaisesRegex(SDKError, 'differs from the export selected by source.pkgsrc'):
             build_options(config)
@@ -104,7 +116,7 @@ class ClientTests(unittest.TestCase):
         config['build'].pop('distfiles')
         config['build'].pop('pkgsrc_export_root')
         self.assertEqual(build_options(config)['pkgsrc_export_root'],
-                         str(Path(workspace.cache_root()) / 'pkgsrc-export'))
+                         str(Path(workspace.cache_root(config['host_prefix'])) / 'pkgsrc-export'))
 
     def plan(self, **kw):
         return installation_plan(self.release, self.catalogs, self.cfg, self.installer, self.cache, **kw)

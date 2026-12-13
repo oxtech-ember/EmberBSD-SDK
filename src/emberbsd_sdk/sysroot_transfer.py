@@ -25,8 +25,8 @@ from .targets import target_definition
 
 SYSROOT_TRANSFER_API = 1
 FORMAT = 'emberbsd-sysroot-transfer'
-RECEIPT = '.prebuild-sdk-build.json'
-INCOMPLETE = '.prebuild-sdk-build-incomplete'
+from .app_inputs import BUILD as RECEIPT
+from .app_inputs import INCOMPLETE
 EXCLUDED = (RECEIPT, INCOMPLETE, '.prebuild-sdk-build.log')
 MAX_MANIFEST = 32 * 1024 * 1024
 MAX_ENTRIES = 200_000

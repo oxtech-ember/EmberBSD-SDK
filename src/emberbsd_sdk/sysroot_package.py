@@ -17,7 +17,7 @@ from .host_prefix import load_host_prefix
 from .package_install import target_sysroot
 from .targets import target_definition
 
-RECEIPT = '.ember-sdk-artifact.json'
+from .app_inputs import ARTIFACT as RECEIPT
 MEMBERS = ('manifest.json', 'READY', 'payload.tar.gz')
 
 

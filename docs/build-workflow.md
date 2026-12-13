@@ -135,8 +135,8 @@ ELF files out of the native tool prefix.
 
 Public applications stay in their own repositories or
 [Examples](https://github.com/oxtech-ember/EmberBSD-Examples).
-Read the selected example's actual build interface. SDK does not define a
-universal application CLI or device service.
+Use the [application CLI](applications.md) for CMake executable targets.
+Follow the project's own build interface for other build systems.
 
 ## Record separate acceptance levels
 

@@ -171,6 +171,9 @@ class ProducerContractTests(unittest.TestCase):
         # source producers. These imports have separate entry points.
         excluded = {
             'scripts/packages.py': {'package_selection'},
+            # Device applications and bootstrap relocation are separate commands.
+            'client_entry': {'app_cli', 'bootstrap_bundle', 'package_cache'},
+            'client_config': {'package_install'},
             'build_profile': {'libedit', 'os_release_builder'},
             'profile_build': {'libedit', 'os_release_builder', 'sysroot_builder'},
             'sdk_client': {'binary_catalog', 'binary_release', 'desktop_apps', 'package_auto_update',
@@ -490,7 +493,7 @@ class BuildProfileTests(ProfileFixture):
         from emberbsd_sdk import workspace
         self.assertEqual((options['os_root'], options['ports_root'], options['host_bfd_config'], options['state']),
                          (str(self.os), str(self.ports), str(self.bfd),
-                          str(Path(workspace.cache_root()) / 'profile-work/aarch64/profile-build')))
+                          str(Path(workspace.cache_root(config['host_prefix'])) / 'profile-work/aarch64/profile-build')))
         for arguments in (['profile-plan'], ['plan', '--profile', str(profile)],
                           ['profile-plan', '--profile', str(profile), '--package', 'net/x@native']):
             with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()):

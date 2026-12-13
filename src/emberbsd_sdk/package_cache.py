@@ -13,7 +13,6 @@ import shutil
 
 from .errors import SDKError
 from .paths import open_regular, verify_stable
-from .release_s3 import remaining_ranges
 
 
 def _hold(directory, flags, private):
@@ -154,6 +153,7 @@ class PackageCache:
                             partial.unlink()
                     raise
             else:
+                from .release_s3 import remaining_ranges
                 for block in remaining_ranges(store, key, start, item['size']):
                     stream.write(block)
             stream.flush()

@@ -31,13 +31,10 @@ from .release_catalog import (_object, _pattern, _SLUG, file_reference, local_ar
 from .release_cli import seal_release
 from .release_signing import read_bytes, write_new
 
-_ARCH = {'arm64': 'aarch64', 'amd64': 'x86_64'}
+from .client_config import _arch
+
 _MACHINES = {'aarch64': 183, 'x86_64': 62, 'i386': 3, 'earmv7hf': 40, 'riscv64': 243, 'riscv32': 243}
 _MACHO = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xfe\xed\xfa\xce'}
-
-
-def _arch(value):
-    return _ARCH.get(value, value)
 
 
 def _artifact(repository, identity, path, kind, *, size=0, depends=(), licenses=('2-clause-bsd',)):

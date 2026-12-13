@@ -1,5 +1,8 @@
 # SDK instructions for AI assistants
 
+For CMake applications, use the [application workflow](docs/applications.md).
+Prepare dependencies once. Build the selected target locally after each edit.
+
 Use the same public commands and checks as a human developer.
 Read [README.md](README.md) and the selected procedure before changing inputs.
 

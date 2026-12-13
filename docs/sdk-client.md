@@ -1,5 +1,8 @@
 # Minimal SDK client
 
+For CMake applications, start with [app init, deps and build](applications.md).
+Only `app deps` requests packages. Local builds reuse the selected tools and sysroot.
+
 The client connects the signed `current` catalog to pkg_tools and the existing
 Ports package selector. It prefers a compatible installed package, then a
 published binary, and builds missing roots with Ports. Network, integrity and
@@ -80,7 +83,7 @@ python3 scripts/packages.py --config /work/client.json cache-clean
 It reads the optional `build` section of the configuration and installs nothing.
 Set `build.work` separately for each project and target. Otherwise the client
 uses one workspace per target under `profile-work` in the shared cache.
-The cache root is `EMBERBSD_CACHE_ROOT` or `$HOME/.cache/emberbsd`. It holds
+The cache root is `EMBERBSD_CACHE_ROOT` or `$HOST_PREFIX/var/cache`. It holds
 `distfiles` and the default `pkgsrc-export` directory. If you set `source.pkgsrc`,
 the client derives the export root from that tree. An explicit
 `build.pkgsrc_export_root` must agree with it. Profile builds and the standalone

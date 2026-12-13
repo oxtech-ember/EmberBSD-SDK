@@ -1,5 +1,8 @@
 # EmberBSD SDK
 
+[Build and debug a CMake application](docs/applications.md) with `ember-sdk app`.
+Reuse one SDK and the selected target sysroot across projects.
+
 Developer tools and build contracts for [EmberBSD](https://github.com/oxtech-ember/EmberBSD), Unix for intelligent devices.
 
 Start on macOS arm64 with the [minimal binary SDK](docs/bootstrap-client.md):
@@ -13,6 +16,11 @@ for the SDK architecture, package selection and its boundaries with the target O
 
 For small graphical applications, the optional [EmberBSD QML compiler](docs/qml.md)
 translates a QML scene into C for the embedded RGB565 renderer.
+
+Clang package reuse also depends on the host toolchain. `_EMBER_TARGET_COMPILER_ID`
+includes SHA-256 digests of the host LLVM binaries. Identical target settings
+on macOS and Linux can produce different keys. Moving an unchanged toolchain
+does not change these digests.
 
 ## Prebuild SDK
 

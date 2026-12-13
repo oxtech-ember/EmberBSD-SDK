@@ -3,7 +3,8 @@
 Check for a compatible installed native prefix before creating another one.
 Use `/opt/emberbsd` for a new standard native prefix. Have the administrator
 reserve an empty directory for the SDK owner. Build as that user. Keep the
-temporary seed, source checkouts and shared build cache outside the prefix.
+temporary seed and source checkouts outside the prefix.
+Use `EMBERBSD_CACHE_ROOT` for an external build cache during bootstrap.
 Use the [component client](sdk-client.md) to inspect authenticated catalogs and
 plans when its Python, OpenSSL and pkg_tools prerequisites are available.
 Native packages must match the Linux host CPU, libc and runtime. A NetBSD target

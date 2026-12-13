@@ -21,9 +21,8 @@ from .darwin_runtime import read_macho_runtime
 from .errors import SDKError
 from .release_catalog import _pattern, _SLUG
 from .jsonio import read_json, write_json
-from .package_cache import directory_lock
 
-MANIFEST = 'share/emberbsd/bootstrap.json'
+from .client_entry import MANIFEST, check_prefix, client_main, initialize
 _TOKEN = b'@EMBERBSD_SDK_ROOT@'
 _COUNTERS = ('pkgdb.refcount/dirs/', 'pkgdb.refcount/files/')
 _SYSTEM = ('/usr/lib/', '/System/Library/')
@@ -732,11 +731,6 @@ def register_packages(root):
             raise SDKError('cannot register bootstrap packages: ' + result.stderr.decode('utf-8', 'replace'))
 
 
-def check_prefix(root):
-    if not re.fullmatch(r'[A-Za-z0-9_./-]+', str(root)):
-        raise SDKError('SDK path must contain only letters, digits, _, ., / and - (Ports path contract)')
-
-
 def check_copy(root, forbidden_prefixes, *, jobs=None):
     """Check all payload bytes once at the copy or qualification boundary."""
     found = scan_prefix_paths(root, forbidden_prefixes, jobs=jobs)
@@ -827,44 +821,6 @@ def _bind(root, metadata):
     metadata.update(prefix=here, initialized=True, text_files=sorted(files), packages=packages)
     write_json(root / MANIFEST, metadata, exclusive=False)
     return metadata
-
-
-def initialize(root):
-    root = root.resolve()
-    check_prefix(root)
-    state = root / 'var/sdk'
-    if (root / 'var').is_symlink() or state.is_symlink():
-        raise SDKError('unsafe SDK state directory')
-    state.mkdir(parents=True, exist_ok=True)
-    with directory_lock(state / 'bootstrap.lock'):
-        metadata = read_json(root / MANIFEST)
-        if metadata['schema'] != 'emberbsd.bootstrap.v1':
-            raise SDKError('unsupported SDK bootstrap')
-        if metadata.get('initialized') and metadata['prefix'] == str(root):
-            return metadata
-        if (root / 'pkgdb').is_symlink() or not (root / 'pkgdb').is_dir():
-            raise SDKError('unsafe SDK package database')
-        from .prefix_lock import writing
-        with writing(root / 'pkgdb', allow_own_readers=False):
-            return _bind(root, metadata)
-
-
-def client_main(argv=None):
-    """The runtime Python selects its own prefix; no checkout or hidden config."""
-    import sys
-    from .sdk_client import main
-    try:
-        root = Path(sys.executable).resolve().parents[1]
-        metadata = initialize(root)
-        config = {'schema': 'emberbsd.sdk-client.v1', 'host_prefix': str(root),
-                  'state_dir': str(root / 'var/sdk'), 'cache_dir': str(root / 'var/cache/packages'),
-                  'https_ca': str(root / metadata['https_ca']),
-                  'repositories': {metadata['repository']: {'host': metadata['host'],
-                      'prefix': str(root), 'pkgdb': str(root / 'pkgdb')}}}
-        return main(argv, default_config=config)
-    except (SDKError, OSError, ValueError) as exc:
-        print('ember-sdk: ' + str(exc), file=sys.stderr)
-        return 1
 
 
 def prepare(root, archives, crypto, *, trust, host, repository, install_name_tool, codesign, https_ca,

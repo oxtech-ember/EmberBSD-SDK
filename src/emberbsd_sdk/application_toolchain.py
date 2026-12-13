@@ -13,7 +13,7 @@ FOUNDATION_TOOLCHAIN_API = 1
 FOUNDATION_RUNTIME_BASE_API = 1
 # Additive in API 2: the sysroot_alias keyword of the command functions.
 SYSROOT_ALIAS = 1
-IMPORT_RECORD = '.prebuild-sdk-import.json'
+from .app_inputs import IMPORT as IMPORT_RECORD
 
 
 def _load_c_foundation_base(foundation_result, *, target):

@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 EmberBSD contributors.
+"""Route local application commands before importing network and release modules."""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from .errors import SDKError
+from .jsonio import read_json
+from .client_config import load_config, validate_config
+
+MANIFEST = 'share/emberbsd/bootstrap.json'
+
+
+def check_prefix(root):
+    if not re.fullmatch(r'[A-Za-z0-9_./-]+', str(root)):
+        raise SDKError('SDK path must contain only letters, digits, _, ., / and - (Ports path contract)')
+
+
+def initialize(root):
+    from .package_cache import directory_lock
+    root = root.resolve()
+    check_prefix(root)
+    state = root / 'var/sdk'
+    if (root / 'var').is_symlink() or state.is_symlink():
+        raise SDKError('unsafe SDK state directory')
+    state.mkdir(parents=True, exist_ok=True)
+    with directory_lock(state / 'bootstrap.lock'):
+        metadata = read_json(root / MANIFEST)
+        if metadata['schema'] != 'emberbsd.bootstrap.v1':
+            raise SDKError('unsupported SDK bootstrap')
+        if metadata.get('initialized') and metadata['prefix'] == str(root):
+            return metadata
+        if (root / 'pkgdb').is_symlink() or not (root / 'pkgdb').is_dir():
+            raise SDKError('unsafe SDK package database')
+        from .bootstrap_bundle import _bind
+        from .prefix_lock import writing
+        with writing(root / 'pkgdb', allow_own_readers=False):
+            return _bind(root, metadata)
+
+
+def client_main(argv=None):
+    """The runtime Python selects its own prefix; no checkout or hidden config."""
+    try:
+        root = Path(sys.executable).resolve().parents[1]
+        metadata = initialize(root)
+        config = {'schema': 'emberbsd.sdk-client.v1', 'host_prefix': str(root),
+                  'state_dir': str(root / 'var/sdk'), 'cache_dir': str(root / 'var/cache/packages'),
+                  'https_ca': str(root / metadata['https_ca']),
+                  'repositories': {metadata['repository']: {'host': metadata['host'],
+                      'prefix': str(root), 'pkgdb': str(root / 'pkgdb')}}}
+        return main(argv, default_config=config)
+    except (SDKError, OSError, ValueError) as exc:
+        print('ember-sdk: ' + str(exc), file=sys.stderr)
+        return 1
+
+
+def app_command(argv=None, *, default_config=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    offset = 2 if argv[:1] == ['--config'] else int(bool(argv and argv[0].startswith('--config=')))
+    if argv[offset:offset+1] == ['app']:
+        from . import app_cli
+        if argv[offset+1:] in ([], ['--help'], ['-h']):
+            app_cli._parser().print_help()
+            return 0
+        select = argparse.ArgumentParser(prog='ember-sdk')
+        select.add_argument('--config', type=Path, required=default_config is None)
+        cfg = select.parse_args(argv[:offset]).config
+        try:
+            return app_cli.main(load_config(cfg) if cfg else validate_config(default_config), argv[offset+1:])
+        except subprocess.CalledProcessError as exc:
+            return exc.returncode
+        except (SDKError, RuntimeError, OSError, ValueError) as exc:
+            print(f'ember-sdk app: {exc}', file=sys.stderr)
+            return 1
+
+
+def main(argv=None, *, default_config=None):
+    result = app_command(argv, default_config=default_config)
+    if result is not None:
+        return result
+    from . import sdk_client
+    return sdk_client.main(argv, default_config=default_config)

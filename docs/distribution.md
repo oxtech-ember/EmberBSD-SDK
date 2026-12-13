@@ -84,6 +84,8 @@ signature of its own.
 Use a trusted, initialized native prefix with a complete package database.
 Keep the source checkout, target sysroot and build trees separate. Use a
 new output path that meets the [Ports path rules](bootstrap-client.md).
+Keep active builds and disposable `var/cache` data out of a copy.
+Use `EMBERBSD_CACHE_ROOT` for a shared cache on another volume.
 The local copy can include local configuration. Keep it out of release storage.
 
 Run these commands from the SDK checkout. Set `$H` to the source prefix.

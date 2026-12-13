@@ -1,5 +1,7 @@
 # LLVM application compiler commands
 
+Use [the application CLI](applications.md) to generate a CMake toolchain for a project.
+
 `emberbsd_sdk.application_toolchain`, `APPLICATION_TOOLCHAIN_API == 2`, reads
 the existing completed or imported sysroot record and checks the installed
 LLVM runtime. It does not create another qualification record. Additional

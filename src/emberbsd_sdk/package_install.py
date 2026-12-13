@@ -11,7 +11,8 @@ import subprocess
 import tarfile
 import tempfile
 
-from .binary_release import _arch, _package_payload
+from .binary_release import _package_payload
+from .client_config import _arch, install_mode, install_paths, installation_root, target_sysroot
 from .errors import SDKError
 from .host_identity import native_cpu
 from .paths import open_regular, verify_stable
@@ -19,37 +20,6 @@ from . import package_relocation, prefix_lock
 from .release_signing import read_bytes
 
 PORTABLE_PREFIX = package_relocation.INDEPENDENT
-
-
-def install_mode(config):
-    """Execution policy is distinct from the package's catalog identity."""
-    mode = config.get('install_mode', 'sysroot' if config.get('target') else 'native')
-    if (mode not in ('native', 'sysroot', 'native-stage') or
-            (mode == 'sysroot' and not config.get('target')) or
-            (mode == 'native-stage' and (not config.get('host') or config.get('target'))) or
-            ('stage_root' in config and mode != 'native-stage') or
-            (mode == 'native-stage' and 'sysroot' in config)):
-        raise SDKError('invalid package install_mode')
-    return mode
-
-
-def target_sysroot(config):
-    return install_mode(config) == 'sysroot'
-
-
-def installation_root(config):
-    """Return an explicit non-executing root, or None for a live prefix."""
-    mode = install_mode(config)
-    if mode == 'native':
-        return None
-    key = 'sysroot' if mode == 'sysroot' else 'stage_root'
-    value = config.get(key)
-    if not isinstance(value, str):
-        raise SDKError(f'package installation requires absolute {key}')
-    root = Path(value)
-    if (not root.is_absolute() or '..' in root.parts or root.resolve() == Path('/')):
-        raise SDKError(f'{key} must be an explicit non-root absolute directory')
-    return root
 
 
 def _native_target(config):
@@ -67,31 +37,6 @@ def _native_target(config):
         raise SDKError('native target repository differs from this running OS/CPU/ABI')
     if 'sysroot' in config:
         raise SDKError('native target installation must not configure a sysroot')
-
-
-def install_paths(config):
-    prefix, database = Path(config['prefix']), Path(config['pkgdb'])
-    if (not prefix.is_absolute() or not database.is_absolute() or
-            '..' in prefix.parts or '..' in database.parts):
-        raise SDKError('package prefix and database must be absolute normalized paths')
-    root = installation_root(config)
-    if root is not None:
-        physical = (root / str(prefix).lstrip('/'), root / str(database).lstrip('/'))
-        if any(not path.resolve().is_relative_to(root.resolve()) for path in physical):
-            raise SDKError('package prefix or database escapes installation root')
-        if install_mode(config) == 'native-stage':
-            if prefix == Path('/'):
-                raise SDKError('native SDK prefix must not be /')
-            live = (prefix.resolve(), database.resolve())
-            if any(path.resolve().is_relative_to(active) or active.is_relative_to(path.resolve())
-                   for path in physical for active in live):
-                raise SDKError('native stage must not overlap its live prefix or database')
-        return physical
-    if config.get('target'):
-        _native_target(config)
-    if prefix == Path('/'):
-        raise SDKError('native SDK prefix must not be /')
-    return prefix, database
 
 
 def _relative(name):
@@ -208,30 +153,34 @@ def inspect_install_paths(package, config, *, visit=None):
     return (package_name, relocation, deferred_hooks) if portable else None
 
 
+def installed_inventory(native, config):
+    """Read installed identities in one query, without running pending hooks."""
+    from .binary_catalog import parse_summary, scalar
+    from .package_selection import _parse_root
+    _, database = install_paths(config)
+    if not database.exists():
+        return []
+    result = subprocess.run([native.tool('pkg_info'), '-K', str(database), '-X', '-a'],
+        env={'PATH': native.path, 'LC_ALL': 'C'}, capture_output=True, timeout=600)
+    if result.returncode and not (result.returncode == 1 and not result.stdout and not result.stderr):
+        raise SDKError('cannot read installed package inventory: ' + result.stderr.decode('utf-8', 'replace'))
+    packages = []
+    for record in parse_summary(result.stdout):
+        root = scalar(record, 'PKGPATH') if 'PKGPATH' in record else None
+        if root is not None:
+            root = _parse_root(root + ('@native' if config.get('host') is not None else ''),
+                               'installed PKGPATH')
+        packages.append(dict(pkgname=scalar(record, 'PKGNAME'), root=root))
+    return sorted(packages, key=lambda package: package['pkgname'])
+
+
 class PackageInstaller:
     def __init__(self, crypto, trust):
         self.crypto, self.trust = crypto, Path(trust)
         self._checked = {}
 
     def inventory(self, config):
-        """Read installed identities in one query, without running pending hooks."""
-        from .binary_catalog import parse_summary, scalar
-        from .package_selection import _parse_root
-        _, database = install_paths(config)
-        if not database.exists():
-            return []
-        result = subprocess.run([self.crypto.prefix.tool('pkg_info'), '-K', str(database), '-X', '-a'],
-            env={'PATH': self.crypto.prefix.path, 'LC_ALL': 'C'}, capture_output=True, timeout=600)
-        if result.returncode and not (result.returncode == 1 and not result.stdout and not result.stderr):
-            raise SDKError('cannot read installed package inventory: ' + result.stderr.decode('utf-8', 'replace'))
-        packages = []
-        for record in parse_summary(result.stdout):
-            root = scalar(record, 'PKGPATH') if 'PKGPATH' in record else None
-            if root is not None:
-                root = _parse_root(root + ('@native' if config.get('host') is not None else ''),
-                                   'installed PKGPATH')
-            packages.append(dict(pkgname=scalar(record, 'PKGNAME'), root=root))
-        return sorted(packages, key=lambda package: package['pkgname'])
+        return installed_inventory(self.crypto.prefix, config)
 
     def installed(self, config, *, recover=True):
         prefix, database = install_paths(config)

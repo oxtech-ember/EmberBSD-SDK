@@ -77,14 +77,14 @@ Add the OS checkout and the common Binutils build to the
 `work` holds the plan, `build.ninja`, the node records and this project's build
 outputs. Give each project and target its own `work` directory. When omitted,
 the client uses one profile workspace per target under
-`${EMBERBSD_CACHE_ROOT:-$HOME/.cache/emberbsd}/profile-work`. Set `build.work`
+`${EMBERBSD_CACHE_ROOT:-$HOST_PREFIX/var/cache}/profile-work`. Set `build.work`
 to keep another project's outputs separate. `distfiles` holds
 the archives of the Ports recipes. Its default is the shared
-`${EMBERBSD_CACHE_ROOT:-$HOME/.cache/emberbsd}/distfiles` directory.
+`${EMBERBSD_CACHE_ROOT:-$HOST_PREFIX/var/cache}/distfiles` directory.
 
 `pkgsrc_export_root` names one shared directory for the fingerprinted Ports
 export, not the `pkgsrc` tree itself. The default is
-`${EMBERBSD_CACHE_ROOT:-$HOME/.cache/emberbsd}/pkgsrc-export`. When `source.pkgsrc` is set, the
+`${EMBERBSD_CACHE_ROOT:-$HOST_PREFIX/var/cache}/pkgsrc-export`. When `source.pkgsrc` is set, the
 client binds this root to `source.pkgsrc` at `ROOT/FINGERPRINT/pkgsrc`; an
 explicit `pkgsrc_export_root` must identify the same root. The profile exporter
 and standalone OS release builder use the same root, verify the export against
@@ -92,8 +92,7 @@ the current Ports inputs, and honor the export's shared reader lock. Keep the
 root outside per-project and per-target work directories. The Ports stage lock
 prevents concurrent duplicate exports and protects a stage from retirement
 while a build reads it. Set `EMBERBSD_CACHE_ROOT` to one absolute shared cache
-location when projects use a common cache on another volume. The default cache,
-distfiles and build-work directories stay outside `/opt/emberbsd`.
+location when projects use a common cache on another volume. Keep build data out of binary SDK bundles. Use a writable SDK prefix or set an explicit cache directory.
 
 Standalone `scripts/build-os-release.py` accepts `--pkgsrc-export-root ROOT`
 and `--source-pkgsrc ROOT/FINGERPRINT/pkgsrc` for the same contract. Without an
@@ -233,9 +232,11 @@ the profile budget. Ninja receives no explicit `-j`. For a larger or
 unspecified parent capacity, the SDK borrows up to its local limit and runs
 a private FIFO with those slots until the profile exits. An explicit serial
 make budget, a pipe jobserver or a numeric make budget without FIFO
-authentication gives the profile its caller's one slot. Standalone builds create a FIFO with `resolve_jobs() - 1` tokens
-at `work/.jobserver` (in a private temporary directory for a work path with
-whitespace). Each edge holds one implicit slot. An OS stage borrows free
+authentication gives the profile its caller's one slot. Standalone profile and application
+builds use one per-user host FIFO for the detected CPU capacity. Each Ninja
+root takes one implicit slot before it starts. Ports workers use the same
+pool when the controller selects its automatic CPU budget. A nested Ports
+controller borrows the available parent slots for its workers. An OS stage borrows free
 tokens before starting bmake, passes the resulting count as `NETBSD2_JOBS`
 or the release builder's `jobs`, and returns those same bytes when it exits.
 This count is fixed for the stage. A source producer uses one slot.
