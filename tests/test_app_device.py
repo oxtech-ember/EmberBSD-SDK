@@ -20,6 +20,25 @@ class AppDeviceTests(TemporaryCase):
         self.prefix = self.root / 'prefix'
         self.prefix.mkdir()
         self.ssh_log = self.root / 'ssh-calls'
+        # The fake SSH server runs on the CI host. Model the EmberBSD commands
+        # with real file metadata and contents, independent of the host utilities.
+        self.write('device-bin/stat', (
+            f'#!{sys.executable} -IS\n'
+            'import os, stat, sys\n'
+            '_, flag, fmt, path = sys.argv\n'
+            'if flag != "-f": raise SystemExit(2)\n'
+            's = os.lstat(path)\n'
+            'print({"%u": s.st_uid, "%Lp": format(stat.S_IMODE(s.st_mode), "o"),\n'
+            '       "%l": s.st_nlink, "%m": int(s.st_mtime), "%z": s.st_size}[fmt])\n'
+        ), 0o755)
+        self.write('device-bin/sha256', (
+            f'#!{sys.executable} -IS\n'
+            'import hashlib, sys\n'
+            '_, flag, path = sys.argv\n'
+            'if flag != "-q": raise SystemExit(2)\n'
+            'with open(path, "rb") as stream:\n'
+            '    print(hashlib.file_digest(stream, "sha256").hexdigest())\n'
+        ), 0o755)
         self.write('prefix/bin/ssh', (
             '#!/bin/sh\n'
             'printf "call\\n" >> "$EMBER_TEST_SSH_CALLS"\n'
@@ -42,7 +61,9 @@ class AppDeviceTests(TemporaryCase):
             'for x in items]'
         )
         environment = os.environ.copy()
+        environment.pop('EMBERBSD_DEVICE_CACHE_PARENT', None)
         environment.update(HOME=str(home), EMBER_TEST_SSH_CALLS=str(self.ssh_log),
+                           PATH=str(self.root / 'device-bin') + os.pathsep + os.defpath,
                            PYTHONPATH=str(Path(__file__).resolve().parents[1] / 'src'))
         return subprocess.run([sys.executable, '-B', '-c', code, str(control),
                                json.dumps(operations), str(self.prefix)],
