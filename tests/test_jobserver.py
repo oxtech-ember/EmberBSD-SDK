@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 import unittest
+import unittest.mock
 
 from test_core import TemporaryCase
 from emberbsd_sdk import jobserver
@@ -15,6 +16,36 @@ from emberbsd_sdk.errors import SDKError
 
 
 class JobserverTests(TemporaryCase):
+    def test_independent_clients_share_one_pool_and_recover_after_exit(self):
+        with unittest.mock.patch('emberbsd_sdk.link_slots.directory', return_value=str(self.root)), \
+                unittest.mock.patch('emberbsd_sdk.cpu_capacity.resolve_jobs', return_value=4):
+            with jobserver.host_budget(self.root / 'first', 4, '') as first:
+                with jobserver.host_budget(self.root / 'second', 4, '') as second:
+                    self.assertEqual(jobserver.fifo(first), jobserver.fifo(second))
+                    with jobserver.slots(first, 4) as available:
+                        self.assertEqual(available, 3)  # one slot belongs to the second root
+                with jobserver.slots(first, 4) as available:
+                    self.assertEqual(available, 4)
+            with jobserver.host_pool(4) as (_, descriptor):
+                self.assertEqual(os.read(descriptor, 4), b'++++')
+            with jobserver.host_budget(self.root / 'third', 2, '') as limited:
+                with jobserver.slots(limited, 4) as available:
+                    self.assertEqual(available, 2)
+
+    def test_ports_workers_reserve_only_free_parent_slots(self):
+        with jobserver.serve(self.root / 'parent', 4) as parent:
+            with jobserver.slots(parent, 2):
+                with jobserver.worker_pool(self.root / 'ports', 8, parent) as child:
+                    with jobserver.slots(parent, 8) as left:
+                        self.assertEqual(left, 1)
+                    fd = os.open(child, os.O_RDWR | os.O_NONBLOCK)
+                    try:
+                        self.assertEqual(os.read(fd, 8), b'+++')
+                    finally:
+                        os.close(fd)
+            with jobserver.slots(parent, 5) as recovered:
+                self.assertEqual(recovered, 4)
+
     def test_a_job_takes_the_free_tokens_and_gives_them_back(self):
         path = self.root / 'jobserver'
         with jobserver.serve(path, 4) as makeflags:
@@ -92,21 +123,22 @@ class JobserverTests(TemporaryCase):
             with jobserver.slots(f'--jobserver-auth=fifo:{self.root / "missing"}', 2):
                 pass
 
-    def test_a_job_stopped_by_sigterm_gives_its_tokens_back(self):
+    def test_interrupted_job_returns_its_tokens(self):
         holder = '\n'.join([
             'import sys, time', f'sys.path.insert(0, {str(Path(jobserver.__file__).parents[1])!r})',
             'from emberbsd_sdk import jobserver',
             'with jobserver.slots(sys.argv[1], 8) as jobs:',
             '    print(jobs, flush=True)', '    time.sleep(60)', ''])
-        with jobserver.serve(self.root / 'jobserver', 3) as makeflags:
-            child = subprocess.Popen([sys.executable, '-c', holder, makeflags], stdout=subprocess.PIPE, text=True)
-            self.assertEqual(child.stdout.readline().strip(), '3')
-            with jobserver.slots(makeflags, 8) as jobs:
-                self.assertEqual(jobs, 1)
-            child.send_signal(signal.SIGTERM)
-            child.communicate(timeout=30)
-            with jobserver.slots(makeflags, 8) as jobs:
-                self.assertEqual(jobs, 3)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with jobserver.serve(self.root / 'jobserver', 3) as makeflags:
+                child = subprocess.Popen([sys.executable, '-c', holder, makeflags], stdout=subprocess.PIPE, text=True)
+                self.assertEqual(child.stdout.readline().strip(), '3')
+                with jobserver.slots(makeflags, 8) as jobs:
+                    self.assertEqual(jobs, 1)
+                child.send_signal(sig)
+                child.communicate(timeout=30)
+                with jobserver.slots(makeflags, 8) as jobs:
+                    self.assertEqual(jobs, 3)
 
 
 if __name__ == '__main__':

@@ -454,7 +454,7 @@ def build(plan, *, work, command, ninja, jobs, explain=False, pass_fds=()):
         write_json(work / PLAN_FILE, plan, exclusive=False)
         (work / NINJA_FILE).write_text(text + '\n', encoding='utf-8')
         argv = [ninja, '-C', str(work)] + (['-d', 'explain'] if explain else [])
-        with jobserver.budget(work / '.jobserver', jobs, os.environ.get('MAKEFLAGS')) as makeflags:
+        with jobserver.host_budget(work / '.jobserver', jobs, os.environ.get('MAKEFLAGS')) as makeflags:
             env = dict(os.environ, MAKEFLAGS=makeflags)
             env.pop('MFLAGS', None)
             return subprocess.run(argv, env=env, check=False, pass_fds=pass_fds).returncode

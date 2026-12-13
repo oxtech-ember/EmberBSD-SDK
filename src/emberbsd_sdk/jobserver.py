@@ -50,6 +50,17 @@ def _terminate(signum, frame):
 
 
 @contextmanager
+def _return_on_signal():
+    # Keep a supervising controller's own cancellation handlers.
+    with ExitStack() as stack:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) == signal.SIG_DFL:
+                old = signal.signal(signum, _terminate)
+                stack.callback(signal.signal, signum, old)
+        yield
+
+
+@contextmanager
 def serve(path, jobs):
     """Create the FIFO PATH with JOBS - 1 tokens and yield its MAKEFLAGS value."""
     if type(jobs) is not int or jobs < 1:
@@ -139,16 +150,87 @@ def slots(makeflags, wanted):
         return
     descriptor = os.open(path, os.O_RDWR | os.O_NONBLOCK)
     taken = b''
-    # The default SIGTERM action skips finally and loses the tokens.
-    previous = signal.signal(signal.SIGTERM, _terminate)
-    try:
+    with _return_on_signal():
         try:
-            taken = os.read(descriptor, wanted - 1)
-        except BlockingIOError:
-            taken = b''
-        yield 1 + len(taken)
-    finally:
-        if taken:
-            _write(descriptor, taken)
-        os.close(descriptor)
-        signal.signal(signal.SIGTERM, previous)
+            try:
+                taken = os.read(descriptor, wanted - 1)
+            except BlockingIOError:
+                taken = b''
+            yield 1 + len(taken)
+        finally:
+            if taken:
+                _write(descriptor, taken)
+            os.close(descriptor)
+
+
+@contextmanager
+def host_pool(jobs):
+    """Share all CPU tokens across independent top-level SDK clients.
+
+    Unlike a nested make, a new client has no implicit slot. A Ports worker
+    takes its first token itself. A Ninja root takes one in host_budget.
+    """
+    import fcntl
+    from . import link_slots, process
+
+    if type(jobs) is not int or jobs < 1:
+        raise SDKError('the job budget must be a positive integer')
+    directory = Path(link_slots.directory())
+    fifo_path = directory / f'jobs-{jobs}.fifo'
+    cohort = directory / f'jobs-{jobs}.active'
+    with ExitStack() as stack:
+        # Serialize the transition from no clients to the first live client.
+        # A stale FIFO after a crash must start with a fresh set of tokens.
+        with process.ContextLocks([str(fifo_path)], str(directory), wait=True):
+            fd = os.open(cohort, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            stack.callback(os.close, fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                first = False
+            else:
+                first = True
+                fifo_path.unlink(missing_ok=True)
+                os.mkfifo(fifo_path, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            pipe = os.open(fifo_path, os.O_RDWR | os.O_NOFOLLOW)
+            stack.callback(os.close, pipe)
+            if not stat.S_ISFIFO(os.fstat(pipe).st_mode):
+                raise SDKError('invalid host jobserver FIFO')
+            if first:
+                _write(pipe, TOKEN * jobs)
+        yield fifo_path, pipe
+
+
+@contextmanager
+def host_budget(path, jobs, makeflags):
+    """Join the parent budget or reserve one implicit slot for a top-level Ninja."""
+    from .cpu_capacity import resolve_jobs
+    if _parent_jobs(makeflags) is not None or _AUTH.search(_options(makeflags)):
+        with budget(path, jobs, makeflags) as flags:
+            yield flags
+        return
+    capacity = resolve_jobs()
+    with host_pool(capacity) as (shared, descriptor), _return_on_signal():
+        token = b''
+        try:
+            token = os.read(descriptor, 1)
+            flags = f'-j{capacity} --jobserver-auth=fifo:{shared}'
+            with budget(path, jobs, flags) as selected:
+                yield selected
+        finally:
+            if token:
+                _write(descriptor, token)
+
+
+@contextmanager
+def worker_pool(path, jobs, makeflags):
+    """Give Ports a FIFO with one token for each available worker slot."""
+    if _parent_jobs(makeflags) is not None or _AUTH.search(_options(makeflags)):
+        # The parent already counted one implicit slot. The worker wrapper
+        # takes that slot explicitly, so give the new FIFO one extra token.
+        with slots(makeflags, jobs) as reserved, serve(path, reserved + 1):
+            yield path
+    else:
+        with host_pool(jobs) as (shared, _):
+            yield shared
