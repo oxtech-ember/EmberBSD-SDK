@@ -217,12 +217,22 @@ class NinjaClientTests(ProfileFixture):
         status = profile_build.build(plan, work=self.root / 'work', command=['runner'], ninja=str(ninja), jobs=4)
         return status, log.read_text()
 
-    def test_ninja_takes_the_budget_from_the_jobserver(self):
-        status, log = self.run_ninja('1.13.2')
+    def check_host_budget(self, capacity, tokens):
+        # Isolate the FIFO from other SDK clients and the runner CPU count.
+        with mock.patch('emberbsd_sdk.link_slots.directory', return_value=str(self.root)), \
+                mock.patch('emberbsd_sdk.cpu_capacity.resolve_jobs', return_value=capacity), \
+                mock.patch.dict(os.environ, MAKEFLAGS=''):
+            status, log = self.run_ninja('1.13.2')
         self.assertEqual(status, 0)
-        # No -j: a -j option would turn the jobserver off.
-        self.assertEqual(log, f'-C {self.root / "work"} tokens=3')
+        # The root owns one slot. Passing -j to Ninja would disable the FIFO.
+        self.assertEqual(log, f'-C {self.root / "work"} tokens={tokens}')
         self.assertFalse((self.root / 'work/.jobserver').exists())
+
+    def test_ninja_takes_the_budget_from_the_jobserver(self):
+        self.check_host_budget(4, 3)
+
+    def test_ninja_respects_a_smaller_host_budget(self):
+        self.check_host_budget(3, 2)
 
     def test_ninja_shares_the_outer_fifo(self):
         from emberbsd_sdk import jobserver
