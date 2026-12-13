@@ -4,8 +4,10 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
+import py_compile
 import runpy
 import sys
 import tempfile
@@ -15,7 +17,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'src'))
 
-from emberbsd_sdk.bootstrap_bundle import MANIFEST, initialize
+from emberbsd_sdk.bootstrap_bundle import MANIFEST, initialize, refresh_bytecode
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.relocatable import (
     _FORMAT, _TOKEN, _convert, _copy, _gdb_scripts, _metadata, _prefix_pattern, prepare_copy,
@@ -145,6 +147,22 @@ class MovableSDKTests(unittest.TestCase):
         namespace = {'__file__': str(self.root / name)}
         exec(code, namespace)
         self.assertEqual(namespace['build_time_vars'], {'BINDIR': str(self.root / 'bin'), 'int': 42})
+
+    def test_bytecode_from_an_earlier_producer_gets_a_relative_filename(self):
+        source = self.root / 'lib/demo.py'
+        source.write_text('value = 42\n')
+        cache = Path(importlib.util.cache_from_source(str(source)))
+        py_compile.compile(str(source), dfile='/first/builder/lib/demo.py', doraise=True)
+        self.assertIn(b'/first/builder', cache.read_bytes())
+        name = cache.relative_to(self.root).as_posix()
+        def convert():
+            return _convert(self.root, Path('/installed'), cache, _prefix_pattern('/installed'),
+                            self.work / 'unused')
+        self.assertEqual(convert(), (name, False))
+        refresh_bytecode(self.root, [], {source}, only_changed=True, bytecode_root='.',
+                         indexed_paths=[source, cache])
+        self.assertNotIn(b'/first/builder', cache.read_bytes())
+        self.assertIsNone(convert())
 
     def test_executable_python_module_remains_importable_source(self):
         name = 'lib/python3.15/encodings/sample.py'

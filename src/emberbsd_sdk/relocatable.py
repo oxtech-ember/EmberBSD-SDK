@@ -141,7 +141,11 @@ def _convert(root, prefix, path, pattern, launcher):
     if not path.is_file() or name == MANIFEST:
         return None
     if path.suffix == '.pyc':
-        if os.fsencode(prefix) in path.read_bytes():
+        # Packages can carry co_filename from a builder older than this
+        # installation. Match its path suffix without loading foreign code.
+        data = path.read_bytes()
+        source = importlib.util.source_from_cache(name)
+        if os.fsencode(prefix) in data or b'/' + os.fsencode(source) in data:
             return name, False
         return None
     with path.open('rb') as stream:
