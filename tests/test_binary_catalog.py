@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,6 +22,10 @@ from emberbsd_sdk.jsonio import json_bytes
 
 
 class WithdrawalIndexTests(unittest.TestCase):
+    def test_host_prefix_is_optional_for_minimal_crypto_doubles(self):
+        from emberbsd_sdk.binary_release import _crypto_host_prefix
+        self.assertIsNone(_crypto_host_prefix(object()))
+
     def test_signed_withdrawal_index_loads_exact_hashes(self):
         from emberbsd_sdk.binary_release import _withdrawn_artifacts
         identity = 'netbsd-aarch64-0123456789abcdef01234567'
@@ -232,8 +237,50 @@ class BinaryReleaseTests(BinaryReleaseFixture):
             inspect_package(bad, None, forbidden_prefixes=[root])
         good = self.package('devel/other', payload=b'/build/private-other/library.c')
         inspect_package(good, None, forbidden_prefixes=[root])
+        boundary_sibling = self.package(
+            'devel/boundary-sibling', payload=b'x' * (1024 * 1024 - len(root)) + root.encode() + b'-old/file')
+        inspect_package(boundary_sibling, None, forbidden_prefixes=[root])
         with self.assertRaisesRegex(SDKError, 'absolute'):
             inspect_package(good, None, forbidden_prefixes=['relative'])
+
+    def test_target_usr_pkg_is_not_a_private_producer_prefix(self):
+        from emberbsd_sdk.binary_release import inspect_package
+        target = dict(arch='aarch64', triplet='aarch64--netbsd', abi='netbsd-11', runtime='libc++')
+        package = self.package('net/usr-pkg', payload=b'/usr/pkg/bin/application /usr/pkg/private-build/tool')
+        inspect_package(package, target)
+        with self.assertRaisesRegex(SDKError, 'producer path'):
+            inspect_package(package, target, forbidden_prefixes=['/usr/pkg'])
+        with self.assertRaisesRegex(SDKError, 'producer path'):
+            inspect_package(package, target, forbidden_prefixes=['/usr/pkg/private-build'])
+
+    def test_publication_prefixes_include_actual_roots_and_host_prefix(self):
+        from emberbsd_sdk.binary_release import _publication_prefixes
+        with patch('pathlib.Path.home', return_value=Path('/home/producer')):
+            prefixes = _publication_prefixes(
+                ['/explicit/private'], roots=['/srv/ports', '/usr/pkg'],
+                files=['/var/tmp/package.tgz'], host_prefix='/opt/emberbsd')
+        self.assertEqual(set(prefixes), {
+            '/explicit/private', '/srv/ports', '/opt/emberbsd',
+        })
+
+    def test_publication_prefixes_preserve_explicit_usr_pkg(self):
+        from emberbsd_sdk.binary_release import _publication_prefixes
+        prefixes = _publication_prefixes(['/usr/pkg'], roots=['/usr/pkg'], host_prefix='/opt/emberbsd')
+        self.assertIn('/usr/pkg', prefixes)
+
+    def test_archive_link_and_member_names_use_the_shared_prefix_scanner(self):
+        from emberbsd_sdk.binary_release import inspect_package
+        for kind, label in ((tarfile.SYMTYPE, 'symlink'), (tarfile.LNKTYPE, 'hardlink'),
+                            (tarfile.DIRTYPE, 'directory')):
+            with self.subTest(kind=label):
+                path = self.work / (label + '.tgz')
+                with tarfile.open(path, 'w') as archive:
+                    member = tarfile.TarInfo('entry')
+                    member.type = kind
+                    member.linkname = '/producer/work/source'
+                    archive.addfile(member)
+                with self.assertRaisesRegex(SDKError, 'package header contains'):
+                    inspect_package(path, None, forbidden_prefixes=['/producer/work'])
 
     def test_local_producer_home_is_checked_without_command_line_prefixes(self):
         from emberbsd_sdk.binary_release import inspect_package
@@ -510,6 +557,16 @@ class BinaryReleaseTests(BinaryReleaseFixture):
         from emberbsd_sdk.binary_release import inspect_package
         with self.assertRaisesRegex(SDKError, 'foreign host binary'):
             inspect_package(signed, repo['target'])
+
+    def test_signed_package_scan_includes_installed_host_prefix(self):
+        from emberbsd_sdk.binary_release import _publication_prefixes, inspect_package
+        raw = self.package('devel/path-leak', payload=b'producer=' +
+                           os.fsencode(self.crypto.prefix.bundle_root) + b'/bin/clang')
+        signed = self.work / 'path-leak-signed.tgz'
+        self.crypto.sign_package(raw, signed, self.leaf, self.ca.certificate)
+        forbidden = _publication_prefixes([], host_prefix=self.crypto.prefix.bundle_root)
+        with self.assertRaisesRegex(SDKError, 'producer path'):
+            inspect_package(signed, None, forbidden_prefixes=forbidden)
 
     def test_signed_extended_ar_filename_is_inspected_without_extraction(self):
         source = self.package('net/package-with-a-long-name', payload=b'odd payload')

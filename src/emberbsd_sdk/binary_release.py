@@ -90,9 +90,33 @@ def local_producer_prefixes(prefixes, inputs):
     home = Path.home()
     if home.is_absolute() and home != Path(home.anchor):
         resolved = home.resolve()
-        if resolved != Path(resolved.anchor) and any(Path(path).resolve().is_relative_to(resolved) for path in inputs):
+        if (resolved != Path(resolved.anchor) and resolved != Path('/usr/pkg') and
+                any(Path(path).resolve().is_relative_to(resolved) for path in inputs)):
             values.add(str(home))
     return sorted(values)
+
+
+def _publication_prefixes(prefixes, *, roots=(), files=(), host_prefix=None):
+    """Include actual publisher roots in package inspection."""
+    values = set(map(str, prefixes))
+    automatic = [Path(root).absolute() for root in roots]
+    if host_prefix is not None:
+        automatic.append(Path(host_prefix).absolute())
+    for path in automatic:
+        path = Path(os.path.normpath(str(path)))
+        # /usr/pkg is the shared package prefix, not a private producer root.
+        if path != Path('/') and path != Path('/usr/pkg'):
+            values.add(str(path))
+    return local_producer_prefixes(values, [*roots, *files, *([host_prefix] if host_prefix else [])])
+
+
+def _crypto_host_prefix(crypto):
+    """Return an SDK prefix when the publisher exposes one."""
+    value = getattr(getattr(crypto, 'prefix', None), 'bundle_root', None)
+    try:
+        return os.fspath(value) if value is not None else None
+    except TypeError:
+        return None
 
 
 def prefix_pattern(prefixes, *, streaming=False):
@@ -120,17 +144,25 @@ def _contains_member_path(stream, initial, pattern, overlap):
     tail = initial
     while True:
         chunk = stream.read(1024 * 1024)
-        data = tail + (chunk or b'\0')
+        data = tail + chunk
         if pattern.search(data):
             return True
         if not chunk:
-            return False
+            return bool(pattern.search(tail + b'\0'))
         tail = data[-overlap:]
 
 
-def _check_member_paths(stream, initial, pattern, overlap, name):
-    if _contains_member_path(stream, initial, pattern, overlap):
-        raise SDKError(f'package member contains a producer path: {name}')
+class _ProducerPathScanner:
+    """Scan file-tree entries and streamed package members with one matcher."""
+
+    def __init__(self, prefixes):
+        self.pattern, self.overlap = _producer_paths(prefixes)
+
+    def text(self, data):
+        return bool(self.pattern and self.pattern.search(data + b'\0'))
+
+    def stream(self, source, initial=b''):
+        return _contains_member_path(source, initial, self.pattern, self.overlap)
 
 
 def scan_prefix_paths(root, forbidden_prefixes, *, jobs=None):
@@ -147,8 +179,8 @@ def scan_prefix_paths(root, forbidden_prefixes, *, jobs=None):
             raise SDKError(f'expected a directory: {root}')
     except OSError as exc:
         raise SDKError(f'cannot inspect scan root {root}: {exc}') from exc
-    pattern, overlap = _producer_paths(forbidden_prefixes)
-    if pattern is None:
+    scanner = _ProducerPathScanner(forbidden_prefixes)
+    if scanner.pattern is None:
         return []
     workers = resolve_jobs(jobs)
 
@@ -167,12 +199,12 @@ def scan_prefix_paths(root, forbidden_prefixes, *, jobs=None):
             mode = path.lstat().st_mode
             if stat.S_ISLNK(mode):
                 target = os.fsencode(os.readlink(path))
-                return relative if pattern.search(target + b'\0') else None
+                return relative if scanner.text(target) else None
             if not stat.S_ISREG(mode):
                 return None
             stream, before = open_regular(path)
             with stream:
-                matched = _contains_member_path(stream, b'', pattern, overlap)
+                matched = scanner.stream(stream)
             verify_stable(path, before)
         except OSError as exc:
             raise SDKError(f'cannot read {relative}: {exc}') from exc
@@ -189,7 +221,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     Header checks catch foreign dynamic payloads. They do not replace the recipe's
     target linkage/ABI checks or inspect objects nested in static archives.
     """
-    pattern, overlap = _producer_paths(local_producer_prefixes(forbidden_prefixes, [path]))
+    prefixes = local_producer_prefixes(forbidden_prefixes, [path])
+    scanner = _ProducerPathScanner(prefixes)
     handle, before = open_regular(path)
     payload_size = 0
     contents_seen = False
@@ -197,7 +230,7 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
         with handle, tarfile.open(fileobj=_package_payload(handle), mode='r|*') as archive:
             for member in archive:
                 name = member.name.removeprefix('./')
-                if pattern and pattern.search(os.fsencode(name + '\0' + member.linkname) + b'\0'):
+                if scanner.text(os.fsencode(name + '\0' + member.linkname)):
                     raise SDKError(f'package header contains a producer path: {name}')
                 if require_native_relocation and name == '+CONTENTS':
                     if contents_seen or not member.isfile() or member.size > 8 * 1024 * 1024:
@@ -206,7 +239,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     from . import package_relocation
                     stream = archive.extractfile(member)
                     data = stream.read()
-                    _check_member_paths(stream, data, pattern, overlap, name)
+                    if scanner.stream(stream, data):
+                        raise SDKError(f'package member contains a producer path: {name}')
                     lines = data.decode('utf-8').splitlines()
                     independent = lines.count(package_relocation.INDEPENDENT)
                     markers = lines.count(package_relocation.MARKER)
@@ -245,7 +279,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                             if machine is None:
                                 raise SDKError('target binary inspection does not support this architecture yet')
                             parse_elf_header(header, label=name, machine=machine)
-                _check_member_paths(stream, initial, pattern, overlap, name)
+                if scanner.stream(stream, initial):
+                    raise SDKError(f'package member contains a producer path: {name}')
     except (tarfile.TarError, UnicodeError) as exc:
         raise SDKError(f'expected a pkg_tools producer archive: {path}: {exc}') from exc
     if require_native_relocation and not contents_seen:
@@ -577,7 +612,8 @@ def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
     if output.exists() or output.is_symlink():
         raise SDKError('release output already exists')
     previous, repositories, indexes = _snapshot(crypto, current, trust) if current else (None, {}, {})
-    forbidden_prefixes = local_producer_prefixes(forbidden_prefixes, [ports_root])
+    forbidden_prefixes = _publication_prefixes(
+        forbidden_prefixes, roots=[ports_root, output], host_prefix=_crypto_host_prefix(crypto))
     prepared = []
     for repo in spec['repositories']:
         old = repositories.get(repo['id'])

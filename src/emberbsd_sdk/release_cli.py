@@ -184,8 +184,11 @@ def main(argv=None):
             identity = crypto.issue_signer(_identity(args.root_directory), args.directory, days=args.days)
             print(f'Created release certificate: {identity.certificate}')
         elif args.command == 'sign-package':
-            from .binary_release import inspect_package
-            inspect_package(args.input, None, forbidden_prefixes=args.forbid_prefix)
+            from .binary_release import (_crypto_host_prefix, _publication_prefixes,
+                                         inspect_package)
+            forbidden = _publication_prefixes(
+                args.forbid_prefix, files=[args.input], host_prefix=_crypto_host_prefix(crypto))
+            inspect_package(args.input, None, forbidden_prefixes=forbidden)
             crypto.sign_package(args.input, args.output, _identity(args.signer_directory), args.trust_root)
             print(f'Signed package: {args.output}')
         elif args.command == 'verify-package':

@@ -85,11 +85,13 @@ If `BUILD_HOST` is present, record the host OS and machine type, such as
 `Darwin arm64`. The catalog checks these fields before it signs new packages.
 
 The release tool checks member names, links, metadata and uncompressed file
-bytes in one archive pass. It rejects paths to the local account home when
-that home contains the package input. Catalog composition also checks the
-home of a local Ports checkout. Pass `--forbid-prefix /work/producer` for
-each additional private build directory. Include the original build paths
-when you sign packages from another machine.
+bytes in one archive pass. It uses the SDK relocation scanner for signed
+and unsigned packages. Publication checks the selected host SDK, Ports
+checkout and publication directory. It also checks the account home when
+it contains a producer input. The target prefix `/usr/pkg` stays valid by
+default. Pass `--forbid-prefix /work/producer` for each additional build
+directory. Include the original paths when you sign packages from another
+machine. Explicit exclusions also apply to `/usr/pkg`.
 
 1. Projects runtime closures; build, tool and test edges stay out.
 2. Checks path/version/platform, licenses, sizes and archive DEPENDS against

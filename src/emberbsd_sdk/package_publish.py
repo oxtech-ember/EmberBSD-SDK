@@ -13,7 +13,8 @@ import tempfile
 import time
 
 from .binary_catalog import node_root, parse_catalog, runtime_projection
-from .binary_release import (compose, inspect_package, load_catalogs, local_producer_prefixes,
+from .binary_release import (compose, inspect_package, load_catalogs, _crypto_host_prefix,
+                             _publication_prefixes,
                              _matches, _newer_than, _statistics)
 from .errors import SDKError
 from .jsonio import json_bytes, read_json, write_json
@@ -290,7 +291,9 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
                 if any(Path(value).resolve().is_relative_to(path.resolve()) for path in (snapshot, output)):
                     raise SDKError('publication inputs must not be inside operation outputs')
                 inputs.append(value)
-        effective_prefixes = local_producer_prefixes(forbidden_prefixes, inputs)
+        effective_prefixes = _publication_prefixes(
+            forbidden_prefixes, roots=[ports_root, workdir], files=inputs[1:],
+            host_prefix=_crypto_host_prefix(crypto))
         request = dict(schema='emberbsd.package-publication.v1', build=spec,
                        ports_root=str(Path(ports_root).absolute()), prefix=prefix,
                        checksums=checksums or {})
