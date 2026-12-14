@@ -62,7 +62,8 @@ class RealControllerTests(unittest.TestCase):
         (self.sdk / 'src').symlink_to(ROOT / 'src', target_is_directory=True)
         for name in ('resolve-jobs.py', 'prefix-lock.py', 'link-launcher.py'):
             (self.sdk / 'scripts' / name).symlink_to(ROOT / 'scripts' / name)
-        for path in ('pkgsrc/pkgtools/pkg_install', 'pkgsrc/x11/app', 'state', 'packages/All', 'bin', 'pkgdb'):
+        for path in ('pkgsrc/pkgtools/pkg_install', 'pkgsrc/x11/app', 'state', 'packages/All',
+                     'bin', 'pkgdb', 'host-pkgdb'):
             (self.fix / path).mkdir(parents=True)
         (self.fix / 'pkgsrc/x11/app/Makefile').write_text('# fixture\n')
         (self.fix / 'make.conf').write_text('')
@@ -136,8 +137,10 @@ if [ -n "$vars" ]; then
             EMBERBSD_SDK_SOURCE) echo "$SDK_SOURCE" ;;
             NATIVE_PKG_ADD_CMD) echo /bin/true ;;
             PKG_INFO) echo "$FIXTURE/bin/pkg_info" ;;
+            HOST_PKG_INFO) echo "$FIXTURE/bin/pkg_info -K $FIXTURE/host-pkgdb" ;;
             CROSSTARGETSETTINGS) echo OPSYS=NetBSD ;;
-            _PKG_DBDIR|_HOST_PKG_DBDIR) echo "$FIXTURE/pkgdb" ;;
+            _PKG_DBDIR) echo "$FIXTURE/pkgdb" ;;
+            _HOST_PKG_DBDIR) echo "$FIXTURE/host-pkgdb" ;;
             PACKAGES) echo "$FIXTURE/packages" ;;
             PKGNAME) echo app-9 ;;
             WRKDIR) echo "$FIXTURE/work/app" ;;
