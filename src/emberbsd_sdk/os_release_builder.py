@@ -88,7 +88,7 @@ def gettext_libtool_command(paths, git, target, jobs, compiler_family, host_fami
                '--compiler', paths['compiler'], '--os-tools', paths['tools'],
                '--sysroot', os.path.join(paths['destination'], 'dest'),
                '--output', os.path.join(paths['tools'], 'gettext-libtool'),
-               '--work-parent', paths['objects'], '--lock-directory', os.path.dirname(paths['host-prefix']),
+               '--work-parent', paths['objects'],
                '--git', git, '--target', target,
                '--jobs', jobs, '--compiler-family', compiler_family,
                '--host-compiler-family', host_family,

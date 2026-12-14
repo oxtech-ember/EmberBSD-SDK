@@ -151,7 +151,8 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         self.assertIn('/sdk/ports/profiles/common-build-tools/cross/prepare-libtool.py', command)
         self.assertEqual(command[command.index('--sysroot') + 1], '/sdk/destination/dest')
         self.assertEqual(command[command.index('--output') + 1], '/sdk/tools/gettext-libtool')
-        self.assertEqual(command[command.index('--lock-directory') + 1], '/sdk')
+        # The producer locks the prefix in its own lock directory.
+        self.assertNotIn('--lock-directory', command)
         self.assertEqual(command[command.index('--runtime-stage') + 1], '/sdk/llvm-runtime-stage')
         self.assertEqual(command[command.index('--runtime-base') + 1], '/sdk/llvm-runtime-base')
 
