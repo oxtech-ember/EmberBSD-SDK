@@ -72,6 +72,8 @@ def app_command(argv=None, *, default_config=None):
         if argv[offset+1:] in ([], ['--help'], ['-h']):
             app_cli._parser().print_help()
             return 0
+        if len(argv) == offset + 3 and argv[-1] in ('--help', '-h'):
+            app_cli._parser().parse_args(argv[offset+1:])
         select = argparse.ArgumentParser(prog='ember-sdk')
         select.add_argument('--config', type=Path, required=default_config is None)
         cfg = select.parse_args(argv[:offset]).config

@@ -74,6 +74,10 @@ printf '%s\\n' "$mode $roots $state" >> "$CALL_LOG"
 cp "$roots" "$ROOT_CAPTURE.$mode"
 case "$mode" in
     selected-order|selected-build)
+        if [ "$mode" = selected-build ] && [ "$roots" = "$state/order" ]; then
+            printf '%s\\n' build-saved >> "$CONTROLLER_OUTPUT"
+            exit 0
+        fi
         mkdir -p "$state"
         printf '%s\\n' 'Target: NetBSD aarch64 (aarch64--netbsd)' \\
             'Selected roots: 3' 'Dependency closure: 3 packages (2 target, 1 native)'
@@ -82,9 +86,6 @@ case "$mode" in
         if [ "$mode" = selected-build ]; then
             printf '%s\\n' build-started >> "$CONTROLLER_OUTPUT"
         fi
-        ;;
-    build)
-        printf '%s\\n' build-saved >> "$CONTROLLER_OUTPUT"
         ;;
     *) exit 2 ;;
 esac
@@ -225,6 +226,9 @@ exit 2
                          [os.fspath(self.prefix / 'bin')] * 2)
 
     def test_saved_graph_build_does_not_reorder(self):
+        self.state.mkdir(exist_ok=True)
+        order = self.state / 'order'
+        order.write_text('lang/tool@native\n')
         output = StringIO()
         native = SelectedHostPrefix(self.bmake, self.shell)
         arguments = ['--ports-root', os.fspath(self.ports), 'build',
@@ -233,9 +237,10 @@ exit 2
         with mock.patch.dict(os.environ, self.env, clear=True), \
                 mock.patch.object(package_selection, 'load_host_prefix', return_value=native), \
                 redirect_stdout(output), redirect_stderr(output):
-            status = package_selection.main(arguments, controller_mode='build')
+            status = package_selection.main(arguments, saved_order=True)
         self.assertEqual(status, 0, output.getvalue())
-        self.assertEqual([line.split()[0] for line in self.calls.read_text().splitlines()], ['build'])
+        self.assertEqual([line.split()[0] for line in self.calls.read_text().splitlines()], ['selected-build'])
+        self.assertEqual(order.read_text(), 'lang/tool@native\n')
         self.assertIn('build-saved', self.controller_output.read_text())
 
     def test_bmake_must_match_selected_native_prefix(self):

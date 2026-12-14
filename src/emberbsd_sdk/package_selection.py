@@ -227,23 +227,26 @@ def launch_recorded(argv, env, record, stdout=None):
 
 
 def _run_controller(ports_root, state, native, roots, command, build_environment, *,
-                    stdout=None, controller_ready=None):
-    tmp_root = Path(os.environ.get("TMPDIR") or state.parent)
-    if not tmp_root.is_absolute():
-        raise ValueError("TMPDIR must be absolute when set")
+                    stdout=None, controller_ready=None, saved_order=False):
     state = state.resolve()
-    tmp_root = tmp_root.resolve()
-    if tmp_root == state or tmp_root.is_relative_to(state):
-        raise ValueError("TMPDIR must be outside --state")
-    tmp_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", prefix="emberbsd-package-roots-",
-            dir=tmp_root, delete=False) as stream:
-        roots_path = Path(stream.name)
-        stream.write("\n".join(roots) + "\n")
+    if saved_order:
+        roots_path = state / "order"
+        if command != "selected-build" or roots_path.is_symlink() or not roots_path.is_file():
+            raise ValueError("a saved build requires a regular STATE/order")
+    else:
+        tmp_root = Path(os.environ.get("TMPDIR") or state.parent)
+        if not tmp_root.is_absolute():
+            raise ValueError("TMPDIR must be absolute when set")
+        tmp_root = tmp_root.resolve()
+        if tmp_root == state or tmp_root.is_relative_to(state):
+            raise ValueError("TMPDIR must be outside --state")
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", prefix="emberbsd-package-roots-",
+                dir=tmp_root, delete=False) as stream:
+            roots_path = Path(stream.name)
+            stream.write("\n".join(roots) + "\n")
     try:
-        if roots_path.is_relative_to(state):
-            raise ValueError("temporary selected roots file must be outside --state")
         shell = native.tool("sh")
         environment = dict(build_environment)
         environment["CROSS_BULK_SHELL"] = shell
@@ -281,10 +284,11 @@ def _run_controller(ports_root, state, native, roots, command, build_environment
         # cancellation requested by our caller.
         return 128 + forwarded[0] if forwarded else status
     finally:
-        roots_path.unlink(missing_ok=True)
+        if not saved_order:
+            roots_path.unlink(missing_ok=True)
 
 
-def main(argv=None, *, controller_stdout=None, controller_mode=None, controller_ready=None):
+def main(argv=None, *, controller_stdout=None, saved_order=False, controller_ready=None):
     args = _parser().parse_args(argv)
     try:
         ports_root = args.ports_root.resolve(strict=True)
@@ -315,17 +319,12 @@ def main(argv=None, *, controller_stdout=None, controller_mode=None, controller_
         )
         print("Sets: " + (", ".join(args.sets) if args.sets else "none"))
         print("Roots: " + (", ".join(roots) if roots else "none"), flush=True)
-        # `build` reads the saved order and edges. `selected-build` orders the
-        # roots it is given, which drops target-fed settings when those roots
-        # are only the ready native wave.
-        if controller_mode is None:
-            mode = "selected-order" if args.command == "plan" else "selected-build"
-        elif controller_mode == "build" and args.command == "build":
-            mode = "build"
-        else:
-            raise ValueError("unsupported controller mode")
+        # A private schedule keeps the full edges. Reordering only the
+        # ready roots would lose settings for native tools used by targets.
+        mode = "selected-order" if args.command == "plan" else "selected-build"
         status = _run_controller(ports_root, state, native, roots, mode, build_environment,
-                                 stdout=controller_stdout, controller_ready=controller_ready)
+                                 stdout=controller_stdout, controller_ready=controller_ready,
+                                 saved_order=saved_order)
         if status:
             return status
         if args.command == "build":

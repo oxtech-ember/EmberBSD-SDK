@@ -227,7 +227,7 @@ class LanguageApplications(TemporaryCase):
             self.assertIn('3', argv)
         self.assertIn('-c', calls[1][0])
 
-    def test_vendor_publishes_atomically_and_refuses_existing_user_data(self):
+    def test_vendor_refresh_preserves_the_previous_tree(self):
         self.write('source/Cargo.toml', '[package]\nname="hello-world"\n')
         self.write('source/Cargo.lock', 'version = 4\n')
         self.write('host/bin/cargo', b'', 0o755)
@@ -248,10 +248,35 @@ class LanguageApplications(TemporaryCase):
         self.assertIn('--locked', calls[0])
         sentinel = result / 'keep.txt'
         sentinel.write_text('user data')
+        with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/cargo'), \
+                patch.object(app_languages, '_run', side_effect=run):
+            previous = self.source / '.ember-build/vendor.previous'
+            app_languages.vendor('cargo', self.project, self.source, self.host, self.env, ())
+            self.assertEqual((previous / 'keep.txt').read_text(), 'user data')
+            self.assertFalse(sentinel.exists())
+            self.assertTrue((result / 'serde/lib.rs').is_file())
+            sentinel.write_text('next')
+            app_languages.vendor('cargo', self.project, self.source, self.host, self.env, ())
+            self.assertEqual((previous / 'keep.txt').read_text(), 'next')
+
+    def test_vendor_clears_the_last_dependency_after_a_successful_fetch(self):
+        self.write('source/Cargo.toml', '[package]\nname="hello-world"\n')
+        self.write('source/Cargo.lock', 'version = 4\n')
+        self.write('source/vendor/stale/lib.rs', '// old')
+        with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/cargo'), \
+                patch.object(app_languages, '_run'):
+            result = app_languages.vendor('cargo', self.project, self.source, self.host,
+                                          self.env, ())
+        self.assertEqual(list(result.iterdir()), [])
+        self.assertTrue((self.source / '.ember-build/vendor.previous/stale/lib.rs').is_file())
+
+    def test_vendor_rejects_a_directory_link_before_fetch(self):
+        self.write('source/Cargo.toml', '[package]\n')
+        self.write('source/Cargo.lock', 'version = 4\n')
+        (self.source / 'vendor').symlink_to(self.root)
         with patch.object(app_languages, '_host_tool', side_effect=AssertionError):
-            with self.assertRaisesRegex(SDKError, 'already exists'):
+            with self.assertRaisesRegex(SDKError, 'real project directory'):
                 app_languages.vendor('cargo', self.project, self.source, self.host, self.env, ())
-        self.assertEqual(sentinel.read_text(), 'user data')
 
     def test_vendor_discards_partial_fetch(self):
         self.write('source/Cargo.toml', '[package]\nname="hello-world"\n')
@@ -262,7 +287,34 @@ class LanguageApplications(TemporaryCase):
             with self.assertRaisesRegex(RuntimeError, 'fetch failed'):
                 app_languages.vendor('cargo', self.project, self.source, self.host, self.env, ())
         self.assertFalse((self.source / 'vendor').exists())
-        self.assertFalse(any(p.name.startswith('.ember-vendor-') for p in self.root.iterdir()))
+        self.assertFalse(list((self.source / '.ember-build').glob('.ember-vendor-*')))
+
+    def test_go_refresh_keeps_previous_vendor_and_original_checksums_on_error(self):
+        self.write('source/go.mod', 'module example.org/hello\n')
+        original = self.write('source/go.sum', 'locked\n')
+        existing = self.write('source/vendor/keep', 'working')
+
+        def change_sum(argv, **kwargs):
+            Path(argv[argv.index('-modfile') + 1]).with_suffix('.sum').write_text('new\n')
+
+        with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/go'), \
+                patch.object(app_languages, '_run', side_effect=change_sum):
+            with self.assertRaisesRegex(SDKError, 'Go changed go.sum'):
+                app_languages.vendor('go', self.project, self.source, self.host, self.env, ())
+        self.assertEqual(original.read_text(), 'locked\n')
+        self.assertEqual(existing.read_text(), 'working')
+        self.assertFalse(list((self.source / '.ember-build').glob('.ember-vendor-*')))
+
+    def test_vendor_rolls_back_if_it_cannot_publish_the_previous_tree(self):
+        self.write('source/go.mod', 'module example.org/hello\n')
+        existing = self.write('source/vendor/keep', 'working')
+        with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/go'), \
+                patch.object(app_languages, '_run'), \
+                patch.object(app_languages, 'publish_directory_noreplace', side_effect=OSError):
+            with self.assertRaises(OSError):
+                app_languages.vendor('go', self.project, self.source, self.host, self.env, ())
+        self.assertEqual(existing.read_text(), 'working')
+        self.assertFalse(list((self.source / '.ember-build').glob('.ember-vendor-*')))
 
     def test_go_vendor_uses_sdk_tool_and_keeps_lock_files_unchanged(self):
         mod = self.write('source/go.mod', 'module example.invalid/hello\ngo 1.23.0\n')
@@ -272,10 +324,15 @@ class LanguageApplications(TemporaryCase):
 
         def run(argv, *, source, env, descriptors):
             calls.append((list(map(str, argv)), env))
-            self.assertEqual((Path(source) / 'go.mod').read_bytes(), mod.read_bytes())
-            self.assertEqual((Path(source) / 'go.sum').read_bytes(), sums.read_bytes())
-            (Path(source) / 'vendor/example.invalid/lib').mkdir(parents=True)
-            (Path(source) / 'vendor/example.invalid/lib/lib.go').write_text('package lib')
+            self.assertEqual(source, self.source)
+            staged = Path(argv[argv.index('-modfile') + 1])
+            self.assertNotEqual(staged, mod)
+            self.assertEqual(staged.read_bytes(), mod.read_bytes())
+            self.assertEqual(staged.with_suffix('.sum').read_bytes(), sums.read_bytes())
+            out = Path(argv[argv.index('-o') + 1])
+            self.assertNotEqual(out, self.source / 'vendor')
+            (out / 'example.invalid/lib').mkdir(parents=True)
+            (out / 'example.invalid/lib/lib.go').write_text('package lib')
 
         with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/go'), \
                 patch.object(app_languages, '_run', side_effect=run):

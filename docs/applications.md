@@ -64,9 +64,18 @@ Keep this step outside the edit loop.
 For Cargo or Go, install the SDK language tools first.
 Run `ember-sdk app vendor` from the project root with network access.
 Use a current `Cargo.lock` or `go.mod` and `go.sum`.
-The command stages dependencies and installs them in a new `vendor/` directory.
-It preserves an existing directory. Move it aside before you refresh the dependencies.
-Review the result before you discard the previous version. Builds and tests run offline.
+Check `ember-sdk app vendor --help` for refresh support. Client 0.29 requires
+an absent `vendor/`. Move it aside first or use the current SDK checkout with
+`python3.15 /path/to/EmberBSD-SDK/scripts/packages.py --config /path/to/client.json app vendor`.
+Run the same command after you change dependencies. The SDK prepares a new tree
+and swaps it with `vendor/` only after the tool succeeds. Use a real directory.
+The SDK keeps **one** previous tree in `.ember-build/vendor.previous` until the next refresh.
+Keep your own changes in source control. A failed fetch keeps the active tree.
+
+Go reads the original project, including relative module replacements.
+Only `go.mod` and `go.sum` are copied for the resolver. If Go changes either file,
+update the lock data before you retry. Cargo uses `--locked`.
+Builds and tests use local dependencies and wait for any active refresh.
 
 ## Package Python resources
 
@@ -118,6 +127,10 @@ ember-sdk app symbolize 0x201234
 
 Use `--device user@board.local` to override the destination.
 [SSH transport](app-device.md) reuses the connection and sends changed blocks when possible.
-Resolve ELF addresses locally with the matching debug build.
-The SDK has no `app debug` command. The Ports GDB package disables `gdbserver`.
-The SDK does not provide interactive debugging on the device.
+## Diagnose a device failure
+
+Use `app run` to reproduce the failure. Keep the exact ELF file and debug symbols.
+Pass the reported addresses to `app symbolize` before you rebuild the executable.
+This resolves addresses locally. The supported workflow ends at symbolization.
+Interactive debugging on the board is outside the SDK scope.
+There is no `app debug` command. The Ports GDB recipe disables `gdbserver`.

@@ -49,7 +49,8 @@ It waits up to 30 seconds for another cache operation and releases the lock befo
 The kernel releases the lock when the holder exits. An old owner record does not block a new run.
 Leave the lock directory in place.
 
-Use `symbolize` to resolve addresses against the local executable and its
+For [device diagnostics](applications.md#diagnose-a-device-failure), use the SSH output and
+the matching local ELF file. Use `symbolize` to resolve addresses against the executable and its
 debugging symbols:
 
 ```python

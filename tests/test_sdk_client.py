@@ -873,7 +873,7 @@ class ClientTests(unittest.TestCase):
         call_log = self.root / 'wave-calls.jsonl'
         call_log.unlink(missing_ok=True)
 
-        def source(config, roots, command, binaries=(), controller_mode=None):
+        def source(config, roots, command, binaries=(), saved_order=False):
             private = Path(config['source']['state'])
             self.assertTrue((state / 'build.lock').is_dir())
             self.assertEqual((state / 'build.lock' / 'pid').read_text().strip(), str(os.getpid()))
@@ -886,7 +886,7 @@ class ClientTests(unittest.TestCase):
             with self.assertRaisesRegex(SDKError, 'writer is busy'):
                 with directory_lock(state / 'build.lock'):
                     pass
-            record = [list(roots), command, controller_mode,
+            record = [list(roots), command, saved_order,
                       (private / 'order').read_text(), (private / 'edges').read_text()]
             with call_log.open('a') as stream:
                 stream.write(json.dumps(record) + '\n')
@@ -985,7 +985,7 @@ class ClientTests(unittest.TestCase):
                 lambda: (*self._channel([]), 'same'), installed={'libtool-base-2'}, build=build,
                 installed_targets={'app-1'})
         self.assertEqual([call[0] for call in calls], [[app]])
-        self.assertTrue(all(call[1] == 'build' and call[2] == 'build' for call in calls))
+        self.assertTrue(all(call[1] == 'build' and call[2] is True for call in calls))
         self.assertIn(f'{tool} {app}', calls[0][4])
         self.assertEqual(calls[0][3].split(), [app])
         self.assertEqual(self.store.calls, [])
@@ -1013,7 +1013,7 @@ class ClientTests(unittest.TestCase):
             lambda: (*self._channel([]), 'same'))
         self.assertEqual(len(calls), 1)
         self.assertEqual(set(calls[0][0]), {lib, tool})
-        self.assertEqual(calls[0][2], 'build')
+        self.assertIs(calls[0][2], True)
 
     def test_source_graph_is_handed_to_ports_once_without_catalog_refresh(self):
         from unittest.mock import Mock
@@ -1039,7 +1039,6 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(arguments, ['--ports-root', self.cfg['source']['ports_root'], 'build',
                 '--host-prefix', self.cfg['host_prefix'], '--state', self.cfg['source']['state'],
                 '--package', roots[0], '--package', roots[1]])
-            self.assertEqual(os.environ['CROSS_BULK_INSTALL_LEAVES'], 'yes')
             self.assertEqual(os.environ['CROSS_BULK_RELEASE_URL'],
                              'https://mirror.example/base/device/releases')
             return 0
@@ -1077,7 +1076,7 @@ class ClientTests(unittest.TestCase):
         plan = dict(roots=[lib, app], build_roots=[lib, app], packages=[],
                     source_packages={lib: 'lib-1', app: 'app-1'}, download_size=0, unpacked_size=0)
 
-        def source(config, roots, command, binaries=(), controller_mode=None):
+        def source(config, roots, command, binaries=(), saved_order=False):
             private = Path(config['source']['state'])
             self.assertEqual(roots, [lib, app])
             self.assertEqual((private / 'order').read_text().split(), [lib, app])
@@ -1205,9 +1204,9 @@ printf '%s\\n' 'start devel/lib@native' >> "$state/progress"
 """)
         script.chmod(0o755)
 
-        def source(config, roots, command, binaries=(), controller_mode=None):
+        def source(config, roots, command, binaries=(), saved_order=False):
             private = Path(config['source']['state'])
-            self.assertEqual((roots, command, controller_mode), ([lib], 'build', 'build'))
+            self.assertEqual((roots, command, saved_order), ([lib], 'build', True))
             self.assertFalse((private / 'failed').is_symlink())
             self.assertTrue((state / 'build.lock').is_dir())
             self.assertEqual((state / 'order').stat().st_ino, inode)

@@ -967,6 +967,27 @@ def _private_schedule(real_state, ready):
     return private
 
 
+def _merge_reuse(real_state, private, wave):
+    # Ports starts each run with empty reports. Copy back only observations
+    # made by this controller. A stopped worker may never reach some roots.
+    reports = {}
+    for name in ('reuse', 'reuse-misses'):
+        for path in (private / name, real_state / name):
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise SDKError(f'Ports receipt is not a regular file: {path}')
+        reports[name] = [row for row in _read_text(private / name).splitlines()
+                         if _row_root(row) in wave]
+    seen = {_row_root(row) for rows in reports.values() for row in rows}
+    if not seen:
+        return
+    for name, rows in reports.items():
+        before = _read_text(real_state / name)
+        keep = [row for row in before.splitlines() if _row_root(row) not in seen]
+        updated = ''.join(row + '\n' for row in keep + rows)
+        if updated != before or not (real_state / name).exists():
+            _durable_write(real_state, name, updated.encode())
+
+
 def _merge_receipts(real_state, private, before, planned=None):
     receipts = {}
     collected = {}
@@ -974,6 +995,7 @@ def _merge_receipts(real_state, private, before, planned=None):
     # Ports replaces archive rows by root, including withdrawal before a retry.
     # Transfer the selected roots under the existing state lock on exit or recovery.
     wave = set(_read_text(private / 'order').splitlines())
+    _merge_reuse(real_state, private, wave)
     for name in _ARCHIVE_RECEIPTS:
         source, target = private / name, real_state / name
         if not wave or (not source.exists() and not source.is_symlink()):
@@ -1416,7 +1438,7 @@ def _run_build(message, real_state, persist_seen):
                 binaries = [tuple(item) for item in message.get('binaries') or ()]
                 ready_hook = _CONTROLLER_READY.set(_remember_controller(lock, private))
                 try:
-                    run_source(wave, ready, 'build', binaries=binaries, controller_mode='build')
+                    run_source(wave, ready, 'build', binaries=binaries, saved_order=True)
                 finally:
                     _CONTROLLER_READY.reset(ready_hook)
             else:

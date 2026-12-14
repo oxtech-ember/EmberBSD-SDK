@@ -14,7 +14,7 @@ import zipfile
 
 from . import elf, paths
 from .errors import SDKError
-from .publication import publish_directory_noreplace
+from .publication import exchange_directories, publish_directory_noreplace
 from .targets import target_definition
 
 _BACKENDS = ('python', 'cargo', 'go')
@@ -217,48 +217,73 @@ def vendor(backend: str, project: dict, source: Path, host: Path, env: dict,
     if backend == 'cargo' and not (source / 'Cargo.lock').is_file():
         raise SDKError('Cargo application requires Cargo.lock')
     destination = source / 'vendor'
+    existing = None
     if os.path.lexists(destination):
-        raise SDKError('vendor/ already exists; move it yourself before fetching dependencies')
+        if destination.is_symlink() or not destination.is_dir():
+            raise SDKError('vendor/ must be a real project directory')
+        existing = paths.stable_identity(destination.stat())
     cache = source / '.ember-build'
     if cache.is_symlink():
         raise SDKError('the application build directory must be local to this project')
     cache.mkdir(exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.ember-vendor-', dir=cache))
-    project_copy = stage / 'project'
+    output = stage / 'vendor'
+    cleanup = True
     try:
         if backend == 'cargo':
             tool = _host_tool(host, 'cargo')
-            output = stage / 'vendor'
             cargo_env = dict(env, CARGO_HOME=str(cache / 'cargo-home'),
                              CARGO_NET_OFFLINE='false', CARGO_TARGET_OFFLINE='false')
             _run([tool, 'vendor', '--locked', '--manifest-path', manifest,
                   '--versioned-dirs', output], source=source, env=cargo_env, descriptors=descriptors)
         else:
             tool = _host_tool(host, 'go')
-            def ignored(directory, names):
-                return [name for name in names if name in _SKIP_DIRS or
-                        name in ('.env', '.env.local') or name == 'vendor']
-            shutil.copytree(source, project_copy, ignore=ignored, symlinks=True)
+            # Resolve imports and relative replacements from the original
+            # project. Go can write only the staged copies of the lock data.
+            for name in ('go.mod', 'go.sum'):
+                if (source / name).is_file():
+                    shutil.copyfile(source / name, stage / name)
             go_env = dict(env, GOPROXY=os.environ.get('GOPROXY', 'https://proxy.golang.org,direct'),
                           GOSUMDB=os.environ.get('GOSUMDB', 'sum.golang.org'),
                           GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='',
                           GOMODCACHE=str(cache / 'go-mod-cache'))
-            _run([tool, 'mod', 'vendor'], source=project_copy, env=go_env, descriptors=descriptors)
+            _run([tool, 'mod', 'vendor', '-modfile', stage / 'go.mod', '-o', output],
+                 source=source, env=go_env, descriptors=descriptors)
             for name in ('go.mod', 'go.sum'):
                 original = source / name
-                copied = project_copy / name
+                copied = stage / name
                 if original.exists() != copied.exists() or (original.exists() and
                         original.read_bytes() != copied.read_bytes()):
                     raise SDKError(f'Go changed {name}; update the lock data before vendoring')
-            output = project_copy / 'vendor'
+        # Both tools can succeed without output after the last dependency is removed.
+        if not os.path.lexists(output):
+            output.mkdir()
         if not output.is_dir() or output.is_symlink():
             raise SDKError('dependency tool did not produce a vendor directory')
-        if os.path.lexists(destination):
-            raise SDKError('vendor/ appeared during dependency fetch; preserved it')
-        publish_directory_noreplace(output, destination)
+        if existing is None:
+            publish_directory_noreplace(output, destination)
+        else:
+            if destination.is_symlink() or paths.stable_identity(destination.stat()) != existing:
+                raise SDKError('vendor/ changed during dependency fetch')
+            previous = cache / 'vendor.previous'
+            if os.path.lexists(previous) and (previous.is_symlink() or not previous.is_dir()):
+                raise SDKError('vendor.previous must be a real directory')
+            exchange_directories(output, destination)
+            try:
+                if os.path.lexists(previous):
+                    exchange_directories(output, previous)
+                else:
+                    publish_directory_noreplace(output, previous)
+            except BaseException:
+                # Preserve the last working tree even if rollback fails.
+                cleanup = False
+                exchange_directories(output, destination)
+                cleanup = True
+                raise
         return destination
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        if cleanup:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def _cargo_target(target):

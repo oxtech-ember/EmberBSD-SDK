@@ -3,6 +3,7 @@
 """Build an application with an installed SDK. Use deps for SDK tools and vendor for modules."""
 
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import re
@@ -261,7 +262,9 @@ def _parser():
     init.add_argument('--backend', choices=tuple(BACKENDS), help='default: detect project or create CMake')
     init.add_argument('--package', action='append', default=[])
     actions.add_parser('deps', help='install the selected SDK components and packages')
-    actions.add_parser('vendor', help='fetch locked Cargo or Go dependencies into vendor/')
+    actions.add_parser('vendor', help='refresh locked Cargo or Go dependencies in vendor/',
+                       description='Refresh vendor/ from locked Cargo or Go dependencies. '
+                                   'Keep one previous tree in .ember-build/vendor.previous.')
     for action in ('build', 'run', 'test', 'release'):
         p = actions.add_parser(action)
         p.add_argument('--jobs', '-j')
@@ -284,14 +287,6 @@ def main(config, argv):
     project = _project(jsonio.read_json(manifest))
     if args.action == 'deps':
         return _deps(config, project)
-    if args.action == 'vendor':
-        from . import app_languages
-        host, root, repos, db = _selection(config, project['target'])
-        with prefix_lock.reading(sorted({db, *(path for _, path in repos)})) as descriptors:
-            directory = app_languages.vendor(project['backend'], project, source, host,
-                                               app_cmake.environment(host, root), descriptors)
-        print(directory)
-        return 0
     target = project['target']
     host, root, repos, db = _selection(config, target)
     base = source / BUILD
@@ -299,13 +294,24 @@ def main(config, argv):
     work = base / target / (mode if project['backend'] == 'cmake' else project['backend'] + '-' + mode)
     if any(p.is_symlink() for p in (base, work.parent, work)):
         raise SDKError('the application build directory must be local to this project')
-    work.mkdir(parents=True, exist_ok=True)
+    base.mkdir(exist_ok=True)
     if not (base / '.gitignore').exists():
         try:
             with (base / '.gitignore').open('x') as stream:
                 stream.write('*\n')
         except FileExistsError:
             pass
+    modules = project['backend'] in ('cargo', 'go')
+    vendor_lock = ContextLocks([str(source / 'vendor')], str(base),
+                               shared=args.action != 'vendor', wait=True) if modules else nullcontext()
+    if args.action == 'vendor':
+        from . import app_languages
+        with prefix_lock.reading(sorted({db, *(path for _, path in repos)})) as descriptors, vendor_lock:
+            directory = app_languages.vendor(project['backend'], project, source, host,
+                                               app_cmake.environment(host, root), descriptors)
+        print(directory)
+        return 0
+    work.mkdir(parents=True, exist_ok=True)
     with ContextLocks([str(work)], str(work), wait=True):
         if args.action == 'symbolize':
             if project['backend'] == 'python':
@@ -317,7 +323,8 @@ def main(config, argv):
             if not device:
                 raise SDKError('select --device or set EMBERBSD_DEVICE')
         with prefix_lock.reading(sorted({db, *(path for _, path in repos)})) as descriptors:
-            executable = _build(config, project, source, work, args, host, root, repos, descriptors)
+            with vendor_lock:
+                executable = _build(config, project, source, work, args, host, root, repos, descriptors)
             if args.action in ('release', 'run') and project['backend'] != 'python':
                 from .elf import read_elf_header
                 header = read_elf_header(str(executable), machine=target_definition(target)['elf'])

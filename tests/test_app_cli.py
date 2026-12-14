@@ -212,3 +212,7 @@ class Applications(TemporaryCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('symbolize', result.stdout)
             self.assertNotIn('debug', result.stdout)
+            result = subprocess.run([sys.executable, '-IBS', entry, '--config', 'missing', 'app', 'vendor', '--help'],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('.ember-build/vendor.previous', result.stdout)

@@ -2,8 +2,9 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Cross-bulk ownership around one source wave.
 
-The controller is the reviewed Ports script, blob e4eac7cbbb1b48b3282ef834a84dc87965f251ba,
-with a bmake stub. It is not a reimplementation of the scheduler.
+The controller and its supervisor are copied from EmberBSD-Ports. Exact
+Git blob IDs below pin their source, with a bmake stub for package actions.
+This fixture does not reimplement the scheduler.
 """
 
 import contextvars
@@ -35,10 +36,20 @@ from emberbsd_sdk.source_wave import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PORTS = ROOT / 'tests' / 'fixtures' / 'ports-e4eac7c'
+PORTS = ROOT / 'tests' / 'fixtures' / 'ports-b5f357fbc'
 SCRIPT = PORTS / 'scripts' / 'cross-bulk.sh'
-BLOB = 'e4eac7cbbb1b48b3282ef834a84dc87965f251ba'
-SUPERVISOR_BLOB = '1e8b37e4d0d98fcceb9aaed75bc2b047083baa43'
+PINNED_BLOBS = {
+    'cross-bulk.sh': '905e0b36fa375217232b8009c67f5db09242fe43',
+    'stage-context-supervisor.py': '47475da4b80e6c3489597cb5d542582bb98176c3',
+    'cross-bulk-inputs.py': 'bfa7d19a9f807d89ae60a633875bf4424f4392ab',
+    'cross-bulk-workdir.py': 'bb87262863e2f445b1ebc7f20bf542b9b5c93cc9',
+    'cross-bulk-archive.py': '2bf0906965f1e17ca03cf60d5b306d23ea984492',
+    'cross-bulk-worker.py': '795fff8c27cd4e6d1288aad6b54beab20a801aa4',
+    'cross-bulk-package-receipt.py': '8bbacd990ff0bfe70f65bfb25a983466b34ea6a4',
+    'cross-bulk-pending-archive.py': 'af0b1d76acab5884f50353f14a65048250c47cde',
+    'native-package-current.sh': '072c10fa00e582005373400ad00779978fc742f4',
+    'stage-local-configure-preserve.py': '6ef60d012fdee94246228ba4e73e03e55ae5ec0d',
+}
 
 
 def _blob(path):
@@ -123,6 +134,11 @@ if [ -n "$vars" ]; then
         case "$name" in
             EMBERBSD_HOST_PYTHON) echo "$HOST_PYTHON" ;;
             EMBERBSD_SDK_SOURCE) echo "$SDK_SOURCE" ;;
+            NATIVE_PKG_ADD_CMD) echo /bin/true ;;
+            PKG_INFO) echo "$FIXTURE/bin/pkg_info" ;;
+            CROSSTARGETSETTINGS) echo OPSYS=NetBSD ;;
+            _PKG_DBDIR|_HOST_PKG_DBDIR) echo "$FIXTURE/pkgdb" ;;
+            PACKAGES) echo "$FIXTURE/packages" ;;
             PKGNAME) echo app-9 ;;
             WRKDIR) echo "$FIXTURE/work/app" ;;
             PKG_SKIP_REASON) echo ;;
@@ -131,6 +147,7 @@ if [ -n "$vars" ]; then
             CROSS_DESTDIR) echo "$FIXTURE/sysroot" ;;
             OPSYS) echo NetBSD ;;
             MACHINE_ARCH) echo aarch64 ;;
+            MACHINE_GNU_PLATFORM) echo aarch64--netbsd ;;
             PKGBASE) echo app ;;
             PKGVERSION_NOREV) echo 9 ;;
             PKGFILE) echo "$FIXTURE/packages/All/app-9.tgz" ;;
@@ -172,8 +189,9 @@ exit 0
         )
         return env
 
-    def _run(self, state, *, timeout=30):
-        command = ['/bin/sh', str(SCRIPT), 'build', str(self.fix / 'roots'), str(state)]
+    def _run(self, state, *, timeout=30, saved_order=False):
+        roots = Path(state) / 'order' if saved_order else self.fix / 'roots'
+        command = ['/bin/sh', str(SCRIPT), 'selected-build', str(roots), str(state)]
         child = subprocess.Popen(command, env=self._env(), stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True)
         created = _creation(child.pid)
@@ -220,11 +238,12 @@ exit 0
                     child.stderr.close()
 
     def test_fixture_is_the_reviewed_cross_bulk_blob(self):
-        self.assertEqual(_blob(SCRIPT), BLOB)
-        self.assertEqual(_blob(PORTS / 'scripts' / 'stage-context-supervisor.py'), SUPERVISOR_BLOB)
+        for name, expected in PINNED_BLOBS.items():
+            with self.subTest(script=name):
+                self.assertEqual(_blob(PORTS / 'scripts' / name), expected)
 
     def test_real_controller_replaces_a_newer_target_and_records_its_pkgname(self):
-        result = self._run(self.fix / 'state')
+        result = self._run(self.fix / 'state', saved_order=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual((self.fix / 'targets').read_text().split(), ['package', 'replace'])
         self.assertIn('pkg_info -e app\n', (self.fix / 'pkg_info.log').read_text())
@@ -297,7 +316,7 @@ exit 0
             session = SourceWaveLock(state)
             try:
                 session.exec_controller(
-                    ['/bin/sh', str(SCRIPT), 'build', str(self.fix / 'roots'), '{state}'],
+                    ['/bin/sh', str(SCRIPT), 'selected-build', str(self.fix / 'roots'), '{state}'],
                     self._env(), ['x11/app'])
             finally:
                 session.close()
@@ -349,7 +368,7 @@ exit 0
             session = SourceWaveLock(state)
             try:
                 session.exec_controller(
-                    ['/bin/sh', str(SCRIPT), 'build', str(self.fix / 'roots'), '{state}'],
+                    ['/bin/sh', str(SCRIPT), 'selected-build', str(self.fix / 'roots'), '{state}'],
                     self._env(), ['x11/app'])
             finally:
                 session.close()
@@ -401,7 +420,7 @@ exit 0
             session = SourceWaveLock(state)
             try:
                 session.exec_controller(
-                    ['/bin/sh', str(SCRIPT), 'build', str(self.fix / 'roots'), '{state}'],
+                    ['/bin/sh', str(SCRIPT), 'selected-build', str(self.fix / 'roots'), '{state}'],
                     self._env(), ['x11/app'])
             finally:
                 session.close()

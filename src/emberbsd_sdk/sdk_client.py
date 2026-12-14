@@ -328,7 +328,7 @@ def _source_environment(config):
     release_url = urlunsplit((base_url.scheme, base_url.netloc,
                               '/' + release_prefix if release_prefix else '', '', ''))
     values = dict(BMAKE=native.tool('make'), MAKECONF=source['makeconf'], PKGSRCDIR=source['pkgsrc'],
-                  CROSS_BULK_RELEASE_URL=release_url, CROSS_BULK_INSTALL_LEAVES='yes')
+                  CROSS_BULK_RELEASE_URL=release_url)
     return native, values
 
 
@@ -404,7 +404,7 @@ def _already_installed(config, installer, roots, *, check_recipe=False):
         return path == recipe and name == found[root] and not skip and not fail
 
 
-def run_source(config, roots, command, *, binaries=(), controller_mode=None, controller_ready=None):
+def run_source(config, roots, command, *, binaries=(), saved_order=False, controller_ready=None):
     """Invoke the existing selector; Ports owns dependency solving and reuse."""
     if not roots:
         return
@@ -437,7 +437,7 @@ def run_source(config, roots, command, *, binaries=(), controller_mode=None, con
                         from .source_wave import current_controller_ready
                         controller_ready = current_controller_ready()
                     status = package_selection.main(arguments, controller_stdout=sys.stderr,
-                                                    controller_mode=controller_mode,
+                                                    saved_order=saved_order,
                                                     controller_ready=controller_ready)
             finally:
                 if old_binary is None:
