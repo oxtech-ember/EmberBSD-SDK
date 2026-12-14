@@ -104,7 +104,7 @@ class LanguageApplications(TemporaryCase):
         self.build('python')
         with zipfile.ZipFile(result) as archive:
             self.assertEqual(archive.read('assets/template.html'), b'changed')
-        self.assertNotEqual(result.stat().st_mtime_ns, stamp)
+        self.assertNotEqual(result.read_bytes(), first)
 
     def test_python_archive_excludes_a_source_copy_of_itself(self):
         app_languages.init(self.source, 'hello-world', 'python')
