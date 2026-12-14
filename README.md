@@ -202,7 +202,8 @@ Use CPython 3.15 and its standard library for the complete tool set.
 For source build tests, clone [EmberBSD-Ports](https://github.com/oxtech-ember/EmberBSD-Ports) beside this checkout.
 For a different location, set `EMBERBSD_TEST_PORTS_ROOT` to the Ports checkout.
 Only the controller tests skip when neither location is available.
-An invalid explicit path fails the tests. CI checks out `scripts/` from Ports `main`.
+An invalid explicit path fails the tests.
+CI uses `scripts/` from Ports `main`. A Ports change alone can break SDK CI.
 Run the contracts from this checkout:
 
 ```sh
