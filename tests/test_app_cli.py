@@ -132,6 +132,22 @@ class Applications(TemporaryCase):
         self.assertEqual((env['CCACHE_MAXSIZE'], env['CCACHE_BASEDIR'], env['CCACHE_NAMESPACE']),
                          ('20G', str(self.source), 'app'))
 
+    def test_existing_local_binding_needs_no_writable_state(self):
+        from emberbsd_sdk.app_inputs import INCOMPLETE
+        (self.command / 'commands.json').unlink()
+        args = self.config, 'aarch64', {'triplet': 'aarch64--netbsd'}, self.target
+        with patch('emberbsd_sdk.application_toolchain.load_clang_runtime'), \
+                patch('emberbsd_sdk.sysroot_package.prepare_compiler_binding'):
+            destination = app_cmake.binding(*args)
+        destination.mkdir(exist_ok=True)
+        (destination / 'commands.json').write_text(json.dumps(self.record))
+        with patch.object(Path, 'mkdir', side_effect=AssertionError), \
+                patch('emberbsd_sdk.workspace.writable_directory', side_effect=AssertionError):
+            self.assertEqual(app_cmake.binding(*args, local_state=self.source), destination)
+        (self.target / INCOMPLETE).touch()
+        with self.assertRaisesRegex(SDKError, 'incomplete'):
+            app_cmake.binding(*args, local_state=self.source)
+
     def test_missing_packages_fail_before_configure(self):
         self.invoke('init', '--target', 'aarch64', '--package', 'archivers/bzip2')
         with patch('emberbsd_sdk.host_prefix.load_host_prefix'), patch.object(app_cli, '_run') as run:
@@ -156,6 +172,18 @@ class Applications(TemporaryCase):
         self.write('sdk/bin/pkg-config', b'', 0o755)
         with patch('emberbsd_sdk.sdk_client.main', side_effect=AssertionError):
             self.assertEqual(self.invoke('deps'), 0)
+
+    def test_cargo_deps_checks_native_packages_and_std_together(self):
+        self.invoke('init', '--target', 'aarch64', '--backend', 'cargo',
+                    '--package', 'devel/tool@native')
+        for tool in ('cargo', 'rustc'):
+            self.write('sdk/bin/' + tool, b'', 0o755)
+        roots = ['devel/tool@native', 'lang/rust-std-aarch64-netbsd@native']
+        with patch.object(app_cli, '_installed_roots', return_value=dict.fromkeys(roots)) as query, \
+                patch('emberbsd_sdk.sdk_client.main', side_effect=AssertionError):
+            self.assertEqual(self.invoke('deps'), 0)
+        self.assertEqual(query.call_count, 1)
+        self.assertEqual(query.call_args.args[2], roots)
 
     def test_app_deps_always_selects_ccache_for_cmake(self):
         self.invoke('init', '--target', 'aarch64')

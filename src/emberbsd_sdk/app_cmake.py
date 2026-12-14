@@ -22,7 +22,8 @@ def binding(config, target, definition, root, *, local_state=None):
     """Reuse installed commands or prepare one set per local SDK selection."""
     from .app_inputs import BUILD, IMPORT, ARTIFACT, INCOMPLETE
     from .process import ContextLocks
-    if (root / INCOMPLETE).exists():
+    incomplete = root / INCOMPLETE
+    if stamp(incomplete) is not None:
         raise SDKError('cannot select an incomplete application sysroot')
     host = Path(config['host_prefix'])
     installed = Path(config['state_dir']) / 'toolchains' / target
@@ -31,23 +32,28 @@ def binding(config, target, definition, root, *, local_state=None):
     # A source workspace can use a built sysroot without an installed toolchain.
     # This local index selects commands. It is not a package or object reuse key.
     files = [host / 'bin' / name for name in ('clang', 'clang++', 'ld.lld')]
-    files.extend(root / name for name in (BUILD, IMPORT, ARTIFACT, INCOMPLETE))
+    files.extend(root / name for name in (BUILD, IMPORT, ARTIFACT))
     identity = [(str(path), stamp(path)) for path in files]
+    identity.append((str(incomplete), None))
     key = hashlib.sha256(jsonio.json_bytes([target, identity])).hexdigest()
     parent = Path(config['state_dir']) / 'app-toolchains'
-    if local_state is not None and not (parent / key / 'commands.json').is_file():
+    destination = parent / key
+    if (destination / 'commands.json').is_file():
+        return destination
+    if local_state is not None:
         from .workspace import writable_directory
         if not writable_directory(parent):
             parent = local_state / 'app-toolchains'
+            destination = parent / key
+            if (destination / 'commands.json').is_file():
+                return destination
     parent.mkdir(parents=True, exist_ok=True)
-    destination = parent / key
-    if not (destination / 'commands.json').is_file():
-        with ContextLocks([str(destination)], str(parent), wait=True):
-            if not (destination / 'commands.json').is_file():
-                from . import application_toolchain, sysroot_package
-                runtime = application_toolchain.load_clang_runtime(str(root), target=target)
-                sysroot_package.prepare_compiler_binding(config, {'destination': str(root)},
-                    destination, definition['triplet'], runtime)
+    with ContextLocks([str(destination)], str(parent), wait=True):
+        if not (destination / 'commands.json').is_file():
+            from . import application_toolchain, sysroot_package
+            runtime = application_toolchain.load_clang_runtime(str(root), target=target)
+            sysroot_package.prepare_compiler_binding(config, {'destination': str(root)},
+                destination, definition['triplet'], runtime)
     return destination
 
 

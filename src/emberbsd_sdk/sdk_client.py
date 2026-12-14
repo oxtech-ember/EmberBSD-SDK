@@ -28,7 +28,8 @@ from .host_prefix import load_host_prefix
 from .host_identity import native_cpu
 from .jsonio import json_bytes, read_json, write_json
 from .package_cache import PackageCache, check_space, directory_lock
-from .package_install import PackageInstaller, install_mode, install_paths, installed_roots, target_sysroot
+from .package_install import PackageInstaller, install_mode, install_paths, target_sysroot
+from .package_inventory import installed_roots
 from .package_updates import reuse_compatible_dependencies
 from .package_selection import _package_sets, _parse_root, _read_roots
 from .release_delivery import MetadataCache, artifact_key, fetch_artifact, fetch_os_update, release_snapshot, _key
@@ -362,7 +363,7 @@ def _record_selection(state, roots):
         write_json(selected, {'roots': sorted(set(old) | set(roots))}, exclusive=False)
 
 
-def _already_installed(config, installer, roots, *, check_recipe=False):
+def _already_installed(config, native, roots, *, check_recipe=False):
     """Check explicit package paths under their database locks. Never trust a previous plan."""
     roles = {'host' if root.endswith('@native') else 'target' for root in roots}
     repos = [repo for repo in config['repositories'].values() if any(repo.get(role) for role in roles)]
@@ -386,9 +387,9 @@ def _already_installed(config, installer, roots, *, check_recipe=False):
         if not all(database.is_dir() for database in databases):
             return False
         descriptors = locks.enter_context(prefix_lock.reading(databases))
-        if any(package_automatic.needs_recovery(repo) or installer.has_pending_hooks(repo) for repo in repos):
+        if any(package_automatic.needs_recovery(repo) or PackageInstaller.has_pending_hooks(repo) for repo in repos):
             return False
-        found = installed_roots(installer.crypto.prefix, repos, roots)
+        found = installed_roots(native, repos, roots, names=check_recipe)
         if set(roots) != found.keys():
             return False
         if not check_recipe:
@@ -1233,6 +1234,13 @@ def main(argv=None, *, default_config=None):
             if args.command in ('plan', 'install') and not updating and not args.sets and not args.roots and not args.target:
                 print('Nothing selected; no download, install or build requested.')
                 return 0
+            if args.if_missing:
+                roots = [_parse_root(root, 'selection') for root in args.roots]
+                native = load_host_prefix(config['host_prefix'], required_roles=('pkg_info',))
+                if _already_installed(config, native, roots):
+                    _record_selection(state, roots)
+                    print('All requested packages are installed. Skipped the release and Ports checks.')
+                    return 0
             roles = ('pkg_info',) if args.command == 'installed' else ('openssl', 'pkg_info', 'pkg_admin', 'pkg_add', 'pkg_delete')
             if fetching:
                 roles = ('openssl',)
@@ -1247,12 +1255,6 @@ def main(argv=None, *, default_config=None):
                 trust = temporary.enter_context(resources.as_file(
                     resources.files('emberbsd_sdk').joinpath('emberbsd-release-root.pem')))
             installer = PackageInstaller(crypto, trust)
-            if args.if_missing:
-                roots = [_parse_root(root, 'selection') for root in args.roots]
-                if _already_installed(config, installer, roots):
-                    _record_selection(state, roots)
-                    print('All requested packages are installed. Skipped the release and Ports checks.')
-                    return 0
             store = temporary.enter_context(HTTPStore(config.get('url', DEFAULT_URL),
                                                       ca_file=config.get('https_ca'), proxy_url=config.get('https_proxy')))
             if os_fetch:
@@ -1309,7 +1311,7 @@ def main(argv=None, *, default_config=None):
                         if (args.command == 'install' and not args.if_missing and not args.sets and args.target is None and
                                 len(plan['roots']) == 1 and plan['build_roots'] == plan['roots'] and
                                 config.get('source') and
-                                _already_installed(config, installer, plan['roots'], check_recipe=True)):
+                                _already_installed(config, crypto.prefix, plan['roots'], check_recipe=True)):
                             _record_selection(state, plan['roots'])
                             print('The installed package matches the Ports recipe. No build needed.')
                             return 0

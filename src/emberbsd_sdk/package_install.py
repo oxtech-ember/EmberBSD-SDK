@@ -15,6 +15,7 @@ from .binary_release import _package_payload
 from .client_config import _arch, install_mode, install_paths, installation_root, target_sysroot
 from .errors import SDKError
 from .host_identity import native_cpu
+from .package_inventory import installed_inventory
 from .paths import open_regular, verify_stable
 from . import package_relocation, prefix_lock
 from .release_signing import read_bytes
@@ -153,44 +154,6 @@ def inspect_install_paths(package, config, *, visit=None):
     return (package_name, relocation, deferred_hooks) if portable else None
 
 
-def installed_inventory(native, config):
-    """Read installed identities in one query, without running pending hooks."""
-    from .binary_catalog import parse_summary, scalar
-    from .package_selection import _parse_root
-    _, database = install_paths(config)
-    if not database.exists():
-        return []
-    result = subprocess.run([native.tool('pkg_info'), '-K', str(database), '-X', '-a'],
-        env={'PATH': native.path, 'LC_ALL': 'C'}, capture_output=True, timeout=600)
-    if result.returncode and not (result.returncode == 1 and not result.stdout and not result.stderr):
-        raise SDKError('cannot read installed package inventory: ' + result.stderr.decode('utf-8', 'replace'))
-    packages = []
-    for record in parse_summary(result.stdout):
-        root = scalar(record, 'PKGPATH') if 'PKGPATH' in record else None
-        if root is not None:
-            root = _parse_root(root + ('@native' if config.get('host') is not None else ''),
-                               'installed PKGPATH')
-        packages.append(dict(pkgname=scalar(record, 'PKGNAME'), root=root))
-    return sorted(packages, key=lambda package: package['pkgname'])
-
-
-def installed_roots(native, repositories, requested):
-    """Match explicit paths only in their own role. The caller holds the pkgdb readers."""
-    requested = set(requested)
-    found = {}
-    ambiguous = set()
-    for repo in repositories:
-        if not any(root.endswith('@native') == bool(repo.get('host')) for root in requested):
-            continue
-        for record in installed_inventory(native, repo):
-            root = record['root']
-            if root in requested:
-                if root in found:
-                    ambiguous.add(root)
-                found[root] = record['pkgname']
-    return {root: name for root, name in found.items() if root not in ambiguous}
-
-
 class PackageInstaller:
     def __init__(self, crypto, trust):
         self.crypto, self.trust = crypto, Path(trust)
@@ -244,7 +207,8 @@ class PackageInstaller:
         """Recompute +REQUIRED_BY after a conflict removal and its successor install."""
         self._admin(config, 'pkg_admin', ['rebuild-tree'])
 
-    def has_pending_hooks(self, config):
+    @staticmethod
+    def has_pending_hooks(config):
         if installation_root(config) is not None:
             return False
         return any(package_relocation.pending(*install_paths(config)))

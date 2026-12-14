@@ -13,6 +13,7 @@ import test_package_install as install_fixture
 import test_release_s3 as http_fixture
 from emberbsd_sdk.jsonio import json_bytes, read_json
 from emberbsd_sdk.errors import SDKError
+from emberbsd_sdk.host_prefix import load_host_prefix
 from emberbsd_sdk.release_cli import seal_release
 from emberbsd_sdk.release_delivery import publish_release
 from emberbsd_sdk.sdk_client import main
@@ -85,7 +86,9 @@ class ClientInstallTests(install_fixture.InstallTests):
         before = selected.stat().st_mtime_ns
         with patch('emberbsd_sdk.sdk_client.HTTPStore', side_effect=SDKError('network requested')), \
                 patch('emberbsd_sdk.sdk_client.run_source', side_effect=AssertionError):
-            status, output = self.run_client(*request)
+            with patch('emberbsd_sdk.sdk_client.load_host_prefix', wraps=load_host_prefix) as select:
+                status, output = self.run_client(*request)
+            select.assert_called_once_with(os.environ['EMBERBSD_TEST_HOST_PREFIX'], required_roles=('pkg_info',))
             self.assertEqual(status, 0, output)
             self.assertEqual(selected.stat().st_mtime_ns, before)
             for missing in ('devel/other@native', 'devel/fixture'):

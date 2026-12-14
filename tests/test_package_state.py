@@ -22,6 +22,27 @@ def installer_factory(installer):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_presence_checks_query_only_paths_and_reject_duplicates(self):
+        from emberbsd_sdk.package_inventory import installed_roots
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / 'pkgdb'
+            database.mkdir()
+            native = unittest.mock.Mock(path='/selected')
+            native.tool.return_value = '/selected/pkg_info'
+            host = dict(host={'arch': 'arm64'}, prefix=directory, pkgdb=str(database))
+            target = dict(target={'arch': 'aarch64'}, sysroot=directory, prefix='/usr/pkg')
+            paths = b'net/app\ndevel/lib\ndevel/lib\n'
+            roots = ['net/app@native', 'devel/lib@native', 'devel/missing@native']
+            with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, paths, b'')) as run:
+                found = installed_roots(native, [host, target], roots, names=False)
+                self.assertEqual(set(found), {'net/app@native'})
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0],
+                                 ['/selected/pkg_info', '-K', str(database), '-a', '-Q', 'PKGPATH'])
+                run.return_value = subprocess.CompletedProcess([], 2, b'net/app\n', b'bad database')
+                with self.assertRaisesRegex(SDKError, 'bad database'):
+                    installed_roots(native, [host], roots, names=False)
+
     def test_inventory_uses_one_pkg_summary_query_without_configuring_packages(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / 'pkgdb'
@@ -30,7 +51,7 @@ class InventoryTests(unittest.TestCase):
             installer = PackageInstaller(unittest.mock.Mock(), Path(directory) / 'unused.pem')
             installer.crypto.prefix.tool.return_value = '/selected/pkg_info'
             summary = b'PKGNAME=app-1.2nb3\nPKGPATH=net/app\n\nPKGNAME=legacy-1\n\n'
-            with patch('emberbsd_sdk.package_install.subprocess.run',
+            with patch('emberbsd_sdk.package_inventory.subprocess.run',
                        return_value=subprocess.CompletedProcess([], 0, summary, b'')) as run:
                 self.assertEqual(installer.inventory(cfg), [
                     dict(pkgname='app-1.2nb3', root='net/app@native'),

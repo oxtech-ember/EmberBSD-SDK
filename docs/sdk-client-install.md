@@ -58,7 +58,8 @@ python3 scripts/packages.py --config /work/client.json cache-clean
 
 Use `install --if-missing --package ROOT` in a development loop. Repeat
 `--package` for more roots. The client checks the installed paths in each
-selected host or target database. If all paths are present and no recovery
+selected host or target database with one `pkg_info -a -Q PKGPATH` query.
+If all paths are present and no recovery
 is pending, it skips the network and Ports. It accepts the installed versions.
 If a path is missing or ambiguous, the client runs the normal installation
 for the whole selection. This can require a network connection.

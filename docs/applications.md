@@ -57,6 +57,7 @@ The SDK keeps local work in `.ember-build`.
 Add versionless Ports roots with `--package archivers/bzip2` or edit `packages`.
 Use `@native` for host tools. Select a target repository for target packages.
 Run `app deps` on a writable SDK after changing dependencies.
+It checks package paths once per selected database, including the Rust target library for Cargo.
 It installs missing tools and selected packages. With a configured source provider,
 it [selects published dependencies](sdk-client.md) before building missing packages.
 A published library does not pull in tools needed only to compile that library.

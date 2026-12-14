@@ -91,8 +91,12 @@ def _selection(config, target):
         raise SDKError('select one application sysroot for ' + target)
     root = Path(repos[0]['sysroot']) if repos else host / 'sysroots' / target
     db = install_paths(repos[0])[1] if repos else root / 'usr/pkg/pkgdb'
-    databases = [(r, install_paths(r)[1]) for r in config['repositories'].values()
-                 if r.get('host') and install_paths(r)[0].resolve() == host]
+    databases = []
+    for repo in config['repositories'].values():
+        if repo.get('host'):
+            prefix, database = install_paths(repo)
+            if prefix.resolve() == host:
+                databases.append((repo, database))
     if not databases:
         raise SDKError('select a native SDK repository for the host prefix')
     if repos:
@@ -101,28 +105,25 @@ def _selection(config, target):
 
 
 def _deps(config, project):
-    from . import sdk_client
     host, root, repos, db = _selection(config, project['target'])
-    requested = project['packages']
+    requested = list(project['packages'])
+    backend = project['backend']
+    if backend == 'cargo':
+        arch = target_definition(project['target'])['arch']
+        if arch not in ('aarch64', 'x86_64'):
+            raise SDKError('Cargo requires an SDK Rust target library for aarch64 or amd64')
+        requested.append(f'lang/rust-std-{arch}-netbsd@native')
     if any(not v.endswith('@native') for v in requested) and not any(r.get('target') for r, _ in repos):
         raise SDKError('configure a target package repository for application dependencies')
     # Serialize preparation for this writable prefix. A waiter repeats the
     # local inventory after the previous installer finishes.
     with ContextLocks([str(host / 'pkgdb')], str(host), wait=True):
         with prefix_lock.reading(sorted({db, *(path for _, path in repos)})):
-            found = _installed_roots(host, repos, requested)
+            found = _installed_roots(host, repos, requested, names=False)
             missing = [v for v in requested if v not in found]
-            backend = project['backend']
             tools = dict(NATIVE[backend])
             if backend in ('cmake', 'meson'):
                 tools.update({'bin/ninja': 'devel/ninja-build', 'bin/pkg-config': 'devel/pkgconf'})
-            if backend == 'cargo':
-                arch = target_definition(project['target'])['arch']
-                if arch not in ('aarch64', 'x86_64'):
-                    raise SDKError('Cargo requires an SDK Rust target library for aarch64 or amd64')
-                std = f'lang/rust-std-{arch}-netbsd@native'
-                if std not in _installed_roots(host, repos, [std]):
-                    missing.append(std)
             for path, name in tools.items():
                 if not os.access(host / path, os.X_OK):
                     missing.append(name + '@native')
@@ -139,22 +140,23 @@ def _deps(config, project):
         if len(args) == 1:
             print('All selected application dependencies are installed.')
             return 0
+        from . import sdk_client
         selected = dict(config, repositories={k: v for k, v in config['repositories'].items()
                                              if any(v is repo for repo, _ in repos)})
         return sdk_client.main(args, default_config=selected)
 
 
-def _installed_roots(host, repos, requested):
+def _installed_roots(host, repos, requested, *, names):
     if not requested:
         return {}
     from .host_prefix import load_host_prefix
-    from .package_install import installed_roots
+    from .package_inventory import installed_roots
     native = load_host_prefix(str(host), required_roles=('pkg_info',))
-    return installed_roots(native, (repo for repo, _ in repos), requested)
+    return installed_roots(native, (repo for repo, _ in repos), requested, names=names)
 
 
 def _check_roots(host, repos, requested):
-    found = _installed_roots(host, repos, requested)
+    found = _installed_roots(host, repos, requested, names=True)
     missing = sorted(set(requested) - found.keys())
     if missing:
         raise SDKError('missing ' + ', '.join(missing) + '. Run ember-sdk app deps')
