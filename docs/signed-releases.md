@@ -7,7 +7,6 @@
 - <a id="trust-and-files"></a>[Trust and files](signed-release-format.md#trust-and-files)
 - <a id="release-emberbsdreleasev1"></a>[Release inventory](signed-release-format.md#release-emberbsdreleasev1)
 - <a id="os-update-descriptor"></a>[OS update descriptor](signed-release-format.md#os-update-descriptor)
-- <a id="prepare-a-transition-from-the-former-ffs-updater"></a>[Prepare a transition from the former FFS updater](signed-release-format.md#prepare-a-transition-from-the-former-ffs-updater)
 - <a id="withdraw-a-package-from-the-current-channel"></a>[Withdraw a package](signed-release-format.md#withdraw-a-package-from-the-current-channel)
 - <a id="channel-emberbsdchannelv2"></a>[Channel contract](signed-channel.md#channel-emberbsdchannelv2)
 - <a id="cutover-to-the-single-channel-contract"></a>[Cut over to the single channel contract](signed-channel.md#cutover-to-the-single-channel-contract)
