@@ -1,18 +1,19 @@
 # Build and run an application
 
 Use `ember-sdk app --help` to check your client. [Install the SDK](bootstrap-client.md) first.
-The Darwin arm64 0.29 bootstrap includes `app`.
+Darwin arm64 client 0.30 installs saved Ports selections and refreshes existing vendor directories.
 
 ## Use the published client
 
 For a new installation, use `ember-sdk` from the bootstrap.
-On Darwin arm64, you can also keep client 0.27 and run the signed client beside it.
+On Darwin arm64, clients 0.27 through 0.29 can fetch the signed client for an existing SDK.
+Use the new client for source builds with current Ports.
 Use a new output directory. The installed client verifies the download.
 
 ```sh
 sdk=/opt/emberbsd
-mkdir -m 700 "$HOME/ember-client-0.29"
-client=$HOME/ember-client-0.29/ember-sdk.pyz
+mkdir -m 700 "$HOME/ember-client-0.30"
+client=$HOME/ember-client-0.30/ember-sdk.pyz
 "$sdk/bin/ember-sdk" fetch-artifact --artifact bootstrap-darwin-arm64-client --output "$client"
 ember_sdk() { "$sdk/bin/python3.15" -IBS "$client" "$@"; }
 ember_sdk app --help
@@ -34,6 +35,8 @@ ember-sdk app build
 ```
 
 For compiled applications, check that your SDK or provider supplies the required tools and target libraries.
+The minimal bootstrap does not include Clang. Check `ember-sdk plan --set sdk-c --target aarch64`.
+If the set is empty, select a [source provider](sdk-client-packages.md) with a matching compiler and LLVM runtime.
 For example, use another empty directory for CMake. Select `--backend meson`, `--backend cargo` or `--backend go` as needed.
 
 ```sh
@@ -64,9 +67,8 @@ Keep this step outside the edit loop.
 For Cargo or Go, install the SDK language tools first.
 Run `ember-sdk app vendor` from the project root with network access.
 Use a current `Cargo.lock` or `go.mod` and `go.sum`.
-Check `ember-sdk app vendor --help` for refresh support. Client 0.29 requires
-an absent `vendor/`. Move it aside first or use the current SDK checkout with
-`python3.15 /path/to/EmberBSD-SDK/scripts/packages.py --config /path/to/client.json app vendor`.
+Check `ember-sdk app vendor --help` for refresh support.
+For an older client, [fetch the signed client](#use-the-published-client) before refreshing an existing directory.
 Run the same command after you change dependencies. The SDK prepares a new tree
 and swaps it with `vendor/` only after the tool succeeds. Use a real directory.
 The SDK keeps **one** previous tree in `.ember-build/vendor.previous` until the next refresh.

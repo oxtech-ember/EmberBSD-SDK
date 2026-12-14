@@ -116,9 +116,8 @@ The private copy keeps the full edges, so a native tool that
 a later target package feeds still receives that target's settings.
 The client passes the private `STATE/order` to `selected-build`. Ports installs
 the scheduled nodes and uses the saved edges without ordering the subset again.
-Use matching SDK and Ports checkouts for source builds. The 0.29 client uses
-`build` for saved schedules. Current Ports leaves the final archives uninstalled
-with that command. Run the current SDK `scripts/packages.py` for these builds.
+For source builds on Darwin arm64, use [client 0.30 or later](applications.md#use-the-published-client).
+Client 0.29 uses `build` for saved schedules. Current Ports leaves the final archives uninstalled with that command.
 For each observed root, the SDK keeps the latest `reuse` and `reuse-misses` rows
 in the shared state. A cache hit clears a previous miss for that root.
 An interrupted run preserves the evidence for roots it did not reach.

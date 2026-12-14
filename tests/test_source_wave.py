@@ -2,13 +2,10 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Cross-bulk ownership around one source wave.
 
-The controller and its supervisor are copied from EmberBSD-Ports. Exact
-Git blob IDs below pin their source, with a bmake stub for package actions.
-This fixture does not reimplement the scheduler.
+Run the Ports controller and supervisor from a checkout. Stub only package actions.
 """
 
 import contextvars
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -36,25 +33,18 @@ from emberbsd_sdk.source_wave import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PORTS = ROOT / 'tests' / 'fixtures' / 'ports-b5f357fbc'
-SCRIPT = PORTS / 'scripts' / 'cross-bulk.sh'
-PINNED_BLOBS = {
-    'cross-bulk.sh': '905e0b36fa375217232b8009c67f5db09242fe43',
-    'stage-context-supervisor.py': '47475da4b80e6c3489597cb5d542582bb98176c3',
-    'cross-bulk-inputs.py': 'bfa7d19a9f807d89ae60a633875bf4424f4392ab',
-    'cross-bulk-workdir.py': 'bb87262863e2f445b1ebc7f20bf542b9b5c93cc9',
-    'cross-bulk-archive.py': '2bf0906965f1e17ca03cf60d5b306d23ea984492',
-    'cross-bulk-worker.py': '795fff8c27cd4e6d1288aad6b54beab20a801aa4',
-    'cross-bulk-package-receipt.py': '8bbacd990ff0bfe70f65bfb25a983466b34ea6a4',
-    'cross-bulk-pending-archive.py': 'af0b1d76acab5884f50353f14a65048250c47cde',
-    'native-package-current.sh': '072c10fa00e582005373400ad00779978fc742f4',
-    'stage-local-configure-preserve.py': '6ef60d012fdee94246228ba4e73e03e55ae5ec0d',
-}
 
 
-def _blob(path):
-    data = path.read_bytes()
-    return hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
+def _ports_scripts():
+    explicit = os.environ.get('EMBERBSD_TEST_PORTS_ROOT')
+    checkout = Path(explicit).resolve() if explicit is not None else ROOT.parent / 'EmberBSD-Ports'
+    if explicit is None and not checkout.exists():
+        raise unittest.SkipTest('set EMBERBSD_TEST_PORTS_ROOT or clone EmberBSD-Ports beside the SDK')
+    scripts = checkout / 'scripts'
+    if (not (checkout / '.git').exists() or not (scripts / 'cross-bulk.sh').is_file()
+            or not (scripts / 'stage-context-supervisor.py').is_file()):
+        raise RuntimeError(f'Expected an EmberBSD-Ports checkout at {checkout}')
+    return scripts
 
 
 class RealControllerTests(unittest.TestCase):
@@ -65,6 +55,13 @@ class RealControllerTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self._owned_clients = set()
         self.fix = self.root / 'tree'
+        # Only expose local SDK commands. The real controller otherwise probes
+        # the public archive catalog before it starts the timed package action.
+        self.sdk = self.fix / 'sdk'
+        (self.sdk / 'scripts').mkdir(parents=True)
+        (self.sdk / 'src').symlink_to(ROOT / 'src', target_is_directory=True)
+        for name in ('resolve-jobs.py', 'prefix-lock.py', 'link-launcher.py'):
+            (self.sdk / 'scripts' / name).symlink_to(ROOT / 'scripts' / name)
         for path in ('pkgsrc/pkgtools/pkg_install', 'pkgsrc/x11/app', 'state', 'packages/All', 'bin', 'pkgdb'):
             (self.fix / path).mkdir(parents=True)
         (self.fix / 'pkgsrc/x11/app/Makefile').write_text('# fixture\n')
@@ -84,6 +81,9 @@ printf '%s\n' "$*" >> "$FIXTURE/bmake.log"
 var= vars=
 for arg in "$@"; do
     case "$arg" in
+        '${USE_TOOLS}') echo ;;
+        '${WRKDIR}') echo "$FIXTURE/work/app" ;;
+        '${_COOKIE.tools}') echo "$FIXTURE/work/app/.tools_done" ;;
         VARNAME=*) var=${arg#VARNAME=} ;;
         VARNAMES=*) vars=${arg#VARNAMES=} ;;
         package-install|package|replace)
@@ -141,6 +141,10 @@ if [ -n "$vars" ]; then
             PACKAGES) echo "$FIXTURE/packages" ;;
             PKGNAME) echo app-9 ;;
             WRKDIR) echo "$FIXTURE/work/app" ;;
+            WRKSRC) echo "$FIXTURE/work/app/source" ;;
+            CONFIG_SHELL) echo /bin/sh ;;
+            _COOKIE.configure) echo "$FIXTURE/work/app/.configure_done" ;;
+            GNU_CONFIGURE) echo no ;;
             PKG_SKIP_REASON) echo ;;
             PREFIX) echo "$FIXTURE/prefix" ;;
             PKG_DBDIR) echo "$FIXTURE/pkgdb" ;;
@@ -174,7 +178,7 @@ exit 0
         env.update(
             FIXTURE=str(self.fix),
             HOST_PYTHON=sys.executable,
-            SDK_SOURCE=str(ROOT),
+            SDK_SOURCE=str(self.sdk),
             BMAKE=str(self.fix / 'bin' / 'bmake'),
             MAKECONF=str(self.fix / 'make.conf'),
             PKGSRCDIR=str(self.fix / 'pkgsrc'),
@@ -191,7 +195,7 @@ exit 0
 
     def _run(self, state, *, timeout=30, saved_order=False):
         roots = Path(state) / 'order' if saved_order else self.fix / 'roots'
-        command = ['/bin/sh', str(SCRIPT), 'selected-build', str(roots), str(state)]
+        command = ['/bin/sh', str(_ports_scripts() / 'cross-bulk.sh'), 'selected-build', str(roots), str(state)]
         child = subprocess.Popen(command, env=self._env(), stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True)
         created = _creation(child.pid)
@@ -237,10 +241,10 @@ exit 0
                 if child.stderr:
                     child.stderr.close()
 
-    def test_fixture_is_the_reviewed_cross_bulk_blob(self):
-        for name, expected in PINNED_BLOBS.items():
-            with self.subTest(script=name):
-                self.assertEqual(_blob(PORTS / 'scripts' / name), expected)
+    def test_explicit_missing_checkout_is_an_error(self):
+        with patch.dict(os.environ, {'EMBERBSD_TEST_PORTS_ROOT': str(self.fix / 'absent')}):
+            with self.assertRaisesRegex(RuntimeError, 'EmberBSD-Ports checkout'):
+                _ports_scripts()
 
     def test_real_controller_replaces_a_newer_target_and_records_its_pkgname(self):
         result = self._run(self.fix / 'state', saved_order=True)
@@ -308,6 +312,7 @@ exit 0
             self.assertTrue((state / 'build.lock').is_dir())
 
     def test_killed_client_stops_the_controller_before_the_lock_can_be_taken(self):
+        controller = _ports_scripts() / 'cross-bulk.sh'
         self._bmake(sleep=True)
         state = self.fix / 'state'
         ready = self.fix / 'bmake.ready'
@@ -316,7 +321,7 @@ exit 0
             session = SourceWaveLock(state)
             try:
                 session.exec_controller(
-                    ['/bin/sh', str(SCRIPT), 'selected-build', str(self.fix / 'roots'), '{state}'],
+                    ['/bin/sh', str(controller), 'selected-build', str(self.fix / 'roots'), '{state}'],
                     self._env(), ['x11/app'])
             finally:
                 session.close()
@@ -358,6 +363,7 @@ exit 0
             self._reap(client_pid)
 
     def test_killed_lock_owner_stops_the_real_controller_without_a_namespace(self):
+        controller = _ports_scripts() / 'cross-bulk.sh'
         """SIGKILL of the published lock PID stops the setsid controller before the lock is reusable."""
         self._bmake(sleep=True)
         state = self.fix / 'state'
@@ -368,7 +374,7 @@ exit 0
             session = SourceWaveLock(state)
             try:
                 session.exec_controller(
-                    ['/bin/sh', str(SCRIPT), 'selected-build', str(self.fix / 'roots'), '{state}'],
+                    ['/bin/sh', str(controller), 'selected-build', str(self.fix / 'roots'), '{state}'],
                     self._env(), ['x11/app'])
             finally:
                 session.close()
@@ -412,6 +418,7 @@ exit 0
                 shutil.rmtree(path, ignore_errors=True)
 
     def test_one_interrupt_stops_the_controller(self):
+        controller = _ports_scripts() / 'cross-bulk.sh'
         self._bmake(sleep=True)
         state = self.fix / 'state'
         ready = self.fix / 'bmake.ready'
@@ -420,7 +427,7 @@ exit 0
             session = SourceWaveLock(state)
             try:
                 session.exec_controller(
-                    ['/bin/sh', str(SCRIPT), 'selected-build', str(self.fix / 'roots'), '{state}'],
+                    ['/bin/sh', str(controller), 'selected-build', str(self.fix / 'roots'), '{state}'],
                     self._env(), ['x11/app'])
             finally:
                 session.close()
@@ -481,6 +488,7 @@ exit 0
             os.waitpid(pid, 0)
 
     def _build_config(self):
+        ports_scripts = _ports_scripts()
         host = self.fix / 'host'
         (host / 'bin').mkdir(parents=True, exist_ok=True)
         for directory in ('/bin', '/usr/bin'):
@@ -511,7 +519,7 @@ exit 0
         (ports / 'profiles' / 'package-sets').mkdir(parents=True, exist_ok=True)
         scripts = ports / 'scripts'
         if not scripts.exists():
-            scripts.symlink_to(PORTS / 'scripts', target_is_directory=True)
+            scripts.symlink_to(ports_scripts, target_is_directory=True)
         (self.fix / 'prefix').mkdir(exist_ok=True)
         return {
             'host_prefix': str(host),

@@ -16,9 +16,21 @@ jobs:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: EmberBSD-SDK
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: EmberBSD-SDK
+          persist-credentials: false
+      - name: Check out the Ports controller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: oxtech-ember/EmberBSD-Ports
+          ref: main
+          path: EmberBSD-Ports
+          sparse-checkout: scripts
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -31,4 +43,6 @@ jobs:
             echo 'Native signing and package lifecycle contracts require a prepared Ports prefix and are skipped in this job. Autonomous publication recovery tests run below; they do not qualify native cryptography or package installation.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Check host contracts without an OS build or release write
+        env:
+          EMBERBSD_TEST_PORTS_ROOT: ${{ github.workspace }}/EmberBSD-Ports
         run: python3 -B -m unittest discover -s tests -p 'test_*.py'
