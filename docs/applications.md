@@ -1,30 +1,40 @@
 # Build and run an application
 
 Use `ember-sdk app --help` to check your client. [Install the SDK](bootstrap-client.md) first.
-Version 0.27 lacks `app`. You can run a newer client beside it.
+The Darwin arm64 0.29 bootstrap includes `app`.
 
-## Use the source client with an installed bootstrap
+## Use the published client
 
-Use a fresh output file. The archive uses the SDK of the Python interpreter that starts it.
-It leaves the installed client intact. Remove the archive to stop using it.
+For a new installation, use `ember-sdk` from the bootstrap.
+On Darwin arm64, you can also keep client 0.27 and run the signed client beside it.
+Use a new output directory. The installed client verifies the download.
 
 ```sh
-git clone --depth 1 https://github.com/oxtech-ember/EmberBSD-SDK.git
 sdk=/opt/emberbsd
-client=$PWD/ember-sdk-dev.pyz
-"$sdk/bin/python3.15" -IBS EmberBSD-SDK/scripts/package-client.py --bootstrap --output "$client"
-ember-sdk() { "$sdk/bin/python3.15" -IBS "$client" "$@"; }
-ember-sdk app --help
+mkdir -m 700 "$HOME/ember-client-0.29"
+client=$HOME/ember-client-0.29/ember-sdk.pyz
+"$sdk/bin/ember-sdk" fetch-artifact --artifact bootstrap-darwin-arm64-client --output "$client"
+ember_sdk() { "$sdk/bin/python3.15" -IBS "$client" "$@"; }
+ember_sdk app --help
 ```
 
-To use an existing [configuration](sdk-client.md), run
-`scripts/packages.py --config /path/to/client.json app …` with the SDK Python.
-Use the configuration to select a source provider or a separate target repository.
+Use `ember_sdk` in place of `ember-sdk` below for this shell session.
+The archive uses the SDK that supplies its Python interpreter.
+Use `--config /path/to/client.json` before `app` to select a [configured provider](sdk-client.md).
 
 ## First build
 
-In an empty project directory, select a target. The default example uses CMake.
-Add `--backend meson`, `--backend cargo`, `--backend go` or `--backend python` for another example.
+Start with a Python application if you have only the bootstrap.
+In an empty directory, run these commands.
+
+```sh
+ember-sdk app --help
+ember-sdk app init --target aarch64 --name hello --backend python
+ember-sdk app build
+```
+
+For compiled applications, check that your SDK or provider supplies the required tools and target libraries.
+For example, use another empty directory for CMake. Select `--backend meson`, `--backend cargo` or `--backend go` as needed.
 
 ```sh
 ember-sdk app init --target aarch64 --name hello
@@ -38,7 +48,7 @@ Use `--name` for the executable. Commit the manifest and source files.
 The SDK keeps local work in `.ember-build`.
 
 ```json
-{"name":"hello","target":"aarch64","backend":"cmake","packages":[],"ccache":false}
+{"name":"hello","target":"aarch64","backend":"cmake","packages":[]}
 ```
 
 Add versionless Ports roots with `--package archivers/bzip2` or edit `packages`.
@@ -48,6 +58,23 @@ It installs missing tools and selected packages. With a configured source provid
 it [selects published dependencies](sdk-client.md) before building missing packages.
 A published library does not pull in tools needed only to compile that library.
 Keep this step outside the edit loop.
+
+## Prepare external modules
+
+For Cargo or Go, install the SDK language tools first.
+Run `ember-sdk app vendor` from the project root with network access.
+Use a current `Cargo.lock` or `go.mod` and `go.sum`.
+The command stages dependencies and installs them in a new `vendor/` directory.
+It preserves an existing directory. Move it aside before you refresh the dependencies.
+Review the result before you discard the previous version. Builds and tests run offline.
+
+## Package Python resources
+
+The zipapp preserves project-relative paths for sources, JSON, templates and binary data.
+Read package data with `importlib.resources`. Keep secrets outside the project.
+The SDK skips version control data, virtual environments, caches, build output,
+`.local`, `.env` files, bytecode and other zipapps. It skips directory links and links outside the project.
+It does not apply `.gitignore` as an archive filter.
 
 ## Edit and check
 
@@ -68,14 +95,14 @@ Tests and releases include test programs. Release uses a separate output directo
 | Meson | `meson.build`. Use the SDK cross file and Ninja. Test and release build the default targets and run Meson tests. |
 | Cargo | `Cargo.toml` and `Cargo.lock`. Use offline crates, Rust and the target standard library. Compile target tests with `--no-run`. |
 | Go | `go.mod` and a main package at the root. Use pure Go and vendor external modules. Compile root tests with `go test -c`. |
-| Python | `__main__.py`. Package Python sources in a zipapp. Run host unittest discovery in `tests/`. Install Python 3.15 on the device. |
+| Python | `__main__.py`. Package sources and resources. Run host unittest discovery in `tests/`. Install Python 3.15 on the device. |
 
 Go and Cargo target `aarch64` and `amd64`. Cross-compiling a test does not execute it.
 For CMake and Meson, put the executable in the top build directory.
 Include separate test programs in the default build. Use host checks or an explicit target runner.
 CMake writes `.ember-build/aarch64/debug/compile_commands.json` for editors.
 
-For CMake or Meson, use `--ccache` during initialization or set `ccache` to true.
+The SDK always uses ccache for CMake and Meson. Remove the old `ccache` key from existing manifests.
 The SDK shares the 20 GiB Ports cache with a separate namespace per application target.
 If the SDK cache is read-only, builds use `.ember-build/cache`.
 Set `EMBERBSD_CACHE_ROOT` to select a different writable volume.
@@ -90,5 +117,7 @@ ember-sdk app symbolize 0x201234
 ```
 
 Use `--device user@board.local` to override the destination.
-[SSH transport](app-device.md) sends a changed executable once and reuses the connection.
-Resolve ELF addresses locally with the matching debug build. Remote debugging requires a separate target debugger.
+[SSH transport](app-device.md) reuses the connection and sends changed blocks when possible.
+Resolve ELF addresses locally with the matching debug build.
+The SDK has no `app debug` command. The Ports GDB package disables `gdbserver`.
+The SDK does not provide interactive debugging on the device.

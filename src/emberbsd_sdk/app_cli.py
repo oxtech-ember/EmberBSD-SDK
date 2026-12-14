@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
-"""Build an application with an installed SDK. Only deps can download packages."""
+"""Build an application with an installed SDK. Use deps for SDK tools and vendor for modules."""
 
 import argparse
 import os
@@ -31,8 +31,10 @@ CLANG = ('clang', 'clang++', 'ld.lld', 'llvm-ar', 'llvm-ranlib')
 
 def _project(value):
     from .client_config import _parse_root
-    if not isinstance(value, dict) or set(value) - {'target', 'name', 'packages', 'ccache', 'backend'}:
-        raise SDKError(f'{PROJECT} accepts target, name, packages, backend and ccache')
+    if isinstance(value, dict) and 'ccache' in value:
+        raise SDKError(f'remove ccache from {PROJECT}. CMake and Meson use it automatically')
+    if not isinstance(value, dict) or set(value) - {'target', 'name', 'packages', 'backend'}:
+        raise SDKError(f'{PROJECT} accepts target, name, packages and backend')
     target_definition(value.get('target'))
     name = value.get('name')
     if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+-]*', name):
@@ -40,14 +42,10 @@ def _project(value):
     roots = value.get('packages', [])
     if not isinstance(roots, list) or any(not isinstance(v, str) for v in roots):
         raise SDKError('packages must be a list of Ports roots')
-    if type(value.get('ccache', False)) is not bool:
-        raise SDKError('ccache must be a boolean')
     backend = value.get('backend', 'cmake')
     if not isinstance(backend, str) or backend not in BACKENDS:
         raise SDKError('select a supported build backend')
-    if value.get('ccache') and backend not in ('cmake', 'meson'):
-        raise SDKError('--ccache requires CMake or Meson')
-    return dict(value, backend=backend, packages=sorted({_parse_root(v, PROJECT) for v in roots}), ccache=value.get('ccache', False))
+    return dict(value, backend=backend, packages=sorted({_parse_root(v, PROJECT) for v in roots}))
 
 
 def _init(source, args):
@@ -60,7 +58,7 @@ def _init(source, args):
     if not skeleton and backend not in found:
         raise SDKError(f'expected {BACKENDS[backend]} or an empty directory')
     project = _project(dict(name=name, target=args.target, packages=args.package,
-                            ccache=args.ccache, backend=backend))
+                            backend=backend))
     if skeleton and backend not in ('cmake', 'meson'):
         from . import app_languages
         app_languages.init(source, name, backend)
@@ -131,7 +129,7 @@ def _deps(config, project):
             if backend in ('cmake', 'meson', 'cargo'):
                 if not all(os.access(host / 'bin' / tool, os.X_OK) for tool in CLANG):
                     args.extend(('--set', 'sdk-c'))
-                if project['ccache'] and not os.access(host / 'bin/ccache', os.X_OK):
+                if backend in ('cmake', 'meson') and not os.access(host / 'bin/ccache', os.X_OK):
                     missing.append('devel/ccache@native')
                 if not root.is_dir():
                     args.extend(('--target', project['target']))
@@ -186,17 +184,14 @@ def _build(config, project, source, work, args, host, root, repos, descriptors):
             with jobserver.slots(flags, jobs if backend != 'cargo' else 1) as reserved:
                 return app_languages.build(backend, project, source, work, host, root, commands,
                                            env, reserved, args.action, args.explain, descriptors)
-    tools = [backend, 'ninja', *CLANG]
-    if project['ccache']:
-        tools.append('ccache')
+    tools = [backend, 'ninja', *CLANG, 'ccache']
     for tool in tools:
         if not os.access(host / 'bin' / tool, os.X_OK):
             raise SDKError(f'missing SDK tool {tool}. Run ember-sdk app deps')
     commands = app_cmake.binding(config, target, definition, root, local_state=work.parent)
-    if project['ccache']:
-        from .workspace import cache_root, ccache_environment
-        env['CCACHE_DIR'] = str(Path(cache_root(host, fallback=work.parents[1] / 'cache')) / 'ccache')
-        env.update(ccache_environment(source, 'app-' + definition['triplet']))
+    from .workspace import cache_root, ccache_environment
+    env['CCACHE_DIR'] = str(Path(cache_root(host, fallback=work.parents[1] / 'cache')) / 'ccache')
+    env.update(ccache_environment(source, 'app-' + definition['triplet']))
     build_type = 'Release' if args.action == 'release' else 'Debug'
     state = work / 'inputs.json'
     previous = jsonio.read_json(state) if state.exists() else {}
@@ -209,7 +204,7 @@ def _build(config, project, source, work, args, host, root, repos, descriptors):
     inputs = dict(backend=backend, host=str(host), root=str(root), target=target, type=build_type,
                   commands=str(commands), binding=app_cmake.stamp(commands / 'commands.json'),
                   tools={t: app_cmake.stamp(host / 'bin' / t) for t in tools},
-                  ccache=project['ccache'], roots=roots, installed=packages, databases=databases)
+                  roots=roots, installed=packages, databases=databases)
     changed = [key for key, value in inputs.items() if previous.get(key) != value]
     cache = work / ('meson-private/coredata.dat' if meson else 'CMakeCache.txt')
     configure = set(changed) - {'databases'}
@@ -217,7 +212,7 @@ def _build(config, project, source, work, args, host, root, repos, descriptors):
         if args.explain:
             print('Configure:', ', '.join(changed) or 'missing build files', flush=True)
         generate = app_cmake.meson_file if meson else app_cmake.toolchain
-        content = generate(host, root, commands, definition, project['ccache'])
+        content = generate(host, root, commands, definition)
         if not toolchain.exists() or toolchain.read_text() != content:
             toolchain.write_text(content)
         if meson:
@@ -265,8 +260,8 @@ def _parser():
     init.add_argument('--name', help='executable target (default: directory name)')
     init.add_argument('--backend', choices=tuple(BACKENDS), help='default: detect project or create CMake')
     init.add_argument('--package', action='append', default=[])
-    init.add_argument('--ccache', action='store_true')
     actions.add_parser('deps', help='install the selected SDK components and packages')
+    actions.add_parser('vendor', help='fetch locked Cargo or Go dependencies into vendor/')
     for action in ('build', 'run', 'test', 'release'):
         p = actions.add_parser(action)
         p.add_argument('--jobs', '-j')
@@ -289,6 +284,14 @@ def main(config, argv):
     project = _project(jsonio.read_json(manifest))
     if args.action == 'deps':
         return _deps(config, project)
+    if args.action == 'vendor':
+        from . import app_languages
+        host, root, repos, db = _selection(config, project['target'])
+        with prefix_lock.reading(sorted({db, *(path for _, path in repos)})) as descriptors:
+            directory = app_languages.vendor(project['backend'], project, source, host,
+                                               app_cmake.environment(host, root), descriptors)
+        print(directory)
+        return 0
     target = project['target']
     host, root, repos, db = _selection(config, target)
     base = source / BUILD

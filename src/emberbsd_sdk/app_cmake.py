@@ -73,7 +73,7 @@ def _checked_drivers(host, root, commands, definition):
     return checked
 
 
-def toolchain(host, root, commands, definition, cache):
+def toolchain(host, root, commands, definition):
     """Only plain object compilation bypasses the operation-aware driver."""
     values = {
         'SYSTEM_NAME': 'NetBSD', 'SYSTEM_PROCESSOR': definition['arch'],
@@ -91,14 +91,14 @@ def toolchain(host, root, commands, definition, cache):
         values[language + '_COMPILER_RANLIB'] = values['RANLIB']
         values[language + '_COMPILE_OBJECT'] = (shlex.join(argv[:-1]) +
             ' <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>')
-        if cache:
-            values[language + '_COMPILER_LAUNCHER'] = host / 'bin/ccache'
+        values[language + '_COMPILER_LAUNCHER'] = host / 'bin/ccache'
     lines = [f'set(CMAKE_{key} {_literal(value)})' for key, value in values.items()]
+    lines.append('set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL "Use local dependencies" FORCE)')
     lines.append(f'set(PKG_CONFIG_EXECUTABLE {_literal(host / "bin/pkg-config")})')
     return '\n'.join(lines) + '\n'
 
 
-def meson_file(host, root, commands, definition, cache):
+def meson_file(host, root, commands, definition):
     """Use the same operation-aware drivers and sysroot as CMake."""
     _checked_drivers(host, root, commands, definition)
     arch = definition['arch']
@@ -108,7 +108,7 @@ def meson_file(host, root, commands, definition, cache):
     lines = ['[binaries]']
     for key, path in values.items():
         argv = [str(path)]
-        if cache and key in ('c', 'cpp'):
+        if key in ('c', 'cpp'):
             argv.insert(0, str(host / 'bin/ccache'))
         if any("'" in arg or '\n' in arg for arg in argv):
             raise SDKError('unsupported character in Meson input')

@@ -1,118 +1,122 @@
 # Initial SDK tools on Linux
 
-Check for a compatible installed native prefix before creating another one.
-Use `/opt/emberbsd` for a new standard native prefix. Have the administrator
-reserve an empty directory for the SDK owner. Build as that user. Keep the
-temporary seed and source checkouts outside the prefix.
-Use `EMBERBSD_CACHE_ROOT` for an external build cache during bootstrap.
-Use the [component client](sdk-client.md) to inspect authenticated catalogs and
-plans when its Python, OpenSSL and pkg_tools prerequisites are available.
-Native packages must match the Linux host CPU, libc and runtime. A NetBSD target
-repository cannot supply Linux executables. Catalog contents can change; use the
-actual plan rather than assuming that a compiler is published.
+Use an existing compatible native prefix when one is available. Use
+`/opt/emberbsd` for a new standard prefix. Ask an administrator to reserve an
+empty directory for the SDK owner. Build as that owner. Keep source checkouts,
+the temporary compiler seed and `EMBERBSD_CACHE_ROOT` outside the prefix.
 
-The [first-install shell script](bootstrap-client.md) currently implements the
-Darwin arm64 bootstrap. Its platform refusal does not mean that Linux source
-builds require that archive. When no compatible binary bootstrap exists, use
-the existing Ports initial native bootstrap below. The client's source fallback
-uses an already prepared native toolset; it does not bootstrap its first compiler.
-Network, signature and integrity failures remain errors.
+The [SDK controller](../scripts/linux-bootstrap.py) checks the host, CPython
+modules and selected tools. It prepares the shared pkgsrc export, then starts
+the pinned pkgsrc bootstrap with explicit compiler and configuration inputs.
+It does not build the native package set. The common Ports recipes own those
+packages and their version pins.
 
-## Acquire the initial native prefix
+## Prepare and run the initial bootstrap
 
-Use a writable local filesystem with executable files, symbolic links and locks,
-and build paths without whitespace or shell metacharacters. Record the SDK and
-Ports commits and initialize Ports' pinned `upstream/pkgsrc` submodule.
-Read the owning Ports [initial Linux bootstrap](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/native-toolset.md#initial-linux-bootstrap).
-It defines seed selection, pkgsrc bootstrap fragments, package configuration and
-the transition to the selected native prefix. Keep recipes and version pins there.
+Read the Ports [initial Linux bootstrap](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/native-toolset.md#initial-linux-bootstrap)
+and [gettext composition](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/gettext-bootstrap.md).
+The Ports guide defines seed selection, pkgsrc configuration, package
+composition and the transition to the native prefix. Use authenticated
+distribution packages or verified upstream sources for the temporary Clang
+seed and host ABI development files. Record the SDK and Ports commits. Initialize
+Ports' pinned `upstream/pkgsrc` submodule before the controller runs.
 
-1. Explicitly acquire an official native Clang/LLVM seed and compatible host ABI
-   development files through the distribution's authenticated package provider
-   or a verified upstream source build. Select its actual executable paths.
-   Keep this temporary bootstrap seed separate from the final Ports prefix.
-2. Provide CPython 3.15 for the control scripts, building the official source if
-   necessary. Check the modules needed by the selected producers before source
-   preparation:
+Build CPython 3.15 from its official source if the host has no compatible
+interpreter. LLVM's xz source archive needs Python's `lzma` module; installing
+the `xz` executable does not provide that module. Install the matching
+development libraries before building Python. The [environment description](../cloud-init.json)
+lists common and producer-specific modules.
 
-   ```sh
-   /absolute/python/bin/python3.15 -c 'import ctypes, ssl, zlib, lzma, bz2'
-   ```
+Create two configuration fragments. The bootstrap fragment selects the seed
+readelf tool, and the installed package fragment includes the exported
+`EMBERBSD-DEFAULTS-MK.CONF` and pkgsrc bootstrap settings. Keep these inputs
+separate from the later SDK-generated native-tool include.
 
-   LLVM's xz archive needs `lzma`; installing the `xz` executable alone does not
-   add that Python module. Supply the corresponding development libraries before
-   building Python. The [environment description](../cloud-init.json) records the
-   common and producer-specific module requirements.
-3. Publish one pkgsrc export stage with explicit Git and patch paths. Reuse
-   it across source owners through their `--pkgsrc-export` option:
+First print the exact commands. Use one shared stage root for all Ports tasks
+on this host:
 
-   ```sh
-   /absolute/python/bin/python3.15 -B /absolute/Ports/scripts/pkgsrc-export-stage.py \
-       prepare /absolute/stages --sdk-source /absolute/EmberBSD-SDK \
-       --git /absolute/bin/git --patch /absolute/bin/patch
-   ```
+```sh
+/absolute/python/bin/python3.15 -B scripts/linux-bootstrap.py \
+  --sdk-source /absolute/EmberBSD-SDK \
+  --ports-source /absolute/EmberBSD-Ports \
+  --python /absolute/python/bin/python3.15 \
+  --git /absolute/bin/git --patch /absolute/bin/patch \
+  --seed-prefix /absolute/llvm-seed \
+  --clang /absolute/llvm-seed/bin/clang \
+  --clangxx /absolute/llvm-seed/bin/clang++ \
+  --readelf /absolute/llvm-seed/bin/llvm-readelf \
+  --export-stages /absolute/stages/pkgsrc \
+  --prefix /opt/emberbsd --workdir /absolute/common-build/native/bootstrap \
+  --pkgdbdir /opt/emberbsd/pkgdb \
+  --bootstrap-fragment /absolute/bootstrap-tools.mk \
+  --mk-fragment /absolute/initial-make.conf --plan
+```
 
-   The command prints the stage directory; its `pkgsrc` child is the tree.
+Review the plan, then repeat the command without `--plan`. The controller
+requires Linux, CPython 3.15 with `ctypes`, `ssl`, `zlib`, `lzma` and `bz2`,
+absolute executable paths, and paths without whitespace. The selected Clang,
+Clang++ and readelf must belong to the declared seed. The destination prefix
+must be absent or empty. The controller checks the bootstrap fragment for the
+exact `TOOLS_PATH.readelf` assignment before running pkgsrc.
 
-4. Bootstrap pkgsrc with the explicitly selected seed. Follow Ports' distinct
-   `--bootstrap-mk-fragment` and installed package configuration inputs. Include
-   the exported common defaults in the initial package configuration. Select
-   archive tools, linker, assembler and readelf explicitly for nested builds.
-   Build native Clang/LLVM from the common recipes in that same prefix, with the
-   host backend and the target backends required by the task.
-   Install and select the prefix's `mksh` before CMake, as the Ports guide
-   specifies. Check the shell in a generated Unix Makefile. Rebuild an initial
-   CMake that still selects the host `/bin/sh` before ordinary builds.
-5. Follow the documented [gettext composition](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/gettext-bootstrap.md):
-   plain gettext tools, then GLib/libcroco, then replacement with the full style
-   variant. Keep object directories separate. After CMake becomes available,
-   replace the transitional `EMBERBSD_NATIVE_BOOTSTRAP` lz4 package with its
-   ordinary full package as the native bootstrap guide requires.
-6. Complete the task's native roles from common Ports recipes, including fetch
-   and its OpenSSL CA package. Select `PKG_OPTIONS.libfetch+=openssl` when
-   acquiring fetch through the initial bootstrap configuration.
-   Generate the SDK native-tool include with Python
-   from that prefix and configure the normal Ports native profile. Ordinary
-   builds then use tools and compiler components from the selected prefix.
+The command prepares or reuses an immutable pkgsrc export keyed by committed
+inputs and the pinned upstream gitlink. It then invokes that export's
+`bootstrap/bootstrap` with the compiler seed, prefix, work directory, package
+database and both configuration fragments. Source export and command routing
+checks do not qualify a complete native toolset.
 
-The native build runners discard ambient proxy settings. On a host that requires
-a proxy, fetch needed archives through its declared network route before the
-closed build. Keep the recipe's checksum checks and retain the shared distfile cache.
+## Complete the native toolset
 
-An OS build that needs `EMBER_GETTEXT_SOURCE` can need native `sysutils/checkperms` and the
-common Libtool source archive. Build missing native dependencies through common Ports.
-The [cross-libtool producer](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/profiles/common-build-tools/cross/prepare-libtool.py)
-accepts `--distdir`. The OS build receipt records its complete command. After
-fetching the archives, add `--distdir /absolute/existing/cache` to that command
-and run it. The OS builder then reuses the completed producer context.
-The OS release CLI also accepts `--distdir /absolute/existing/cache` and forwards
-it to each cross-libtool invocation, including later context refreshes.
+Continue with the Ports procedure. Select archive tools, linker, assembler and
+readelf explicitly for nested builds. Set `PKG_AR`, `PKG_RANLIB`, `PKG_NM`,
+`PKG_STRIP`, `PKG_LD` and `PKG_AS`, their ordinary make aliases, and matching
+`TOOLS_PLATFORM` variables. Select the seed's LLVM archive tools and host
+assembler and linker. `AR` alone does not set `TOOLS_PLATFORM.ar`.
 
-After a failed OS run, select a new empty destination and retain compatible
-object, tool and runtime directories. See [OS release orchestration](os-release.md).
+Build native Clang and LLVM from common Ports recipes in the same prefix. Build
+the host backend and every target backend required by the task. Install the
+prefix's `mksh` before CMake. Set it as `SH`, `CONFIG_SHELL` and
+`TOOLS_PLATFORM.sh`. Check the generated Unix Makefile's `SHELL`. Rebuild
+CMake if it selected the host `/bin/sh`.
 
-Retain verified source archives, installed packages and compatible build objects.
-Reuse these inputs and outputs when a binary host repository is absent.
-Keep a partially bootstrapped prefix labelled as partial until native toolset verification succeeds.
+Follow the documented gettext sequence: plain tools, then GLib/libcroco, then
+the full style variant. Keep object directories separate. After CMake becomes
+available, replace the transitional `EMBERBSD_NATIVE_BOOTSTRAP` lz4 package
+with its ordinary full package. This lifecycle requires the Ports procedure's
+checks before consumers need CMake metadata.
 
-## Return to the component client
+For an initial `net/libfetch` and `net/fetch` build, set
+`PKG_OPTIONS.libfetch+=openssl` and install the Mozilla CA packages. The normal
+native profile uses these packages. Complete the task's native roles from
+common Ports recipes, including fetch and its OpenSSL CA package. Generate the
+SDK native-tool include with Python from the prefix and configure the normal
+Ports native profile. Ordinary builds then use the selected prefix.
 
-Configure the actual Linux host identity, prefix and pkgdb through the
-[client configuration](sdk-client.md#use-the-client). Inspect the catalog and
-task plan before installation. For example, with those prerequisites prepared:
+Native build runners discard ambient proxy settings. Fetch needed archives
+through the declared network route before a closed build. Keep checksum checks
+enabled and retain the shared distfile cache. An OS build that needs
+`EMBER_GETTEXT_SOURCE` can also need native `sysutils/checkperms` and the
+common Libtool source archive. Use `--distdir` on the cross-libtool producer or
+OS release CLI to reuse verified cached archives. After a failed OS run, use a
+new empty destination and retain compatible object, tool and runtime trees.
+
+Retain verified source archives, installed packages and compatible build
+objects. Label an incomplete prefix as partial until the native toolset checks
+succeed. Use the SDK [client configuration](sdk-client.md#use-the-client) to
+inspect the authenticated catalog and task plan. Native packages must match the
+Linux host CPU, libc and runtime. A NetBSD target repository cannot provide
+Linux executables. Catalog contents change; inspect the actual plan.
 
 ```sh
 /absolute/host-pkg-llvm/bin/python3.15 /absolute/EmberBSD-SDK/scripts/packages.py \
-    --config /absolute/client.json list
+  --config /absolute/client.json list
 /absolute/host-pkg-llvm/bin/python3.15 /absolute/EmberBSD-SDK/scripts/packages.py \
-    --config /absolute/client.json plan --set kernel-tools
+  --config /absolute/client.json plan --set kernel-tools
 ```
 
-Set the documented `source` inputs for missing packages. Reuse the native prefix
-and package cache across targets. A kernel needs no application sysroot;
-applications additionally need a target/ABI sysroot and runtime.
-
-These are the existing source and client interfaces. Passing source-export or
-instruction tests alone does not establish a complete Linux compiler bootstrap,
-an OS build, a booted kernel or hardware acceptance. Record those results from
-their actual producers separately.
+Set the documented source inputs for missing packages. Reuse the native prefix
+and package cache across targets. A kernel needs no application sysroot.
+Applications also need a target/ABI sysroot and runtime. The Darwin arm64
+first-install shell script does not provide the Linux seed. Network, signature
+and integrity failures remain errors. A successful pkgsrc bootstrap alone does
+not prove a complete compiler, OS build, booted kernel or hardware acceptance.

@@ -15,9 +15,12 @@ The SDK hashes the executable and stores it as
 `$HOME/.ember-apps/<sha256>` on the device.
 Set `EMBERBSD_DEVICE_CACHE_PARENT` to use an existing absolute directory owned by the remote user.
 The SDK creates `.ember-apps` inside it. A cache hit verifies the file owner,
-mode, link count, and content hash before running it. A cache miss uploads the
-file through SSH standard input, checks its size and hash on the device, and
-installs it without replacing an existing entry. Application arguments pass
+mode, link count, and content hash before running it. A hit sends no application data.
+For larger files, the client keeps SHA-256 hashes of 64 KiB blocks for each path and device.
+If the previous file is available, the device copies it and applies changed blocks with `dd`.
+The client sends the complete file if the base is missing or more than 64 ranges changed.
+The device checks the final size and SHA-256 before it installs a new entry.
+Application arguments pass
 as separate shell arguments. Standard input, output, and error use the SSH
 session. The returned integer is the application's exit status.
 
@@ -40,9 +43,11 @@ versions. Cleanup removes only regular, owned files with a matching hash and
 private mode. Symbolic links, files with extra hard links, corrupt entries,
 and other names are left alone. A running application holds a private hard-link
 lease, so cleanup skips its executable. The cache and lock are private to the
-device account. A stale lock is not removed automatically; if an interrupted
-client leaves one behind, inspect `$HOME/.ember-apps/.lock` on the device and
-remove it only after confirming no SDK operation is active.
+device account. The device must supply `flock` with file descriptor support.
+The remote shell locks the persistent `.lock` directory and records the PID and start time in `.lock/owner`.
+It waits up to 30 seconds for another cache operation and releases the lock before it starts the application.
+The kernel releases the lock when the holder exits. An old owner record does not block a new run.
+Leave the lock directory in place.
 
 Use `symbolize` to resolve addresses against the local executable and its
 debugging symbols:

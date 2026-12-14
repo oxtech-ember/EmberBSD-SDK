@@ -35,7 +35,7 @@ class Applications(TemporaryCase):
             flags=dict(cflags=[], cppflags=[], cxxflags=[], ldflags=[]),
             link_flags=dict(cc=['-llinkonly'], cxx=['-llinkonly']))
         self.write('state/toolchains/aarch64/commands.json', json.dumps(self.record))
-        for name in ('cmake', 'ninja', 'clang', 'clang++', 'ld.lld', 'llvm-ar', 'llvm-ranlib', 'ccache'):
+        for name in ('cmake', 'meson', 'ninja', 'clang', 'clang++', 'ld.lld', 'llvm-ar', 'llvm-ranlib', 'ccache'):
             self.write('sdk/bin/' + name, b'', 0o755)
         self.commands = []
 
@@ -59,7 +59,7 @@ class Applications(TemporaryCase):
         with self.assertRaises(FileExistsError):
             self.invoke('init', '--target', 'amd64')
         self.assertEqual(Path('main.c').read_bytes(), original)
-        for item in (dict(name='../outside'), dict(packages=['bad/../name']), dict(ccache='no'),
+        for item in (dict(name='../outside'), dict(packages=['bad/../name']), dict(ccache=True),
                      dict(target='board'), dict(unknown=True)):
             value = {'target': 'aarch64', 'name': 'demo', **item}
             with self.assertRaises((SDKError, ValueError)):
@@ -120,9 +120,9 @@ class Applications(TemporaryCase):
         self.invoke('init', '--target', 'aarch64', '--name', 'demo')
         self.assertEqual(jsonio.read_json('ember-app.json')['backend'], 'meson')
         cross = app_cmake.meson_file(self.host, self.target, self.command,
-                                     {'arch': 'aarch64', 'triplet': 'aarch64--netbsd'}, False)
+                                     {'arch': 'aarch64', 'triplet': 'aarch64--netbsd'})
         self.assertIn("system = 'netbsd'", cross.splitlines())
-        self.assertIn(f"c = ['{self.command}/cc']", cross.splitlines())
+        self.assertIn(f"c = ['{self.host}/bin/ccache', '{self.command}/cc']", cross.splitlines())
 
     def test_read_only_app_cache_and_policy(self):
         from emberbsd_sdk import workspace
@@ -157,17 +157,41 @@ class Applications(TemporaryCase):
         with patch('emberbsd_sdk.sdk_client.main', side_effect=AssertionError):
             self.assertEqual(self.invoke('deps'), 0)
 
-    def test_change_in_selection_invalidates_configuration(self):
+    def test_app_deps_always_selects_ccache_for_cmake(self):
+        self.invoke('init', '--target', 'aarch64')
+        (self.host / 'bin/ccache').unlink()
+        with patch.object(app_cli, '_installed_roots', return_value={}), \
+                patch('emberbsd_sdk.sdk_client.main', return_value=0) as installer:
+            self.invoke('deps')
+        self.assertIn('devel/ccache@native', installer.call_args.args[0])
+
+    def test_ccache_is_always_enabled_for_cmake(self):
         self.invoke('init', '--target', 'aarch64', '--name', 'demo')
         with patch.object(app_cli, '_run', side_effect=self.command_stub):
             self.invoke('build')
-            value = jsonio.read_json('ember-app.json')
-            jsonio.write_json('ember-app.json', dict(value, ccache=True), exclusive=False)
-            self.invoke('build')
-        self.assertIn('--fresh', self.commands[2])
-        self.assertIn('bin/ccache', (Path(self.commands[3][2]) / 'toolchain.cmake').read_text())
+        self.assertNotIn('ccache', jsonio.read_json('ember-app.json'))
+        work = Path(self.commands[0][self.commands[0].index('-B') + 1])
+        self.assertIn('bin/ccache', (work / 'toolchain.cmake').read_text())
+        self.assertIn('ccache', jsonio.read_json(work / 'inputs.json')['tools'])
+        self.assertIn('set(FETCHCONTENT_FULLY_DISCONNECTED ON', (work / 'toolchain.cmake').read_text())
         with self.assertRaisesRegex(SDKError, 'compiler commands differ'):
-            app_cmake.toolchain(self.host, self.target, self.command, dict(arch='x86_64', triplet='x86_64--netbsd'), False)
+            app_cmake.toolchain(self.host, self.target, self.command, dict(arch='x86_64', triplet='x86_64--netbsd'))
+
+    def test_meson_build_always_uses_ccache(self):
+        Path('meson.build').write_text("project('demo', 'c')\n")
+        self.invoke('init', '--target', 'aarch64', '--name', 'demo')
+        with patch.object(app_cli, '_run', side_effect=self.command_stub):
+            self.invoke('build')
+        work = Path('.ember-build/aarch64/meson-debug')
+        cross = (work / 'cross.ini').read_text()
+        self.assertIn('bin/ccache', cross)
+        self.assertIn('ccache', jsonio.read_json(work / 'inputs.json')['tools'])
+
+    def test_vendor_command_is_available(self):
+        self.invoke('init', '--target', 'aarch64', '--backend', 'go')
+        with patch('emberbsd_sdk.app_languages.vendor', return_value=Path('vendor')) as vendor:
+            self.assertEqual(self.invoke('vendor'), 0)
+        self.assertEqual(vendor.call_args.args[0], 'go')
 
     def test_device_is_explicit_and_arguments_survive(self):
         self.invoke('init', '--target', 'aarch64', '--name', 'demo')

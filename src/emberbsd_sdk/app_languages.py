@@ -3,22 +3,24 @@
 """Create and build small Python, Cargo and Go applications."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
-import zipapp
-import stat
+import shutil
 import subprocess
 import tempfile
+import zipapp
 import zipfile
 
 from . import elf, paths
 from .errors import SDKError
+from .publication import publish_directory_noreplace
 from .targets import target_definition
 
 _BACKENDS = ('python', 'cargo', 'go')
-_SKIP_DIRS = {'.git', '.ember-build', '__pycache__', '.pytest_cache',
+_SKIP_DIRS = {'.git', '.hg', '.svn', '.ember-build', '__pycache__', '.pytest_cache',
               '.mypy_cache', '.ruff_cache', '.cache', 'node_modules',
-              '.venv', 'venv', 'target', 'dist'}
+              '.venv', 'venv', 'target', 'dist', '.local'}
 
 _TEMPLATES = {
     'python': {'__main__.py': '#!/usr/pkg/bin/python3.15\n\n\ndef main():\n    print("Hello, EmberBSD!")\n\n\nif __name__ == "__main__":\n    main()\n',
@@ -109,30 +111,50 @@ def _verify_elf(path, definition):
         elf.read_elf_header(path, machine=definition['elf'], riscv32_soft_float=True)
 
 
-def _python_files(source):
+def _python_files(source, output):
+    output = Path(output).resolve()
+    root = Path(source).resolve()
     files = []
-    for base, dirs, names in os.walk(source, followlinks=False):
-        dirs[:] = [name for name in dirs if not name.startswith('.') and name != 'tests' and name not in _SKIP_DIRS and
+
+    def excluded(path):
+        return (path.name in _SKIP_DIRS or path.name == '.env' or path.name.startswith('.env.')
+                or path.suffix in ('.pyc', '.pyo', '.pyz') or path == output)
+
+    def walk_error(error):
+        raise SDKError(f'cannot read Python application resources: {error}') from error
+
+    for base, dirs, names in os.walk(root, followlinks=False, onerror=walk_error):
+        dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and
                    not (Path(base) / name).is_symlink()]
         for name in names:
             path = Path(base) / name
-            if name.startswith('.') or not name.endswith('.py') or path.is_symlink() or not path.is_file():
+            relative = path.relative_to(root).as_posix()
+            if excluded(path):
                 continue
-            relative = path.relative_to(source).as_posix()
+            if path.is_symlink():
+                try:
+                    resolved = path.resolve(strict=True)
+                    resolved.relative_to(root)
+                except (OSError, ValueError):
+                    continue
+                if excluded(resolved) or _SKIP_DIRS.intersection(resolved.relative_to(root).parts):
+                    continue
+            if not path.is_file():
+                continue
             files.append((relative, path))
     files.sort()
     if not any(relative == '__main__.py' for relative, _ in files):
         raise SDKError('Python application requires a top-level __main__.py')
     digest = hashlib.sha256()
     for relative, path in files:
-        digest.update(relative.encode('utf-8') + b'\0')
-        digest.update(repr(paths.stable_identity(path.stat())).encode('ascii'))
+        # A local receipt can use file identities. A warm build need not read every resource.
+        digest.update(relative.encode('utf-8') + b'\0' + repr(paths.stable_identity(path.stat())).encode() + b'\0')
     return files, digest.hexdigest()
 
 
 def _python_build(project, source, work, host, env, descriptors, action, explain):
-    files, identity = _python_files(source)
     destination = work / 'python' / (project['name'] + '.pyz')
+    files, identity = _python_files(source, destination)
     receipt = destination.with_suffix('.inputs')
     destination.parent.mkdir(parents=True, exist_ok=True)
     current = False
@@ -144,7 +166,6 @@ def _python_build(project, source, work, host, env, descriptors, action, explain
     if not current:
         if explain:
             print('Pack Python application:', 'changed source inputs', flush=True)
-        destination.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix='.app-', dir=destination.parent)
         try:
             with os.fdopen(fd, 'wb') as stream:
@@ -154,7 +175,9 @@ def _python_build(project, source, work, host, env, descriptors, action, explain
                         info = zipfile.ZipInfo(relative, (1980, 1, 1, 0, 0, 0))
                         info.compress_type = zipfile.ZIP_DEFLATED
                         info.external_attr = 0o100644 << 16
-                        archive.writestr(info, path.read_bytes())
+                        info.file_size = path.stat().st_size
+                        with path.open('rb') as data, archive.open(info, 'w') as entry:
+                            shutil.copyfileobj(data, entry)
             os.chmod(temporary, 0o755)
             if zipapp.get_interpreter(temporary) != '/usr/pkg/bin/python3.15':
                 raise SDKError('failed to create the Python application launcher')
@@ -178,6 +201,64 @@ def _python_build(project, source, work, host, env, descriptors, action, explain
         _run([python, '-m', 'unittest', 'discover', '-s', tests, '-v'],
              source=source, env=env, descriptors=descriptors)
     return destination
+
+
+def vendor(backend: str, project: dict, source: Path, host: Path, env: dict,
+           descriptors: tuple) -> Path:
+    """Fetch locked Cargo or Go modules and publish vendor/ as one directory."""
+    backend = _backend(backend)
+    if backend not in ('cargo', 'go'):
+        raise SDKError('app vendor supports Cargo and Go')
+    source, host = Path(source), Path(host)
+    source = _project(source, project.get('name'), backend)
+    manifest = source / ('Cargo.toml' if backend == 'cargo' else 'go.mod')
+    if not manifest.is_file():
+        raise SDKError(f'{backend} application manifest is missing')
+    if backend == 'cargo' and not (source / 'Cargo.lock').is_file():
+        raise SDKError('Cargo application requires Cargo.lock')
+    destination = source / 'vendor'
+    if os.path.lexists(destination):
+        raise SDKError('vendor/ already exists; move it yourself before fetching dependencies')
+    cache = source / '.ember-build'
+    if cache.is_symlink():
+        raise SDKError('the application build directory must be local to this project')
+    cache.mkdir(exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix='.ember-vendor-', dir=cache))
+    project_copy = stage / 'project'
+    try:
+        if backend == 'cargo':
+            tool = _host_tool(host, 'cargo')
+            output = stage / 'vendor'
+            cargo_env = dict(env, CARGO_HOME=str(cache / 'cargo-home'),
+                             CARGO_NET_OFFLINE='false', CARGO_TARGET_OFFLINE='false')
+            _run([tool, 'vendor', '--locked', '--manifest-path', manifest,
+                  '--versioned-dirs', output], source=source, env=cargo_env, descriptors=descriptors)
+        else:
+            tool = _host_tool(host, 'go')
+            def ignored(directory, names):
+                return [name for name in names if name in _SKIP_DIRS or
+                        name in ('.env', '.env.local') or name == 'vendor']
+            shutil.copytree(source, project_copy, ignore=ignored, symlinks=True)
+            go_env = dict(env, GOPROXY=os.environ.get('GOPROXY', 'https://proxy.golang.org,direct'),
+                          GOSUMDB=os.environ.get('GOSUMDB', 'sum.golang.org'),
+                          GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='',
+                          GOMODCACHE=str(cache / 'go-mod-cache'))
+            _run([tool, 'mod', 'vendor'], source=project_copy, env=go_env, descriptors=descriptors)
+            for name in ('go.mod', 'go.sum'):
+                original = source / name
+                copied = project_copy / name
+                if original.exists() != copied.exists() or (original.exists() and
+                        original.read_bytes() != copied.read_bytes()):
+                    raise SDKError(f'Go changed {name}; update the lock data before vendoring')
+            output = project_copy / 'vendor'
+        if not output.is_dir() or output.is_symlink():
+            raise SDKError('dependency tool did not produce a vendor directory')
+        if os.path.lexists(destination):
+            raise SDKError('vendor/ appeared during dependency fetch; preserved it')
+        publish_directory_noreplace(output, destination)
+        return destination
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def _cargo_target(target):
@@ -207,13 +288,18 @@ def _cargo_build(project, source, work, host, commands, env, jobs, descriptors,
     if not rustlib.is_dir() or not any(rustlib.glob('libstd-*.rlib')):
         raise SDKError(f'missing preinstalled Rust standard library for {triple}')
     cargo_target_key = 'CARGO_TARGET_' + triple.upper().replace('-', '_') + '_LINKER'
-    cargo_env = dict(env, CARGO_HOME=str(work / 'cargo-home'), CARGO_TARGET_DIR=str(work / 'cargo'),
+    cargo_env = dict(env, CARGO_HOME=str(source / '.ember-build' / 'cargo-home'), CARGO_TARGET_DIR=str(work / 'cargo'),
                      CARGO_NET_OFFLINE='true', CARGO_TARGET_OFFLINE='true',
                      RUSTC=str(rustc), RUSTFLAGS='', CARGO_ENCODED_RUSTFLAGS='',
                      **{cargo_target_key: str(linker)})
     output = work / 'cargo' / triple / ('release' if action == 'release' else 'debug') / project['name']
     build = [cargo, 'build', '--offline', '--locked', '--target', triple,
              '--manifest-path', manifest]
+    vendored = []
+    if (source / 'vendor').is_dir():
+        vendored = ['--config', 'source.crates-io.replace-with="vendored-sources"',
+                    '--config', 'source.vendored-sources.directory=' + json.dumps(str(source / 'vendor'))]
+    build += vendored
     build += ['--release'] if action == 'release' else []
     if explain:
         print('Build Cargo target:', triple, flush=True)
@@ -221,6 +307,7 @@ def _cargo_build(project, source, work, host, commands, env, jobs, descriptors,
     if action in ('test', 'release'):
         test = [cargo, 'test', '--offline', '--locked', '--target', triple,
                 '--manifest-path', manifest, '--no-run']
+        test += vendored
         if action == 'release':
             test.append('--release')
         _run(test, source=source, env=cargo_env, descriptors=descriptors)
@@ -243,8 +330,8 @@ def _go_build(project, source, work, host, env, jobs, descriptors, action, expla
     destination = work / 'go' / project['name']
     destination.parent.mkdir(parents=True, exist_ok=True)
     go_env = dict(env, GOOS='netbsd', GOARCH=arch, CGO_ENABLED='0', GOPROXY='off',
-                  GOSUMDB='off', GOTOOLCHAIN='local', GOENV='off', GOFLAGS='',
-                  GOCACHE=str(work / 'go-cache'), GOMODCACHE=str(work / 'go-mod-cache'))
+                  GOSUMDB='off', GOTOOLCHAIN='local', GOENV='off', GOWORK='off', GOFLAGS='',
+                  GOCACHE=str(work / 'go-cache'), GOMODCACHE=str(source / '.ember-build' / 'go-mod-cache'))
     module_mode = 'vendor' if (source / 'vendor').is_dir() else 'readonly'
     build = [go, 'build', '-mod=' + module_mode, '-p', str(jobs), '-trimpath',
              '-o', destination, '.']

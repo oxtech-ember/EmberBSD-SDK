@@ -28,7 +28,7 @@ class LanguageApplications(TemporaryCase):
         self.linker = self.write('commands/cc', '#!/bin/sh\nexit 0\n', 0o755)
         self.env = {'PATH': str(self.host / 'bin'), 'MAKEFLAGS': '--jobserver-auth=3,4'}
         self.project = {'name': 'hello-world', 'target': 'aarch64', 'packages': [],
-                        'ccache': False, 'backend': 'python'}
+                        'backend': 'python'}
 
     def build(self, backend, action='build', **kwargs):
         project = dict(self.project, backend=backend)
@@ -67,26 +67,51 @@ class LanguageApplications(TemporaryCase):
             app_languages.init(blocked, 'blocked', 'go')
         self.assertEqual([p.name for p in blocked.iterdir()], ['keep.txt'])
 
-    def test_python_zipapp_is_executable_incremental_and_excludes_caches(self):
+    def test_python_zipapp_is_reproducible_and_includes_project_resources(self):
         app_languages.init(self.source, 'hello-world', 'python')
         self.rootfs.rmdir()  # A Python zipapp needs no target sysroot.
         self.write('source/.git/config', 'secret')
+        self.write('source/subproject/.git', 'gitdir: /private/worktree')
+        (self.source / 'hidden').symlink_to('.git/config')
         self.write('source/.env', 'secret')
         self.write('source/.local/private.py', 'secret')
         self.write('source/__pycache__/ignored.pyc', b'ignored')
+        self.write('source/assets/nested/settings.json', '{"ok":true}')
+        self.write('source/assets/template.html', '<b>hello</b>')
+        self.write('source/assets/model.bin', b'\x00\xffdata')
+        (self.source / 'assets/in-tree.json').symlink_to('nested/settings.json')
+        outside = self.root / 'outside-secret.bin'
+        outside.write_bytes(b'secret')
+        (self.source / 'assets/outside.bin').symlink_to(outside)
+        self.write('source/.gitignore', '.env\n')
         result = self.build('python')
         self.assertEqual(result.read_bytes().splitlines()[0], b'#!/usr/pkg/bin/python3.15')
         self.assertTrue(os.access(result, os.X_OK))
         with zipfile.ZipFile(result) as archive:
             self.assertIn('__main__.py', archive.namelist())
-            self.assertEqual(archive.namelist(), ['__main__.py'])
+            self.assertEqual(archive.namelist(), ['.gitignore', '__main__.py', 'assets/in-tree.json',
+                                                   'assets/model.bin', 'assets/nested/settings.json', 'assets/template.html',
+                                                   'tests/test_app.py'])
+            self.assertEqual(archive.read('assets/model.bin'), b'\x00\xffdata')
+            self.assertEqual(archive.read('assets/in-tree.json'), b'{"ok":true}')
             self.assertNotIn('__pycache__/ignored.pyc', archive.namelist())
         stamp = result.stat().st_mtime_ns
+        first = result.read_bytes()
         self.build('python', explain=True)
         self.assertEqual(result.stat().st_mtime_ns, stamp)
-        (self.source / '__main__.py').write_text('print("changed")\n')
+        self.assertEqual(result.read_bytes(), first)
+        (self.source / 'assets/template.html').write_text('changed')
         self.build('python')
+        with zipfile.ZipFile(result) as archive:
+            self.assertEqual(archive.read('assets/template.html'), b'changed')
         self.assertNotEqual(result.stat().st_mtime_ns, stamp)
+
+    def test_python_archive_excludes_a_source_copy_of_itself(self):
+        app_languages.init(self.source, 'hello-world', 'python')
+        (self.source / 'old.pyz').write_bytes(b'prior archive')
+        result = self.build('python')
+        with zipfile.ZipFile(result) as archive:
+            self.assertNotIn('old.pyz', archive.namelist())
 
     def test_python_tests_run_with_sdk_python(self):
         app_languages.init(self.source, 'hello-world', 'python')
@@ -104,6 +129,7 @@ class LanguageApplications(TemporaryCase):
         self.write('host/lib/rustlib/aarch64-unknown-netbsd/lib/libstd-test.rlib', b'')
         self.write('host/bin/cargo', b'', 0o755)
         self.write('host/bin/rustc', b'', 0o755)
+        (self.source / 'vendor').mkdir()
         out = self.work / 'cargo/aarch64-unknown-netbsd/debug/hello-world'
 
         calls = []
@@ -120,8 +146,13 @@ class LanguageApplications(TemporaryCase):
         with patch.object(app_languages, '_host_tool', side_effect=lambda _host, role: self.host / 'bin' / role), \
                 patch.object(app_languages, '_run', side_effect=lambda argv, **kw: run([str(v) for v in argv], **kw)), \
                 patch('emberbsd_sdk.app_languages.subprocess.run', side_effect=run):
-            result = self.build('cargo')
+            result = self.build('cargo', action='test')
         self.assertEqual(result, out)
+        actions = [argv for argv in calls if argv[0].endswith('/cargo')]
+        self.assertEqual([argv[1] for argv in actions], ['build', 'test'])
+        for argv in actions:
+            self.assertIn('source.crates-io.replace-with="vendored-sources"', argv)
+            self.assertIn(f'source.vendored-sources.directory="{self.source}/vendor"', argv)
         cargo_call = next(argv for argv in calls if argv[0].endswith('/cargo'))
         self.assertIn('--offline', cargo_call)
         self.assertIn('--locked', cargo_call)
@@ -195,6 +226,65 @@ class LanguageApplications(TemporaryCase):
             self.assertIn('-p', argv)
             self.assertIn('3', argv)
         self.assertIn('-c', calls[1][0])
+
+    def test_vendor_publishes_atomically_and_refuses_existing_user_data(self):
+        self.write('source/Cargo.toml', '[package]\nname="hello-world"\n')
+        self.write('source/Cargo.lock', 'version = 4\n')
+        self.write('host/bin/cargo', b'', 0o755)
+        calls = []
+
+        def run(argv, *, source, env, descriptors):
+            calls.append([str(v) for v in argv])
+            out = Path(argv[-1])
+            (out / 'serde').mkdir(parents=True)
+            (out / 'serde/lib.rs').write_text('// vendored')
+
+        with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/cargo'), \
+                patch.object(app_languages, '_run', side_effect=run):
+            result = app_languages.vendor('cargo', self.project, self.source, self.host,
+                                          self.env, ())
+        self.assertEqual(result, self.source / 'vendor')
+        self.assertTrue((result / 'serde/lib.rs').is_file())
+        self.assertIn('--locked', calls[0])
+        sentinel = result / 'keep.txt'
+        sentinel.write_text('user data')
+        with patch.object(app_languages, '_host_tool', side_effect=AssertionError):
+            with self.assertRaisesRegex(SDKError, 'already exists'):
+                app_languages.vendor('cargo', self.project, self.source, self.host, self.env, ())
+        self.assertEqual(sentinel.read_text(), 'user data')
+
+    def test_vendor_discards_partial_fetch(self):
+        self.write('source/Cargo.toml', '[package]\nname="hello-world"\n')
+        self.write('source/Cargo.lock', 'version = 4\n')
+        self.write('host/bin/cargo', b'', 0o755)
+        with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/cargo'), \
+                patch.object(app_languages, '_run', side_effect=RuntimeError('fetch failed')):
+            with self.assertRaisesRegex(RuntimeError, 'fetch failed'):
+                app_languages.vendor('cargo', self.project, self.source, self.host, self.env, ())
+        self.assertFalse((self.source / 'vendor').exists())
+        self.assertFalse(any(p.name.startswith('.ember-vendor-') for p in self.root.iterdir()))
+
+    def test_go_vendor_uses_sdk_tool_and_keeps_lock_files_unchanged(self):
+        mod = self.write('source/go.mod', 'module example.invalid/hello\ngo 1.23.0\n')
+        sums = self.write('source/go.sum', 'example.invalid/lib v1.0.0 h1:locked\n')
+        self.write('host/bin/go', b'', 0o755)
+        calls = []
+
+        def run(argv, *, source, env, descriptors):
+            calls.append((list(map(str, argv)), env))
+            self.assertEqual((Path(source) / 'go.mod').read_bytes(), mod.read_bytes())
+            self.assertEqual((Path(source) / 'go.sum').read_bytes(), sums.read_bytes())
+            (Path(source) / 'vendor/example.invalid/lib').mkdir(parents=True)
+            (Path(source) / 'vendor/example.invalid/lib/lib.go').write_text('package lib')
+
+        with patch.object(app_languages, '_host_tool', return_value=self.host / 'bin/go'), \
+                patch.object(app_languages, '_run', side_effect=run):
+            result = app_languages.vendor('go', self.project, self.source, self.host, self.env, ())
+        self.assertTrue((result / 'example.invalid/lib/lib.go').is_file())
+        self.assertEqual(calls[0][0][1:3], ['mod', 'vendor'])
+        self.assertIn('GOMODCACHE', calls[0][1])
+        self.assertEqual(mod.read_bytes(), b'module example.invalid/hello\ngo 1.23.0\n')
+        self.assertEqual(sums.read_bytes(), b'example.invalid/lib v1.0.0 h1:locked\n')
 
     def test_unsupported_languages_and_missing_project_inputs_fail_closed(self):
         with self.assertRaisesRegex(SDKError, 'backend'):

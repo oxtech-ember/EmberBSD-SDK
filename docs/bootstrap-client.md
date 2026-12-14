@@ -41,8 +41,8 @@ ownership or permissions or run downloaded code with elevated privilege.
 Choose a path without spaces or shell metacharacters, as required by Ports.
 
 For the development commands in `ember-sdk app`, see
-[the source client procedure](applications.md#use-the-source-client-with-an-installed-bootstrap).
-It also works alongside client 0.27.
+[the published client](applications.md#use-the-published-client).
+Darwin arm64 client 0.27 can download the new client without a source checkout.
 
 ## Installation paths
 

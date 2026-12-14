@@ -3,6 +3,30 @@
 This page documents bootstrap qualification, legacy recovery and package
 contracts. For installation, see the [user guide](bootstrap-client.md).
 
+## Publish a Darwin client update
+
+Use a clean SDK checkout and the SDK Python. [Fetch the signed catalog](s3-read.md)
+and its current Darwin arm64 bootstrap archive. Keep the original archive compressed.
+Select a new numeric version and an unused output directory.
+
+```sh
+python3 scripts/prepare-client-update.py --host-prefix "$HOST" \
+  --snapshot "$CATALOG" --archive "$ARCHIVE" --version "$VERSION" \
+  --trust-root trust/emberbsd-release-root.pem --output "$OUTPUT" \
+  --forbid-prefix "$HOME/" --forbid-prefix "$PWD"
+python3 scripts/release.py --host-prefix "$HOST" seal-release "$OUTPUT/draft.json" \
+  --directory "$OUTPUT" --output "$OUTPUT/release.p7m" \
+  --signer-directory "$SIGNER" --trust-root trust/emberbsd-release-root.pem \
+  --reuse-current "$CATALOG/release.p7m"
+```
+
+Preparation checks the signed snapshot and the original archive.
+It preserves the runtime packages and all package indexes.
+It replaces the embedded client and its digest and stages the same client as a separate zipapp.
+Check a clean installation and run the zipapp with an existing SDK.
+Follow the [sparse publication procedure](s3-publish.md#publish) with the printed current SHA-256.
+If the channel changed, prepare a new draft from the new snapshot.
+
 ## First-install implementation
 
 The first installer uses macOS curl, LibreSSL, plutil, osascript and tar.

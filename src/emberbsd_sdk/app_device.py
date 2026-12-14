@@ -10,8 +10,10 @@ import shlex
 import shutil
 import stat
 import subprocess
+import tempfile
 
 
+_BLOCK = 64 * 1024
 _SSH_OPTIONS = (
     '-o', 'BatchMode=yes', '-o', 'PasswordAuthentication=no',
     '-o', 'KbdInteractiveAuthentication=no', '-o', 'StrictHostKeyChecking=yes',
@@ -38,33 +40,60 @@ if [ ! -e "$root" ] && [ ! -L "$root" ]; then mkdir -m 700 "$root" 2>/dev/null |
 }
 lock=$root/.lock
 locked=no
+lock_pid=
+lock_time=
+owner_tmp=
 tmp=
+patch=
 lease=
 cleanup() {
+    [ -z "$patch" ] || rm -f "$patch"
     [ -z "$tmp" ] || rm -f "$tmp"
     [ -z "$lease" ] || rm -f "$lease"
-    if [ "$locked" = yes ]; then rmdir "$lock" 2>/dev/null || :; fi
+    [ -z "$owner_tmp" ] || rm -f "$owner_tmp"
+    if [ "$locked" = yes ]; then
+        if [ -f "$lock/owner" ] && [ ! -L "$lock/owner" ] &&
+            [ "$(cat "$lock/owner" 2>/dev/null)" = "$lock_pid|$lock_time" ]; then
+            rm -f "$lock/owner"
+        fi
+        exec 9<&-
+    fi
 }
 trap cleanup EXIT
 acquire() {
-    attempts=0
-    while ! mkdir -m 700 "$lock" 2>/dev/null; do
-        if [ -e "$lock" ] || [ -L "$lock" ]; then
-            [ -d "$lock" ] && [ ! -L "$lock" ] &&
-                [ "$(stat -f %u "$lock")" = "$uid" ] &&
-                [ "$(stat -f %Lp "$lock")" = 700 ] || {
-                    echo "ember-sdk: unsafe application cache lock" >&2
-                    return 1
-                }
-        fi
-        attempts=$((attempts + 1))
-        [ "$attempts" -lt 300 ] || { echo "ember-sdk: application cache is busy" >&2; return 1; }
-        sleep 0.1
-    done
+    if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then mkdir -m 700 "$lock" 2>/dev/null || :; fi
+    [ -d "$lock" ] && [ ! -L "$lock" ] &&
+        [ "$(stat -f %u "$lock")" = "$uid" ] &&
+        [ "$(stat -f %Lp "$lock")" = 700 ] || {
+            echo "ember-sdk: unsafe application cache lock" >&2
+            return 1
+        }
+    exec 9< "$lock" || { echo "ember-sdk: cannot open application cache lock" >&2; return 1; }
+    # Keep the directory descriptor open after flock exits; the lock follows this open file description.
+    # NetBSD sh closes extra descriptors on exec. Duplicate this one onto stdin.
+    flock -x -w 30 0 <&9 || {
+        exec 9<&-
+        echo "ember-sdk: application cache is busy" >&2
+        return 1
+    }
     locked=yes
+    lock_pid=$$
+    lock_time=$(date +%s) || return 1
+    owner_tmp=$lock/.owner.$lock_pid.$lock_time
+    printf '%s|%s\n' "$lock_pid" "$lock_time" > "$owner_tmp" || return 1
+    mv -f "$owner_tmp" "$lock/owner" || return 1
+    owner_tmp=
 }
 release() {
-    if [ "$locked" = yes ]; then rmdir "$lock"; locked=no; fi
+    if [ "$locked" = yes ]; then
+        if [ -f "$lock/owner" ] && [ "$(cat "$lock/owner" 2>/dev/null)" = "$lock_pid|$lock_time" ]; then
+            rm -f "$lock/owner"
+        else
+            echo "ember-sdk: application cache lock ownership changed" >&2
+        fi
+        exec 9<&-
+        locked=no
+    fi
 }
 verify_entry() {
     candidate=$1
@@ -182,12 +211,33 @@ exit 42
                                                str(size)], control_path), input_data=b'')
 
 
-def _upload(ssh, device, control_path, executable, digest, size):
+def _upload(ssh, device, control_path, executable, digest, size, delta=None):
     script = _CACHE_SETUP + r'''
 acquire || exit 75
 target=$root/$digest
 tmp=$(mktemp "$root/.upload.XXXXXXXX")
-head -c "$size" > "$tmp"
+if [ "$#" = 0 ]; then
+    head -c "$size" > "$tmp"
+else
+    base=$1
+    block=$2
+    shift 2
+    # A concurrent run can evict the previous entry after the probe.
+    if ! verify_entry "$root/$base" "$base" 1; then
+        cat >/dev/null
+        printf 'NOBASE\n'
+        exit 42
+    fi
+    head -c "$size" "$root/$base" > "$tmp"
+    patch=$(mktemp "$root/.patch.XXXXXXXX")
+    cat > "$patch"
+    offset=0
+    while [ "$#" -gt 0 ]; do
+        dd if="$patch" of="$tmp" bs="$block" skip="$offset" seek="$1" count="$2" conv=notrunc 2>/dev/null
+        offset=$((offset + $2))
+        shift 2
+    done
+fi
 [ "$(stat -f %z "$tmp")" = "$size" ] || { echo "ember-sdk: incomplete application upload" >&2; exit 74; }
 [ "$(sha256 -q "$tmp")" = "$digest" ] || { echo "ember-sdk: application upload hash mismatch" >&2; exit 74; }
 chmod 700 "$tmp"
@@ -197,10 +247,24 @@ tmp=
 verify_entry "$target" "$digest" 1 || { echo "ember-sdk: cache entry changed during upload" >&2; exit 74; }
 release
 '''
-    with executable.open('rb') as stream:
+    extra = []
+    with executable.open('rb') as source, tempfile.SpooledTemporaryFile(max_size=2**20) as payload:
+        stream = source
+        if delta is not None:
+            base, ranges = delta
+            extra = [base, str(_BLOCK)]
+            for start, count in ranges:
+                extra.extend((str(start), str(count)))
+                source.seek(start * _BLOCK)
+                for _ in range(count):
+                    payload.write(source.read(_BLOCK))
+            payload.seek(0)
+            stream = payload
         result = subprocess.run(_ssh_command(ssh, device,
-            ['sh', '-c', script, 'ember-app', digest, str(size)], control_path),
+            ['sh', '-c', script, 'ember-app', digest, str(size), *extra], control_path),
             stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if delta is not None and result.returncode == 42 and result.stdout == b'NOBASE\n':
+        return _upload(ssh, device, control_path, executable, digest, size)
     if result.returncode:
         detail = result.stderr.decode('utf-8', 'replace').strip()
         suffix = f': {detail}' if detail else ''
@@ -271,14 +335,35 @@ exit "$status"
     return result.returncode
 
 
-def _remote_path(executable):
+def _fingerprint(executable):
     digest = hashlib.sha256()
     size = 0
+    blocks = []
     with executable.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        for chunk in iter(lambda: stream.read(_BLOCK), b''):
             digest.update(chunk)
+            blocks.append(hashlib.sha256(chunk).digest())
             size += len(chunk)
-    return digest.hexdigest(), size
+    return digest.hexdigest(), size, blocks
+
+
+def _changed_blocks(previous, blocks):
+    """Coalesce adjacent changes. Keep the SSH command and remote dd count bounded."""
+    if len(previous) < 64 or len(previous) % 32:
+        return None
+    ranges = []
+    for index, block in enumerate(blocks):
+        if block == previous[(index + 1) * 32:(index + 2) * 32]:
+            continue
+        if ranges and sum(ranges[-1]) == index:
+            ranges[-1][1] += 1
+        else:
+            ranges.append([index, 1])
+        if len(ranges) > 64:
+            return None
+    if sum(count for _, count in ranges) == len(blocks):
+        return None
+    return previous[:32].hex(), ranges
 
 
 def run_device(executable: Path, device: str, values: list[str], *, host_prefix: Path) -> int:
@@ -288,10 +373,29 @@ def run_device(executable: Path, device: str, values: list[str], *, host_prefix:
     values = _arguments(values)
     ssh = _ssh_program(host_prefix)
     control_path = _control_path(device)
-    digest, size = _remote_path(executable)
+    digest, size, blocks = _fingerprint(executable)
     result = _remote_probe(ssh, device, control_path, digest, size)
     if result.returncode == 42 and result.stdout == b'MISS\n':
-        _upload(ssh, device, control_path, executable, digest, size)
+        previous = b''
+        if len(blocks) > 1:
+            key = hashlib.sha256(os.fsencode(device) + b'\0' + os.fsencode(executable.resolve())).hexdigest()
+            receipt = _control_directory() / ('blocks-' + key)
+            try:
+                if not receipt.is_symlink():
+                    previous = receipt.read_bytes()
+            except OSError:
+                pass
+        _upload(ssh, device, control_path, executable, digest, size, _changed_blocks(previous, blocks))
+        if len(blocks) > 1:
+            # This is only a transport hint. The board checks the complete file.
+            try:
+                with tempfile.NamedTemporaryFile(dir=receipt.parent, delete_on_close=False) as tmp:
+                    tmp.write(bytes.fromhex(digest))
+                    tmp.writelines(blocks)
+                    tmp.close()
+                    os.replace(tmp.name, receipt)
+            except OSError:
+                pass
     elif result.returncode != 0 or result.stdout != b'HIT\n':
         detail = result.stderr.decode('utf-8', 'replace').strip()
         suffix = f': {detail}' if detail else ''
