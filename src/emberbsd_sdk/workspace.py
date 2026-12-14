@@ -89,8 +89,7 @@ def pkgsrc_export_stage(root, fingerprint, source_pkgsrc=None):
     return str(stage)
 
 
-def hold_shared_pkgsrc_export(stage, ports_root, sdk_source, git, patch):
-    """Verify the selected Ports export and return its held shared-lock fd."""
+def _export_identity(stage, ports_root):
     identity = Path(ports_root) / 'scripts/pkgsrc-source-identity.py'
     if not identity.is_file():
         raise SDKError('Ports source lacks the shared pkgsrc export identity helper')
@@ -100,6 +99,26 @@ def hold_shared_pkgsrc_export(stage, ports_root, sdk_source, git, patch):
         raise SDKError('cannot load the shared pkgsrc export identity helper')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def lock_source_query(pkgsrc, ports_root, stack):
+    """Protect a read-only make query against removal of a shared export."""
+    tree = Path(pkgsrc).resolve()
+    stage = tree.parent
+    receipt = stage / 'pkgsrc-export.json'
+    if not receipt.is_file() and not (tree.name == 'pkgsrc' and re.fullmatch('[0-9a-f]{64}', stage.name)):
+        return ()
+    descriptor = _export_identity(stage, ports_root).open_stage_lock(stage, fcntl.LOCK_SH)
+    stack.callback(os.close, descriptor)
+    if not receipt.is_file():
+        raise SDKError('the selected Ports export is no longer available')
+    return (descriptor,)
+
+
+def hold_shared_pkgsrc_export(stage, ports_root, sdk_source, git, patch):
+    """Verify the selected Ports export and return its held shared-lock fd."""
+    module = _export_identity(stage, ports_root)
     stage = Path(stage)
     descriptor = None
     try:

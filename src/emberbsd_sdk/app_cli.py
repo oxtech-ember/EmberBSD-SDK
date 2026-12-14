@@ -149,15 +149,9 @@ def _installed_roots(host, repos, requested):
     if not requested:
         return {}
     from .host_prefix import load_host_prefix
-    from .package_install import installed_inventory
+    from .package_install import installed_roots
     native = load_host_prefix(str(host), required_roles=('pkg_info',))
-    found = {}
-    for repo, _ in repos:
-        if any(v.endswith('@native') == bool(repo.get('host')) for v in requested):
-            for record in installed_inventory(native, repo):
-                if record['root'] in requested:
-                    found[record['root']] = record['pkgname']
-    return found
+    return installed_roots(native, (repo for repo, _ in repos), requested)
 
 
 def _check_roots(host, repos, requested):

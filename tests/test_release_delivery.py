@@ -205,7 +205,8 @@ class DeliveryTests(unittest.TestCase):
         self.work = self.root / self._testMethodName
         self.work.mkdir(mode=0o700)
 
-    def release(self, name='one', payload=b'payload' * 1000, index=b'index fixture', *, target=None):
+    def release(self, name='one', payload=b'payload' * 1000, index=b'index fixture', *, target=None,
+                extra_indexes=()):
         directory = self.work / name
         directory.mkdir()
         (directory / 'payload').write_bytes(payload)
@@ -217,6 +218,13 @@ class DeliveryTests(unittest.TestCase):
                      for identity, path, kind, size in (
                          ('bootstrap', 'payload', 'bootstrap', len(payload)),
                          ('index', 'host/pkg_summary.gz', 'package-index', len(index)))]
+        for repository, contents in extra_indexes:
+            (directory / repository).mkdir()
+            path = f'{repository}/pkg_summary.gz'
+            (directory / path).write_bytes(contents)
+            artifacts.append(dict(id=f'{repository}-index', path=path, kind='package-index',
+                                  host=host, target=None, unpacked_size=len(contents),
+                                  depends=[], licenses=['2-clause-bsd']))
         if target is not None:
             artifacts[0].update(id='os-boot', kind='os-set', host=None, target=target)
         draft = dict(schema='emberbsd.release.v1', release_id=name, created_at=int(time.time()),
@@ -461,6 +469,46 @@ class DeliveryTests(unittest.TestCase):
                     self.fail('corrupt index was yielded')
             self.assertFalse(cached_index.exists())
         self.assertEqual(list(self.work.glob('.release-metadata-*')), [])
+
+    def test_configured_repositories_fetch_only_published_selected_indexes(self):
+        self.publish(self.release(extra_indexes=(('target', b'target index'),)))
+        cache = release_delivery.MetadataCache(self.work / 'cache' / 'metadata')
+        requested = []
+        original = http_fixture.ObjectHandler.get
+
+        def counting_get(handler, head=False):
+            requested.append(handler.path.removeprefix('/bucket/'))
+            return original(handler, head)
+
+        with patch.object(http_fixture.ObjectHandler, 'get', counting_get):
+            with release_snapshot(self.crypto, self.public, self.ca.certificate, self.work,
+                                  cache=cache, repositories={'host', 'not-published'}, require_all=False) as (_, snapshot):
+                self.assertTrue((snapshot / 'host/pkg_summary.gz').is_file())
+                self.assertFalse((snapshot / 'target/pkg_summary.gz').exists())
+        self.assertTrue(any(path.endswith('/host/pkg_summary.gz') for path in requested))
+        self.assertFalse(any(path.endswith('/target/pkg_summary.gz') for path in requested))
+        self.assertEqual(len(requested), 3)  # current pointer, release envelope, selected index
+
+    def test_partial_snapshot_keeps_neighbor_index_cache_and_strict_selection(self):
+        self.publish(self.release(extra_indexes=(('target', b'target index'),)))
+        cache = release_delivery.MetadataCache(self.work / 'cache' / 'metadata')
+        with release_snapshot(self.crypto, self.public, self.ca.certificate, self.work, cache=cache):
+            pass
+        target_digest = hashlib.sha256(b'target index').hexdigest()
+        target_entry = cache.root / target_digest
+        self.assertEqual(target_entry.read_bytes(), b'target index')
+        stale = cache.root / hashlib.sha256(b'stale').hexdigest()
+        stale.write_bytes(b'stale')
+
+        with release_snapshot(self.crypto, self.public, self.ca.certificate, self.work,
+                              cache=cache, repositories={'host'}, require_all=False):
+            pass
+        self.assertTrue(target_entry.is_file())
+        self.assertFalse(stale.exists())
+        with self.assertRaisesRegex(SDKError, 'requested repository is not present'):
+            with release_snapshot(self.crypto, self.public, self.ca.certificate, self.work,
+                                  repositories=('not-published',), cache=cache):
+                self.fail('strict repository selection accepted a missing repository')
 
     def test_private_snapshot_rejects_bad_signature_and_index_before_yield(self):
         pointer = self.publish(self.release())

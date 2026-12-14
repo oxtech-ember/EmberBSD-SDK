@@ -28,7 +28,7 @@ from .host_prefix import load_host_prefix
 from .host_identity import native_cpu
 from .jsonio import json_bytes, read_json, write_json
 from .package_cache import PackageCache, check_space, directory_lock
-from .package_install import PackageInstaller, install_mode, install_paths, target_sysroot
+from .package_install import PackageInstaller, install_mode, install_paths, installed_roots, target_sysroot
 from .package_updates import reuse_compatible_dependencies
 from .package_selection import _package_sets, _parse_root, _read_roots
 from .release_delivery import MetadataCache, artifact_key, fetch_artifact, fetch_os_update, release_snapshot, _key
@@ -309,12 +309,7 @@ def plan_source_selection(config, *, sets=(), roots=()):
                 os.environ[key] = value
 
 
-def run_source(config, roots, command, *, binaries=(), controller_mode=None, controller_ready=None):
-    """Invoke the existing selector; Ports owns dependency solving and reuse."""
-    if not roots:
-        return
-    _source_config(config, roots)
-    from . import package_selection
+def _source_environment(config):
     source = config['source']
     native = load_host_prefix(config['host_prefix'], required_roles={'make', 'sh'})
     base_url = urlsplit(config.get('url', DEFAULT_URL))
@@ -334,29 +329,95 @@ def run_source(config, roots, command, *, binaries=(), controller_mode=None, con
                               '/' + release_prefix if release_prefix else '', '', ''))
     values = dict(BMAKE=native.tool('make'), MAKECONF=source['makeconf'], PKGSRCDIR=source['pkgsrc'],
                   CROSS_BULK_RELEASE_URL=release_url, CROSS_BULK_INSTALL_LEAVES='yes')
+    return native, values
+
+
+def _source_query(native, values, role, configs, recipe='pkgtools/pkg_install', extra=(), descriptors=()):
+    args = [native.tool('make'), '-C', str(Path(values['PKGSRCDIR']) / recipe)]
+    if role == 'host':
+        args += ['USE_CROSS_COMPILE=no']
+    variables = ('PREFIX', 'PKG_DBDIR', 'CROSS_DESTDIR', 'OPSYS', 'MACHINE_ARCH')
+    result = subprocess.run(args + ['show-vars', 'VARNAMES=' + ' '.join(variables + extra)],
+        env=dict(os.environ, **values, PATH=native.path, SHELL=native.tool('sh')),
+        capture_output=True, text=True, timeout=120, pass_fds=descriptors)
+    if result.returncode:
+        raise SDKError('cannot query Ports installation destinations: ' + result.stderr[-2048:])
+    fields = result.stdout.splitlines()
+    if len(fields) != len(variables) + len(extra):
+        raise SDKError('Ports returned invalid installation destinations')
+    prefix, database, sysroot, opsys, arch = fields[:len(variables)]
+    for cfg in configs:
+        expected_os = cfg['host']['os'] if role == 'host' else 'NetBSD'
+        if (prefix != cfg['prefix'] or database != cfg['pkgdb'] or opsys != expected_os or
+                _arch(arch) != _arch(cfg[role]['arch']) or
+                (role == 'target' and Path(sysroot).resolve() != Path(cfg['sysroot']).resolve())):
+            raise SDKError('Ports platform/prefix/database differs from binary installation configuration')
+    return fields[len(variables):]
+
+
+def _record_selection(state, roots):
+    selected = state / 'selection.json'
+    old = read_json(selected)['roots'] if selected.exists() else []
+    if not set(roots).issubset(old):
+        write_json(selected, {'roots': sorted(set(old) | set(roots))}, exclusive=False)
+
+
+def _already_installed(config, installer, roots, *, check_recipe=False):
+    """Check explicit package paths under their database locks. Never trust a previous plan."""
+    roles = {'host' if root.endswith('@native') else 'target' for root in roots}
+    repos = [repo for repo in config['repositories'].values() if any(repo.get(role) for role in roles)]
+    if len(repos) != len(roles) or any(not any(repo.get(role) for repo in repos) for role in roles):
+        return False
+    with ExitStack() as locks:
+        if check_recipe:
+            from .workspace import lock_source_query
+            _source_config(config, roots)
+            source = config['source']
+            state = Path(source['state'])
+            if not (state / 'packages').is_file() or (state / 'build.lock').exists():
+                return False
+            locks.enter_context(directory_lock(state / 'build.lock'))
+            # Let the controller reconcile outstanding build receipts.
+            for entry in ('failed', 'blocked', 'skipped'):
+                path = state / entry
+                if path.is_symlink() or (path.exists() and path.stat().st_size):
+                    return False
+        databases = sorted(install_paths(repo)[1] for repo in repos)
+        if not all(database.is_dir() for database in databases):
+            return False
+        descriptors = locks.enter_context(prefix_lock.reading(databases))
+        if any(package_automatic.needs_recovery(repo) or installer.has_pending_hooks(repo) for repo in repos):
+            return False
+        found = installed_roots(installer.crypto.prefix, repos, roots)
+        if set(roots) != found.keys():
+            return False
+        if not check_recipe:
+            return True
+        # Only one unpublished root is eligible. A changed version, a split
+        # package or a skipped recipe needs the ordinary Ports selection.
+        root, = roots
+        recipe = root.removesuffix('@native')
+        native, values = _source_environment(config)
+        descriptors += lock_source_query(source['pkgsrc'], source['ports_root'], locks)
+        path, name, skip, fail = _source_query(native, values, next(iter(roles)), repos, recipe,
+            ('PKGPATH', 'PKGNAME', 'PKG_SKIP_REASON', 'PKG_FAIL_REASON'), descriptors)
+        return path == recipe and name == found[root] and not skip and not fail
+
+
+def run_source(config, roots, command, *, binaries=(), controller_mode=None, controller_ready=None):
+    """Invoke the existing selector; Ports owns dependency solving and reuse."""
+    if not roots:
+        return
+    _source_config(config, roots)
+    from . import package_selection
+    source = config['source']
+    native, values = _source_environment(config)
     # Validate the producer's effective destinations before it can change them.
     for role in ('host', 'target'):
         configs = [c for c in config['repositories'].values() if c.get(role)]
         if not configs:
             continue
-        args = [native.tool('make'), '-C', str(Path(source['pkgsrc']) / 'pkgtools/pkg_install')]
-        if role == 'host':
-            args += ['USE_CROSS_COMPILE=no']
-        result = subprocess.run(args + ['show-vars', 'VARNAMES=PREFIX PKG_DBDIR CROSS_DESTDIR OPSYS MACHINE_ARCH'],
-            env=dict(os.environ, **values, PATH=native.path, SHELL=native.tool('sh')),
-            capture_output=True, text=True, timeout=120)
-        if result.returncode:
-            raise SDKError('cannot query Ports installation destinations: ' + result.stderr[-2048:])
-        fields = result.stdout.splitlines()
-        if len(fields) != 5:
-            raise SDKError('Ports returned invalid installation destinations')
-        prefix, database, sysroot, opsys, arch = fields
-        for cfg in configs:
-            expected_os = cfg['host']['os'] if role == 'host' else 'NetBSD'
-            if (prefix != cfg['prefix'] or database != cfg['pkgdb'] or opsys != expected_os or
-                    _arch(arch) != _arch(cfg[role]['arch']) or
-                    (role == 'target' and Path(sysroot).resolve() != Path(cfg['sysroot']).resolve())):
-                raise SDKError('Ports platform/prefix/database differs from binary installation configuration')
+        _source_query(native, values, role, configs)
     previous = {key: os.environ.get(key) for key in values}
     try:
         os.environ.update(values)
@@ -1090,6 +1151,8 @@ def main(argv=None, *, default_config=None):
     parser.add_argument('--key', help=argparse.SUPPRESS)
     parser.add_argument('--set', action='append', default=[], dest='sets')
     parser.add_argument('--package', action='append', default=[], dest='roots')
+    parser.add_argument('--if-missing', action='store_true',
+                        help='install explicit packages only if at least one is absent locally')
     parser.add_argument('--target', help='also acquire the application sysroot for this target')
     parser.add_argument('--installed', action='store_true', help='plan updates for installed packages')
     parser.add_argument('--interval', type=float, help='seconds between auto-update attempts (default: 3600)')
@@ -1097,6 +1160,8 @@ def main(argv=None, *, default_config=None):
     parser.add_argument('--cache-dir', type=Path, help='read-only command cache directory; does not change the configuration')
     args = parser.parse_args(argv)
     try:
+        if args.if_missing and (args.command != 'install' or not args.roots or args.sets or args.target is not None):
+            raise SDKError('--if-missing requires install with only --package selections')
         os_fetch = args.command == 'fetch-os-update'
         fetching = os_fetch or args.command == 'fetch-artifact'
         if fetching:
@@ -1181,6 +1246,13 @@ def main(argv=None, *, default_config=None):
             if 'trust_root' not in config and not trust.is_file():
                 trust = temporary.enter_context(resources.as_file(
                     resources.files('emberbsd_sdk').joinpath('emberbsd-release-root.pem')))
+            installer = PackageInstaller(crypto, trust)
+            if args.if_missing:
+                roots = [_parse_root(root, 'selection') for root in args.roots]
+                if _already_installed(config, installer, roots):
+                    _record_selection(state, roots)
+                    print('All requested packages are installed. Skipped the release and Ports checks.')
+                    return 0
             store = temporary.enter_context(HTTPStore(config.get('url', DEFAULT_URL),
                                                       ca_file=config.get('https_ca'), proxy_url=config.get('https_proxy')))
             if os_fetch:
@@ -1197,18 +1269,19 @@ def main(argv=None, *, default_config=None):
                                           prefix=config.get('url_prefix', ''))
                 sys.stdout.buffer.write(json_bytes(artifact))
                 return 0
-            installer = PackageInstaller(crypto, trust)
             archive_error = None
             # Signed release and index bytes are immutable per digest; only the
             # channel pointer is read from the network when nothing changed.
             metadata = MetadataCache(cache.root / 'metadata')
+            # A configured platform can have source recipes before its first publication.
+            repositories = tuple(config['repositories'])
             for attempt in range(2):
                 with release_snapshot(crypto, store, trust, state, prefix=config.get('url_prefix', ''),
-                                      cache=metadata) as (release, snapshot):
+                                      cache=metadata, repositories=repositories, require_all=False) as (release, snapshot):
                     identity = hashlib.sha256((snapshot / 'release.p7m').read_bytes()).hexdigest()
                     if archive_error is not None and archive_error.release_digest == identity:
                         raise archive_error
-                    catalogs = load_release_catalogs(release, snapshot, ())
+                    catalogs = load_release_catalogs(release, snapshot, repositories, require_all=False)
                     if args.command == 'catalog':
                         sys.stdout.buffer.write(json_bytes(catalog_index(
                             release, catalogs, config, installer)))
@@ -1233,6 +1306,13 @@ def main(argv=None, *, default_config=None):
                         inventories = {}
                         plan = installation_plan(release, catalogs, config, installer, cache,
                                                  sets=args.sets, roots=args.roots, installed=inventories)
+                        if (args.command == 'install' and not args.if_missing and not args.sets and args.target is None and
+                                len(plan['roots']) == 1 and plan['build_roots'] == plan['roots'] and
+                                config.get('source') and
+                                _already_installed(config, installer, plan['roots'], check_recipe=True)):
+                            _record_selection(state, plan['roots'])
+                            print('The installed package matches the Ports recipe. No build needed.')
+                            return 0
                         plan = include_source_dependencies(plan, release, catalogs, config, installer, cache,
                                                            installed=inventories)
                         plan = include_sysroot(plan, release, config, cache, args.target)
@@ -1261,9 +1341,7 @@ def main(argv=None, *, default_config=None):
                               f"{package['root']} (catalog candidate {package['catalog_candidate']})",
                               file=sys.stderr)
                     if not updating:
-                        selected = state / 'selection.json'
-                        old = read_json(selected) if selected.exists() else {'roots': []}
-                        write_json(selected, {'roots': sorted(set(old['roots']) | set(plan['roots']))}, exclusive=False)
+                        _record_selection(state, plan['roots'])
                     print('Selected components installed; package databases own installed versions.')
                     return 0
     except (SDKError, OSError, ValueError, KeyError, tarfile.TarError, subprocess.TimeoutExpired) as exc:

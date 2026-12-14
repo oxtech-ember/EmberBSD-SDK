@@ -169,7 +169,7 @@ def parse_catalog(data, release, catalog_artifact):
     return value
 
 
-def load_release_catalogs(release, directory, repositories=(), *, reuse_index=None):
+def load_release_catalogs(release, directory, repositories=(), *, reuse_index=None, require_all=True):
     """Validate selected local package catalogs against the full release inventory."""
     catalogs = []
     requested = set(repositories)
@@ -210,7 +210,7 @@ def load_release_catalogs(release, directory, repositories=(), *, reuse_index=No
                     continue
                 reuse_index[key] = package
         catalogs.append(catalog)
-    if requested - {catalog['repository'] for catalog in catalogs}:
+    if require_all and requested - {catalog['repository'] for catalog in catalogs}:
         raise SDKError('requested binary repository is missing')
     return catalogs
 

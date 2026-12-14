@@ -532,7 +532,8 @@ def _older_than(path, seconds):
 
 
 @contextmanager
-def release_snapshot(crypto, public, trust, directory, *, prefix='', repositories=(), cache=None):
+def release_snapshot(crypto, public, trust, directory, *, prefix='', repositories=(), cache=None,
+                     require_all=True):
     """Hold authenticated metadata in an owned private directory until exit."""
     channel_bytes, _ = public.read(_key(prefix, 'current.p7m'), MAX_ENVELOPE,
                                   headers={'cache-control': 'no-cache'})
@@ -542,7 +543,8 @@ def release_snapshot(crypto, public, trust, directory, *, prefix='', repositorie
             snapshot.mkdir(mode=0o700)
             try:
                 release = _fetch_snapshot(crypto, public, trust, snapshot, prefix,
-                                          repositories, channel_bytes, cache)
+                                          repositories, channel_bytes, cache,
+                                          require_all=require_all)
             except HTTPStatusError as exc:
                 # Public S3 readers without ListBucket receive 403 for removed keys.
                 if exc.status not in (403, 404) or attempt:
@@ -568,7 +570,8 @@ def fetch_release(crypto, public, trust, output, *, prefix='', repositories=(), 
         return release
 
 
-def _fetch_snapshot(crypto, public, trust, snapshot, prefix, repositories, channel_bytes, cache=None):
+def _fetch_snapshot(crypto, public, trust, snapshot, prefix, repositories, channel_bytes, cache=None,
+                    *, require_all=True):
     content = crypto.verify_cms(channel_bytes, trust)
     pointer = parse_channel(content, CHANNEL)
     reference = pointer['release']
@@ -593,6 +596,9 @@ def _fetch_snapshot(crypto, public, trust, snapshot, prefix, repositories, chann
         if artifact['kind'] != 'package-index':
             continue
         repository = artifact['path'].split('/')[0]
+        # Retain every index referenced by this release. A partial snapshot must
+        # not evict a neighboring repository's verified cache entry.
+        cached.append(artifact)
         if requested and repository not in requested:
             continue
         found.add(repository)
@@ -610,8 +616,7 @@ def _fetch_snapshot(crypto, public, trust, snapshot, prefix, repositories, chann
             return stream.getvalue()
 
         write_new(destination, cache.read(artifact, fetch_index))
-        cached.append(artifact)
-    if requested - found:
+    if require_all and requested - found:
         raise SDKError('requested repository is not present in this release')
     if cache is not None:
         cache.keep(cached)

@@ -72,11 +72,21 @@ python3 scripts/packages.py --config /work/client.json catalog --state-dir /work
 python3 scripts/packages.py --config /work/client.json plan --set host-fetch
 python3 scripts/packages.py --config /work/client.json install --set host-fetch
 python3 scripts/packages.py --config /work/client.json install --package net/fetch@native
+python3 scripts/packages.py --config /work/client.json install --if-missing --package net/fetch@native
 python3 scripts/packages.py --config /work/client.json installed
 python3 scripts/packages.py --config /work/client.json plan --installed
 python3 scripts/packages.py --config /work/client.json update
 python3 scripts/packages.py --config /work/client.json cache-clean
 ```
+
+Use `install --if-missing --package ROOT` in a development loop. Repeat
+`--package` for more roots. The client checks the installed paths in each
+selected host or target database. If all paths are present and no recovery
+is pending, it skips the network and Ports. It accepts the installed versions.
+If a path is missing or ambiguous, the client runs the normal installation
+for the whole selection. This can require a network connection.
+Use ordinary `install` for sets, sysroots and current recipe versions.
+Use `update` to check for published updates.
 
 `profile-plan --profile FILE` prints the build plan of a [build profile](build-profile.md);
 `profile-build --profile FILE` builds it.
@@ -286,6 +296,13 @@ is reported explicitly: the Ports package fallback does not build an OS base;
 use the [sysroot builder](sysroot.md) for that producer.
 
 ## Missing binaries and source builds
+
+For one unpublished `--package`, a repeat `install` checks the installed
+path and queries that recipe with the selected SDK make. If its platform,
+destination and full package name match, the client skips dependency ordering.
+A version or revision change goes through Ports. Keep the package revision
+current when a patch or option changes the package contents.
+`plan` still requests the full source graph.
 
 Add `source` to the configuration when compilation is available:
 
@@ -548,10 +565,11 @@ archives stop the installation. Source compilation uses the Ports reuse key.
 The default cache budget is 512 MiB. The active selection may temporarily exceed
 it; older archives are removed first and the budget is restored after success.
 `CACHE/metadata/<sha256>` keeps the signed release envelope and package indexes
-of the last seen release. While the channel pointer still names that release,
-a command reads only the 2 KiB pointer from the network. A cached entry is used
-only after its size and SHA256 match the signed reference. A changed pointer
-downloads the new release metadata once. `cache-clean` removes cached
+of the last seen release. The client fetches indexes only for configured
+repositories. With these entries cached and current, a normal install reads
+only the channel pointer from the network before it plans the selection.
+The client checks the size and SHA256 of each entry against its signed reference.
+`cache-clean` removes cached
 archives/partials and that metadata only, preserving installed files,
 pkgdb, incremental build objects and remembered roots. Writer locks fail quickly
 instead of waiting indefinitely; after a crash, remove a named lock only after

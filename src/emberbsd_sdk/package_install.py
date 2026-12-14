@@ -174,6 +174,23 @@ def installed_inventory(native, config):
     return sorted(packages, key=lambda package: package['pkgname'])
 
 
+def installed_roots(native, repositories, requested):
+    """Match explicit paths only in their own role. The caller holds the pkgdb readers."""
+    requested = set(requested)
+    found = {}
+    ambiguous = set()
+    for repo in repositories:
+        if not any(root.endswith('@native') == bool(repo.get('host')) for root in requested):
+            continue
+        for record in installed_inventory(native, repo):
+            root = record['root']
+            if root in requested:
+                if root in found:
+                    ambiguous.add(root)
+                found[root] = record['pkgname']
+    return {root: name for root, name in found.items() if root not in ambiguous}
+
+
 class PackageInstaller:
     def __init__(self, crypto, trust):
         self.crypto, self.trust = crypto, Path(trust)

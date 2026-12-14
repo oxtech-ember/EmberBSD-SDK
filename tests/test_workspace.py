@@ -2,6 +2,7 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Real-filesystem workspace contracts. No payload qualification."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,16 @@ class WorkspaceTests(TemporaryCase):
         descriptor, tree = w.hold_shared_pkgsrc_export(stage, ports, self.root, '/usr/bin/git', '/usr/bin/patch')
         self.assertEqual(tree, str(stage / 'pkgsrc'))
         w.release_shared_pkgsrc_export(descriptor)
+        with ExitStack() as stack:
+            self.assertEqual(w.lock_source_query(tree, ports, stack), ())
+        (stage / 'pkgsrc-export.json').write_text('{}')
+        with ExitStack() as stack:
+            fd, = w.lock_source_query(tree, ports, stack)
+            self.assertTrue(os.path.samestat(os.fstat(fd), (self.root / '.lock-stage').stat()))
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+        with ExitStack() as stack, self.assertRaisesRegex(SDKError, 'no longer available'):
+            w.lock_source_query(self.root / ('a' * 64) / 'pkgsrc', ports, stack)
 
     def legacy(self, name='source'):
         root = self.root / name; root.mkdir()

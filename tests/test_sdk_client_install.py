@@ -12,6 +12,7 @@ from unittest.mock import patch
 import test_package_install as install_fixture
 import test_release_s3 as http_fixture
 from emberbsd_sdk.jsonio import json_bytes, read_json
+from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.release_cli import seal_release
 from emberbsd_sdk.release_delivery import publish_release
 from emberbsd_sdk.sdk_client import main
@@ -46,11 +47,12 @@ class ClientInstallTests(install_fixture.InstallTests):
             state_dir=str(self.work / 'state'), trust_root=str(self.ca.certificate),
             url=self.url + '/bucket', repositories={'native': self.cfg})))
 
-    def run_client(self, command='install'):
+    def run_client(self, command='install', *selection):
         output = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
         errors = io.StringIO()
         with redirect_stdout(output), redirect_stderr(errors):
-            selection = ['--set', 'fixture'] if command == 'install' else []
+            if not selection and command == 'install':
+                selection = ['--set', 'fixture']
             result = main(['--config', str(self.config), command, *selection])
         output.flush()
         return result, output.buffer.getvalue().decode() + errors.getvalue()
@@ -74,6 +76,60 @@ class ClientInstallTests(install_fixture.InstallTests):
         status, output = self.run_client()
         self.assertEqual(status, 0, output)
         self.assertIn('download 0 bytes', output)
+
+    def test_if_missing_uses_local_paths_only_for_a_complete_selection(self):
+        request = ('install', '--if-missing', '--package', 'devel/fixture@native')
+        status, output = self.run_client(*request)
+        self.assertEqual(status, 0, output)
+        selected = self.work / 'state/selection.json'
+        before = selected.stat().st_mtime_ns
+        with patch('emberbsd_sdk.sdk_client.HTTPStore', side_effect=SDKError('network requested')), \
+                patch('emberbsd_sdk.sdk_client.run_source', side_effect=AssertionError):
+            status, output = self.run_client(*request)
+            self.assertEqual(status, 0, output)
+            self.assertEqual(selected.stat().st_mtime_ns, before)
+            for missing in ('devel/other@native', 'devel/fixture'):
+                status, output = self.run_client(*request, '--package', missing)
+                self.assertEqual(status, 1)
+                self.assertIn('network requested', output)
+            with patch('emberbsd_sdk.sdk_client.PackageInstaller.has_pending_hooks', return_value=True):
+                self.assertIn('network requested', self.run_client(*request)[1])
+            self.assertIn('network requested', self.run_client('install')[1])
+            for extra in (('plan', '--package', 'devel/fixture@native'), ('install', '--set', 'fixture'),
+                          ('install', '--target', 'aarch64'), ('update',), ('install',)):
+                status, output = self.run_client(*extra, '--if-missing')
+                self.assertEqual(status, 1)
+                self.assertIn('--if-missing requires', output)
+
+    def test_unpublished_root_checks_the_live_recipe_before_reusing_the_install(self):
+        status, output = self.run_client()
+        self.assertEqual(status, 0, output)
+        config = read_json(self.config)
+        config['repositories'] = {'unpublished': self.cfg}
+        source = config['source'] = {key: str(self.work / ('source-' + key))
+                                     for key in ('ports_root', 'pkgsrc', 'makeconf', 'state')}
+        state = Path(source['state'])
+        state.mkdir()
+        (state / 'packages').write_text('devel/fixture@native fixture-1.0\n')
+        self.config.write_bytes(json_bytes(config))
+        request = ('install', '--package', 'devel/fixture@native')
+        with patch('emberbsd_sdk.sdk_client._source_environment', return_value=(None, {})), \
+                patch('emberbsd_sdk.sdk_client._source_query') as query, \
+                patch('emberbsd_sdk.sdk_client.run_source', side_effect=SDKError('full plan requested')) as plan:
+            query.return_value = ['devel/fixture', 'fixture-1.0', '', '']
+            status, output = self.run_client(*request)
+            self.assertEqual(status, 0, output)
+            self.assertEqual(query.call_args.args[2:5], ('host', [self.cfg], 'devel/fixture'))
+            plan.assert_not_called()
+            for fields in (['devel/fixture', 'fixture-1.1', '', ''],
+                           ['devel/other', 'fixture-1.0', '', ''],
+                           ['devel/fixture', 'fixture-1.0', 'skip', '']):
+                query.return_value = fields
+                self.assertIn('full plan requested', self.run_client(*request)[1])
+            query.return_value = ['devel/fixture', 'fixture-1.0', '', '']
+            self.assertIn('full plan requested', self.run_client('plan', *request[1:])[1])
+            (state / 'failed').write_text('devel/fixture@native fixture-1.0\n')
+            self.assertIn('full plan requested', self.run_client(*request)[1])
 
     def test_changed_archive_fails_without_install(self):
         for key in list(self.server.objects):
