@@ -7,7 +7,12 @@ LC_ALL=C; export LC_ALL
 
 fail() { echo "install-sdk: $*" >&2; exit 1; }
 [ "$#" -le 1 ] || fail "usage: sh install-sdk.sh [/absolute/new/sdk-directory]"
-destination=${1:-/opt/emberbsd}
+if [ "$#" -eq 1 ]; then
+    destination=$1
+else
+    [ -n "${HOME:-}" ] || fail "set HOME or select an absolute SDK directory"
+    destination=${HOME%/}/EmberSDK
+fi
 case "$destination" in /*) ;; *) fail "select an absolute SDK directory" ;; esac
 case "$destination" in *[!A-Za-z0-9_./-]*) fail "Ports requires a path without spaces or shell metacharacters" ;; esac
 [ "$(/usr/bin/id -u)" -ne 0 ] || fail "run this installer as the SDK owner, never as root"
@@ -146,4 +151,5 @@ else
 fi
 "$destination/bin/ember-sdk" --help >/dev/null
 echo "SDK installed: $destination/bin/ember-sdk"
+echo "Application commands: $destination/bin/ember-sdk app --help"
 echo "List components: $destination/bin/ember-sdk list"

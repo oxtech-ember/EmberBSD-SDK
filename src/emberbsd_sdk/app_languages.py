@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import zipapp
@@ -120,35 +121,41 @@ def _python_files(source, output):
         return (path.name in _SKIP_DIRS or path.name == '.env' or path.name.startswith('.env.')
                 or path.suffix in ('.pyc', '.pyo', '.pyz') or path == output)
 
-    def walk_error(error):
+    pending = [root]
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.name in _SKIP_DIRS:
+                        continue
+                    path = Path(entry.path)
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(path)
+                        continue
+                    if excluded(path):
+                        continue
+                    if entry.is_symlink():
+                        try:
+                            resolved = path.resolve(strict=True)
+                            parts = resolved.relative_to(root).parts
+                        except (OSError, ValueError):
+                            continue
+                        if excluded(resolved) or _SKIP_DIRS.intersection(parts):
+                            continue
+                        data = resolved.stat()
+                    else:
+                        data = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(data.st_mode):
+                        files.append((path.relative_to(root).as_posix(), path, data))
+    except OSError as error:
         raise SDKError(f'cannot read Python application resources: {error}') from error
-
-    for base, dirs, names in os.walk(root, followlinks=False, onerror=walk_error):
-        dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and
-                   not (Path(base) / name).is_symlink()]
-        for name in names:
-            path = Path(base) / name
-            relative = path.relative_to(root).as_posix()
-            if excluded(path):
-                continue
-            if path.is_symlink():
-                try:
-                    resolved = path.resolve(strict=True)
-                    resolved.relative_to(root)
-                except (OSError, ValueError):
-                    continue
-                if excluded(resolved) or _SKIP_DIRS.intersection(resolved.relative_to(root).parts):
-                    continue
-            if not path.is_file():
-                continue
-            files.append((relative, path))
     files.sort()
-    if not any(relative == '__main__.py' for relative, _ in files):
+    if not any(relative == '__main__.py' for relative, _, _ in files):
         raise SDKError('Python application requires a top-level __main__.py')
     digest = hashlib.sha256()
-    for relative, path in files:
+    for relative, _, data in files:
         # A local receipt can use file identities. A warm build need not read every resource.
-        digest.update(relative.encode('utf-8') + b'\0' + repr(paths.stable_identity(path.stat())).encode() + b'\0')
+        digest.update(relative.encode('utf-8') + b'\0' + repr(paths.stable_identity(data)).encode() + b'\0')
     return files, digest.hexdigest()
 
 
@@ -171,11 +178,11 @@ def _python_build(project, source, work, host, env, descriptors, action, explain
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(b'#!/usr/pkg/bin/python3.15\n')
                 with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-                    for relative, path in files:
+                    for relative, path, metadata in files:
                         info = zipfile.ZipInfo(relative, (1980, 1, 1, 0, 0, 0))
                         info.compress_type = zipfile.ZIP_DEFLATED
                         info.external_attr = 0o100644 << 16
-                        info.file_size = path.stat().st_size
+                        info.file_size = metadata.st_size
                         with path.open('rb') as data, archive.open(info, 'w') as entry:
                             shutil.copyfileobj(data, entry)
             os.chmod(temporary, 0o755)

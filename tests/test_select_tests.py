@@ -88,6 +88,30 @@ class SelectTestsTest(unittest.TestCase):
         self.assertEqual(select_tests.changed_paths(self.root, 'base'), {
             'docs/other.md', 'src/emberbsd_sdk/alpha.py', 'scripts/tool.py', 'tests/test_new.py'})
 
+    def test_document_checks_skip_the_import_graph(self):
+        with patch.object(select_tests, 'imports', side_effect=AssertionError('parsed Python')):
+            self.assertEqual(self.select('docs/named.md'), ['test_tool'])
+            self.assertEqual(self.select('docs/other.md'), [])
+
+    def test_reuse_and_invalidate_local_imports(self):
+        (self.root / '.git').mkdir()
+        change = 'src/emberbsd_sdk/alpha.py'
+        expected = self.select(change)
+        with patch.object(select_tests, 'imports', wraps=select_tests.imports) as parse:
+            self.assertEqual(self.select(change), expected)
+            parse.assert_not_called()
+            (self.root / 'tests/test_beta.py').write_text('import helper\n')
+            self.assertNotIn('test_beta', self.select(change))
+            self.assertEqual(parse.call_count, 1)
+        (self.root / 'tests/test_other.py').write_text('from emberbsd_sdk import alpha\n')
+        self.assertIn('test_other', self.select(change))
+        index = self.root / '.git/ember-sdk-tests.json'
+        index.write_text('{')
+        self.assertIn('test_other', self.select(change))
+        index.unlink()
+        index.mkdir()
+        self.assertIn('test_other', self.select(change))
+
     def test_this_checkout_maps_its_own_selector_test(self):
         modules, _ = select_tests.select(SDK_SOURCE, {'scripts/select-tests.py'})
         self.assertEqual(modules, ['test_select_tests'])

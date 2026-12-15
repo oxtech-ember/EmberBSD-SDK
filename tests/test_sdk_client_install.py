@@ -16,7 +16,7 @@ from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.host_prefix import load_host_prefix
 from emberbsd_sdk.release_cli import seal_release
 from emberbsd_sdk.release_delivery import publish_release
-from emberbsd_sdk.sdk_client import main
+from emberbsd_sdk.client_entry import main
 
 
 @unittest.skipUnless(os.environ.get('EMBERBSD_TEST_HOST_PREFIX'), 'select native Ports pkg_tools')

@@ -19,7 +19,28 @@ class BundleTests(unittest.TestCase):
             result = subprocess.run([sys.executable, '-B', str(archive), '--help'],
                                     cwd=directory, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('install', result.stdout)
+            for command in ('catalog', 'list', 'show', 'plan', 'install', 'installed', 'update',
+                            'auto-update', 'cache-clean', 'fetch-artifact', 'fetch-os-update',
+                            'profile-plan', 'profile-build', 'source-plan'):
+                self.assertIn(command, result.stdout)
+            self.assertIn('ember-sdk app --help', result.stdout)
+            # Help must also work before the release stack is available.
+            program = """
+import runpy, sys
+sys.modules['emberbsd_sdk.sdk_client'] = None
+sys.argv = [sys.argv[1], '--help']
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+            subprocess.run([sys.executable, '-IBS', '-c', program, str(archive)],
+                           cwd=directory, capture_output=True, check=True)
+            # Local package queries must not load the target SDK producers.
+            subprocess.run([sys.executable, '-IBS', '-c', """
+import sys
+sys.path.insert(0, sys.argv[1])
+import emberbsd_sdk.sdk_client
+assert 'emberbsd_sdk.sysroot_package' not in sys.modules
+assert 'emberbsd_sdk.package_runtime' not in sys.modules
+""", str(archive)], cwd=directory, check=True)
             with zipfile.ZipFile(archive) as contents:
                 names = contents.namelist()
                 self.assertIn('emberbsd_sdk/emberbsd-release-root.pem', names)

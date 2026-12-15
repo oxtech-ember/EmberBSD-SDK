@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from emberbsd_sdk import sdk_client
+from emberbsd_sdk import client_entry, sdk_client
 from emberbsd_sdk.errors import SDKError
 
 
@@ -42,7 +42,7 @@ class SourcePlanTests(unittest.TestCase):
             for name in ('ReleaseCrypto', 'HTTPStore', 'release_snapshot', 'PackageCache',
                          'PackageInstaller', 'install_selection', '_read_only_directories'):
                 stack.enter_context(patch.object(sdk_client, name, side_effect=AssertionError(name)))
-            self.assertEqual(sdk_client.main(['source-plan', '--package', 'devel/a'],
+            self.assertEqual(client_entry.main(['source-plan', '--package', 'devel/a'],
                                             default_config=self.config), 0)
             plan.assert_called_once_with(self.config, sets=[], roots=['devel/a'])
 

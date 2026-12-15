@@ -52,12 +52,16 @@ class BootstrapDownloadTest(unittest.TestCase):
         # The precreated-directory test below checks the filesystem policy.
         selector = source[:source.index('case "$destination" in')]
         default = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"', 'sh'],
+                                 env={'HOME': '/home/sdk-owner'},
                                  capture_output=True, text=True, check=True)
         explicit = subprocess.run(['/bin/sh', '-c', selector + 'printf "%s\\n" "$destination"',
                                    'sh', '/Users/dev/ember-sdk'],
-                                  capture_output=True, text=True, check=True)
-        self.assertEqual(default.stdout.strip(), '/opt/emberbsd')
+                                  env={}, capture_output=True, text=True, check=True)
+        self.assertEqual(default.stdout.strip(), '/home/sdk-owner/EmberSDK')
         self.assertEqual(explicit.stdout.strip(), '/Users/dev/ember-sdk')
+        for home in ({}, {'HOME': ''}):
+            result = subprocess.run(['/bin/sh', '-c', selector, 'sh'], env=home, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
         for retired in ('emberbsd.channel.v1', 'commit_channel', 'channel.json'):
             self.assertNotIn(retired, source)
         subprocess.run(['/bin/sh', '-n', str(INSTALLER)], check=True)

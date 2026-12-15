@@ -1,15 +1,16 @@
 # EmberBSD SDK
 
-[Build and run an application](docs/applications.md) with `ember-sdk app`.
-Reuse one SDK and the selected target sysroot across projects.
+Developer tools and build contracts for [EmberBSD](https://github.com/oxtech-ember/EmberBSD).
 
-Developer tools and build contracts for [EmberBSD](https://github.com/oxtech-ember/EmberBSD), Unix for intelligent devices.
+- [Install the minimal SDK on macOS arm64](docs/bootstrap-client.md) in your home directory.
+  On Linux, follow the [initial native bootstrap](docs/linux-bootstrap.md).
+- [Build and run an application](docs/applications.md) with `ember-sdk app`.
+  Start with Python on the bootstrap alone. Add a toolchain and target sysroot for compiled projects.
+- [Install selected components](docs/sdk-client.md) or [prepare missing packages with Ports](docs/sdk-client-packages.md).
+- [Check a change to the SDK](#check-the-tools) with the affected tests.
 
-Start on macOS arm64 with the [minimal binary SDK](docs/bootstrap-client.md):
-one download supplies Python, package management and the `ember-sdk` client.
-Install components by task; compilers and target sysroots are separate additions.
-On Linux, follow the [initial native bootstrap](docs/linux-bootstrap.md) when
-the catalog has no compatible host bootstrap or components.
+Reuse one compatible SDK and the selected target sysroot across projects.
+After an edit, run `ember-sdk app build`. Use `--explain` to inspect a rebuild.
 
 Read the [EmberBSD Developer Guide](https://github.com/oxtech-ember/EmberBSD-Docs/blob/main/modules/sdk.md)
 for the SDK architecture, package selection and its boundaries with the target OS.
@@ -39,94 +40,38 @@ the existing compatible tools, objects and packages.
 Use the [package selection CLI](docs/package-selection.md) to list package sets,
 inspect roots, plan their dependency closure and build an explicit selection.
 
-The first tools create and inspect that workspace. They use Python and its standard
-library. They do not download a compiler or qualify an existing sysroot.
+### Choose the work
+
+| Task | Procedure |
+| --- | --- |
+| Create, inspect or adopt a workspace | [Workspace contract](docs/prebuild-sdk.md), [build workflow](docs/build-workflow.md) |
+| Rebuild a kernel or an OS stage | [Build profile](docs/build-profile.md). Use `profile-plan` to inspect the work and `profile-build` to run it with Ninja. |
+| Select a compiler and build a sysroot | [Host platforms](docs/host-platforms.md), [host tools](docs/host-tools.md), [sysroot builder](docs/sysroot.md) |
+| Reuse compatible results | [Input keys](docs/input-keys.md), [sysroot export and import](docs/sysroot-transfer.md), [transfer checks](docs/sysroot-transfer.md#source-built-aarch64-check) |
+| Evaluate a dependency change | [Ports update plans](docs/ports-plan.md), [libedit](docs/libedit.md), [libelf](docs/libelf.md) |
+| Exercise a diagnostic build | [Fuzz checks](docs/fuzz-check.md) |
+
+Choose one target when you create the workspace. The manifest records the target and triplet.
+Inspect an existing tree before you adopt it. An alias alone cannot establish the target.
 
 ```sh
-python3 scripts/create-prebuild-sdk.py /absolute/prebuild-sdk-aarch64 --target aarch64
-python3 scripts/create-prebuild-sdk.py /absolute/prebuild-sdk-amd64 --target amd64
-python3 scripts/inspect-prebuild-sdk.py /absolute/prebuild-sdk-aarch64
+"$sdk/bin/python3.15" scripts/create-prebuild-sdk.py /absolute/prebuild-sdk --target aarch64
+"$sdk/bin/python3.15" scripts/inspect-prebuild-sdk.py /absolute/prebuild-sdk
 ```
 
-To retain an existing build tree, create a named alias. The existing tree must
-already contain real `obj`, `sysroot` and `packages` directories. An alias to a
-legacy tree supports inspection. It does not declare that tree's target.
+### Release and distribution
 
-```sh
-python3 scripts/create-prebuild-sdk.py /absolute/prebuild-sdk --adopt /absolute/build
-```
+Build trees and source checkouts stay outside the installed host prefix.
+Use [one bootstrap layout](docs/distribution.md#qualify-relocation-and-host-platforms)
+for signed installations and local copies. Only the signed archive carries a release signature.
+Ordinary builds and installations need no publication keys.
 
-The canonical version 2 manifest declares the target and triplet. A directory
-name, alias or build-host architecture does not declare them. The sysroot builder
-refuses a legacy or version 1 workspace whose target is unknown. These tools do
-not migrate an active build tree or change its existing producer commands.
-
-Build Clang kernels and development OS sets with a [build profile](docs/build-profile.md).
-`profile-plan` prints the work still needed. `profile-build` runs it with Ninja
-and reuses each stage whose input key matches:
-
-```sh
-python3 scripts/packages.py --config /absolute/client.json profile-build --profile /absolute/profile.json
-```
-
-A release kit uses the [OS release procedure](docs/os-release.md).
-
-For an application sysroot, the sysroot builder uses clean OS/Ports sources and the common Clang/LLVM
-toolchain. It builds headers, the initial runtime, OS libc/CRT and the full C++
-runtime in dependency order. GCC is an explicit platform alternative.
-Start with its help and the documented preflight:
-
-```sh
-python3 scripts/build-sysroot.py --help
-```
-
-Reuse is decided by the [input key](docs/input-keys.md) alone.
-See the [workspace contract](docs/prebuild-sdk.md),
-[build workflow](docs/build-workflow.md), [host platforms](docs/host-platforms.md),
-[shared host tools](docs/host-tools.md), and [sysroot builder](docs/sysroot.md).
-Use [sysroot export and import](docs/sysroot-transfer.md) to exchange verified
-build outputs through a file share. Bundles preserve inventory and provenance;
-import restores a new local tree without replacing an existing destination.
-Use [Ports update plans](docs/ports-plan.md) to compare evaluated package graphs,
-identify affected consumers, and verify explicit artifact receipts. These tools
-leave builds and fixes to the coding agent and existing Ports producers.
-Use the [libedit](docs/libedit.md) and [libelf](docs/libelf.md) source contracts
-to prepare canonical Ports sources for native OS consumers.
-Use [release preparation and tags](docs/release-tags.md) to set the source
-product version before building and tag the checked OS, Ports, and SDK commits.
-Use [OS release composition](docs/os-release.md) for complete OS producer orchestration,
-kit verification and immutable GitHub publication.
-Use [private root personalization](docs/os-release.md#private-root-personalization)
-to assemble an individual FFS image from a ready runtime tree and overlay,
-with a fresh SSH identity, confirmation nonce and entropy. Its private output
-stays separate from publishable release kits. Installation and boot remain
-caller-owned operations.
-The [signed release tools](docs/signed-releases.md) seal and verify package,
-SDK and OS inventories and channel pointers using one X.509 trust root.
-The [binary catalog](docs/binary-catalog.md) projects Ports runtime dependencies,
-signs packages before generating pkg_summary, and supports source-free selection
-of published package sets. [S3 publication and HTTPS delivery](docs/s3-distribution.md)
-maintain one current package set, remove superseded versions, and fetch authenticated metadata.
-An [optional maintainer command](docs/s3-distribution.md#optional-maintainer-command-publish-built-additions)
-adds successful Ports packages to current, preserving other artifacts and reusing
-unchanged binaries. Ordinary builds and installs do not need publication keys. Binary
-installation uses the [minimal client](docs/sdk-client.md), with a shared cache
-and Ports builds for missing binaries. The [Darwin installer](docs/bootstrap-client.md)
-defaults to `/opt/emberbsd`. Keep source checkouts and [shared build data](docs/build-profile.md)
-outside this native prefix. To move an installed host toolset, prepare and
-[qualify a local copy](docs/distribution.md#qualify-relocation-and-host-platforms).
-Both use one bootstrap manifest and one initializer. Only the signed
-archive carries a release signature.
-The [distribution guide](docs/distribution.md) defines the remaining boundary
-for an installable binary SDK and package channel.
-
-A [source-built AArch64 check](docs/sysroot-transfer.md#source-built-aarch64-check)
-on macOS arm64 passed SMB export/import and C/C++ consumer links at a new path.
-Target execution and compiler distribution remain separate checks.
-
-Use [diagnostic fuzz checks](docs/fuzz-check.md) to run prepared Clang host
-fuzz targets, replay their corpus with the selected production compiler family
-(Clang by default, explicit GCC alternative) and verify portable evidence.
+| Task | Procedure |
+| --- | --- |
+| Prepare an OS release | [Versions and tags](docs/release-tags.md), [OS release composition](docs/os-release.md) |
+| Personalize a private image | [Private root personalization](docs/os-release.md#private-root-personalization). Keep the image separate from release kits. |
+| Sign a release and verify delivery | [Distribution](docs/distribution.md), [signed releases](docs/signed-releases.md), [binary catalog](docs/binary-catalog.md) |
+| Publish packages | [S3 and HTTPS](docs/s3-distribution.md), [publish built additions](docs/s3-distribution.md#optional-maintainer-command-publish-built-additions) |
 
 ## Repository structure
 
@@ -166,21 +111,9 @@ execution are separate results. Record the exact sources, configuration,
 compiler, runtime and output hashes for a build. Equal directory names or
 package versions do not establish equivalent inputs.
 
-The workspace tools use portable filesystem APIs. Producer control has Darwin,
-Linux and a gated NetBSD 11 amd64 process adapter. NetBSD process control passes
-29 native contracts with CPython 3.15 and the GCC16 host-header ABI probe.
-This qualifies the logged-producer interface, not the complete SDK on NetBSD.
-Exclusive directory publication and sysroot import remain unsupported there;
-the complete native SDK suite does not pass. See [host platforms](docs/host-platforms.md).
-Logged producers can select a finite positive `empty_snapshot_timeout` for
-empty-session proof. The default remains 2 seconds. The
-[host-tool API](docs/host-tools.md#run-a-logged-producer) defines this option
-and its startup and drainage boundaries. Failed drainage also polls its owned
-leader without relaxing the original ownership error or reuse refusal.
-Other build hosts require their own process backend and checks.
-Host and target platforms are independent inputs.
-Actual platform checks are recorded with the tests;
-portability intent does not establish an untested host or target.
+Check the [host platform](docs/host-platforms.md) for the selected operation.
+The [logged producer API](docs/host-tools.md#run-a-logged-producer)
+defines process ownership, timeouts and recovery.
 
 SDK scripts use Python and its standard library. Related Ports controllers use
 the same SDK modules. The control tools need no third-party Python packages.
@@ -192,9 +125,8 @@ requirements from Linux, macOS and WSL2 host capabilities and a concrete Debian
 reference profile. Host CPU and target CPU are independent. See its
 [format and usage](docs/build-workflow.md#cloud-environment-description).
 
-A stable application API/ABI, application package format, device runtime and
-redistributable binary SDK are still separate work. These workspace tools do
-not implement those contracts.
+The application workflow builds projects. The device runtime, application ABI
+and application distribution format have separate contracts.
 
 ## Check the tools
 
@@ -204,22 +136,23 @@ For a different location, set `EMBERBSD_TEST_PORTS_ROOT` to the Ports checkout.
 Only the controller tests skip when neither location is available.
 An invalid explicit path fails the tests.
 CI uses `scripts/` from Ports `main`. A Ports change alone can break SDK CI.
-Run the contracts from this checkout:
+Before a push, run the tests affected by your changes against `origin/main`.
+Use the selected SDK interpreter from the repository root.
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_*.py'
-```
-
-Before a push, run the tests affected by your changes against `origin/main`:
-
-```sh
-python3 scripts/select-tests.py --run
+"$sdk/bin/python3.15" -IBS scripts/select-tests.py --run
 ```
 
 The selector follows imports between SDK modules, scripts and test helpers,
 and tests that name a changed file. It runs the whole suite when a change
 touches the shared core (a module that at least half of the tests use) or
-cannot be mapped. CI runs the whole suite on every push and pull request.
+cannot be mapped. It saves import edges in `.git/ember-sdk-tests.json`.
+A changed file refreshes its edges. A change to the module list or selector rebuilds the index.
+Documentation alone needs only the file references in tests.
+
+CI runs the whole suite on every push and pull request. To reproduce it locally, run
+`"$sdk/bin/python3.15" -B -m unittest discover -s tests -p 'test_*.py'`.
+
 Tests requiring native OpenSSL/pkg_tools are gated by
 `EMBERBSD_TEST_HOST_PREFIX`; the ordinary CI job reports this missing
 prerequisite. Its green result covers the tests actually executed, not native

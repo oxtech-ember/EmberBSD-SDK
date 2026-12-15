@@ -2,12 +2,14 @@
 
 ## Application compiler and sysroot
 
-When the selected channel publishes the compiler set and a matching sysroot:
+For a project with `ember-app.json`, use [app deps](applications.md#first-build).
+For a standalone compiler, plan the selection first.
+If the channel supplies the compiler set and a matching sysroot, install them as follows.
 
 ```sh
 ember-sdk plan --set sdk-c --target aarch64
 ember-sdk install --set sdk-c --target aarch64
-/absolute/ember-sdk/bin/aarch64--netbsd-cc hello.c -o hello
+aarch64--netbsd-cc hello.c -o hello
 ```
 
 `--target` adds one signed `sysroot` artifact to the selection. It uses the

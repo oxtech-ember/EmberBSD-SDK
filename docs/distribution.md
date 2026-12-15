@@ -63,8 +63,8 @@ the selected EmberBSD target. Compile success does not establish execution.
 
 ### Use one bootstrap layout
 
-The Darwin installer selects `/opt/emberbsd` by default. An explicit destination
-changes only the root. A signed bootstrap and a copy of installed tools use
+The [Darwin installer](bootstrap-client.md) accepts an explicit destination.
+The destination changes only the root. A signed bootstrap and a copy of installed tools use
 the same `share/emberbsd/bootstrap.json` manifest, client launcher and binding
 code. Only a fresh installation runs package hooks. The client records the new
 prefix after it updates the text index, Python caches, checksums and pkgdb.
@@ -73,9 +73,9 @@ It skips these operations on subsequent starts at the same path.
 Stop all users of a prefix before moving it. Keep the original available
 until the new location passes validation. For a bundle with this client,
 copy the initialized prefix to a new location and run
-`bin/ember-sdk installed` there before you run other commands. Earlier
-archives, including Darwin client 0.27, retain the client that they shipped
-with. Use the preparation step below to package the current client and
+`bin/ember-sdk installed` there before you run other commands. For a client bound to a fixed path, see the
+[recovery procedure](bootstrap-client-maintainers.md).
+Use the preparation step below to package the current client and
 normalize an existing compiler installation. A local copy has no release
 signature of its own.
 

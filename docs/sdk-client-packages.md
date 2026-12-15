@@ -20,10 +20,9 @@ Add `source` to the configuration when compilation is available:
 }
 ```
 
-Use Ports with the binary selection interface (first revision
-[`c7cedf8b`](https://github.com/oxtech-ember/EmberBSD-Ports/commit/c7cedf8b)) and
-the pkgsrc export stage of that Ports state (`scripts/pkgsrc-export-stage.py
-prepare` prints `STAGE`; use `STAGE/pkgsrc` here and in `makeconf`), the
+Use the shared pkgsrc export for the selected Ports revision.
+The Ports command `scripts/pkgsrc-export-stage.py prepare` prints `STAGE`.
+Use `STAGE/pkgsrc` here and in `makeconf`. Select the
 existing native compiler/tool selection and
 the same shared cross-bulk state as ordinary source builds. The client checks
 effective Ports destinations and platform against binary destinations before
@@ -116,8 +115,9 @@ The private copy keeps the full edges, so a native tool that
 a later target package feeds still receives that target's settings.
 The client passes the private `STATE/order` to `selected-build`. Ports installs
 the scheduled nodes and uses the saved edges without ordering the subset again.
-For source builds on Darwin arm64, use [client 0.30 or later](applications.md#use-the-published-client).
-Client 0.29 uses `build` for saved schedules. Current Ports leaves the final archives uninstalled with that command.
+If the client calls `build` for a saved installation schedule,
+[use the signed client](applications.md#use-the-published-client).
+The Ports `build` operation produces archives. Only `selected-build` installs all selected roots.
 For each observed root, the SDK keeps the latest `reuse` and `reuse-misses` rows
 in the shared state. A cache hit clears a previous miss for that root.
 An interrupted run preserves the evidence for roots it did not reach.

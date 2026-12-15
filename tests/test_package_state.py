@@ -187,7 +187,7 @@ class UpdateSelectionTests(unittest.TestCase):
         self.assertEqual(state['packages'][0]['pkgname'], 'app-7nb2')
 
     def test_cli_installed_reads_versions_without_network_or_openssl(self):
-        from emberbsd_sdk.sdk_client import main
+        from emberbsd_sdk.client_entry import main
         import io
         cfg = dict(self.cfg, state_dir=str(self.root / 'state'), cache_dir=str(self.cache.root),
                    host_prefix=str(self.root / 'tools'))
@@ -204,7 +204,7 @@ class UpdateSelectionTests(unittest.TestCase):
         self.assertIn('app-1', output.read())
 
     def run_client(self, command):
-        from emberbsd_sdk.sdk_client import main
+        from emberbsd_sdk.client_entry import main
         import io
         cfg = dict(self.cfg, state_dir=str(self.root / 'state'), cache_dir=str(self.cache.root),
                    host_prefix=str(self.root / 'tools'))

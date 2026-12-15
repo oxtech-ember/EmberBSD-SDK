@@ -160,7 +160,7 @@ class Applications(TemporaryCase):
     def test_only_explicit_deps_installs_selected_packages(self):
         self.invoke('init', '--target', 'aarch64', '--package', 'devel/tool@native')
         with patch.object(app_cli, '_installed_roots', return_value={}), \
-                patch('emberbsd_sdk.sdk_client.main', return_value=0) as installer:
+                patch('emberbsd_sdk.client_entry.main', return_value=0) as installer:
             self.assertEqual(self.invoke('deps'), 0)
         args = installer.call_args.args[0]
         self.assertEqual(args.count('devel/tool@native'), 1)
@@ -170,7 +170,7 @@ class Applications(TemporaryCase):
     def test_installed_deps_skip_the_installer(self):
         self.invoke('init', '--target', 'aarch64')
         self.write('sdk/bin/pkg-config', b'', 0o755)
-        with patch('emberbsd_sdk.sdk_client.main', side_effect=AssertionError):
+        with patch('emberbsd_sdk.client_entry.main', side_effect=AssertionError):
             self.assertEqual(self.invoke('deps'), 0)
 
     def test_cargo_deps_checks_native_packages_and_std_together(self):
@@ -180,7 +180,7 @@ class Applications(TemporaryCase):
             self.write('sdk/bin/' + tool, b'', 0o755)
         roots = ['devel/tool@native', 'lang/rust-std-aarch64-netbsd@native']
         with patch.object(app_cli, '_installed_roots', return_value=dict.fromkeys(roots)) as query, \
-                patch('emberbsd_sdk.sdk_client.main', side_effect=AssertionError):
+                patch('emberbsd_sdk.client_entry.main', side_effect=AssertionError):
             self.assertEqual(self.invoke('deps'), 0)
         self.assertEqual(query.call_count, 1)
         self.assertEqual(query.call_args.args[2], roots)
@@ -189,7 +189,7 @@ class Applications(TemporaryCase):
         self.invoke('init', '--target', 'aarch64')
         (self.host / 'bin/ccache').unlink()
         with patch.object(app_cli, '_installed_roots', return_value={}), \
-                patch('emberbsd_sdk.sdk_client.main', return_value=0) as installer:
+                patch('emberbsd_sdk.client_entry.main', return_value=0) as installer:
             self.invoke('deps')
         self.assertIn('devel/ccache@native', installer.call_args.args[0])
 
@@ -231,6 +231,31 @@ class Applications(TemporaryCase):
             self.assertEqual(self.invoke('run', '--device', 'board', '--', '--one', 'two words'), 9)
             self.assertEqual(run.call_args.args[1:], ('board', ['--one', 'two words']))
 
+    def test_python_reserves_one_worker_for_the_archive(self):
+        from emberbsd_sdk import jobserver
+        self.invoke('init', '--target', 'aarch64', '--backend', 'python')
+        with patch.object(app_cli, 'resolve_jobs', return_value=4), \
+                patch.object(jobserver, 'host_budget') as budget, \
+                patch.object(jobserver, 'slots', wraps=jobserver.slots) as slots:
+            budget.return_value.__enter__.return_value = ''
+            self.invoke('build')
+            slots.assert_called_once_with('', 1)
+
+    def test_python_reuses_selected_roots_until_the_database_changes(self):
+        self.invoke('init', '--target', 'aarch64', '--backend', 'python',
+                    '--package', 'devel/tool@native')
+        database = self.host / 'pkgdb'
+        database.mkdir(exist_ok=True)
+        with patch.object(app_cli, '_installed_roots', return_value={'devel/tool@native': 'tool-1'}) as query:
+            self.invoke('build')
+            self.invoke('build')
+            self.assertEqual(query.call_count, 1)
+            (database / 'tool-2').mkdir()
+            query.return_value = {}
+            with self.assertRaisesRegex(SDKError, 'app deps'):
+                self.invoke('build')
+            self.assertEqual(query.call_count, 2)
+
     def test_source_and_zip_help(self):
         path = self.root / 'client.pyz'
         client_bundle.package_client(path)
@@ -239,6 +264,7 @@ class Applications(TemporaryCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('symbolize', result.stdout)
+            self.assertIn('build the selected executable', result.stdout)
             self.assertNotIn('debug', result.stdout)
             result = subprocess.run([sys.executable, '-IBS', entry, '--config', 'missing', 'app', 'vendor', '--help'],
                                     capture_output=True, text=True)

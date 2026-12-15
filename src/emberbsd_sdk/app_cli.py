@@ -78,7 +78,8 @@ def _init(source, args):
                              '-h "$<TARGET_FILE:' + name + '>")\n'
                              'set_tests_properties(elf PROPERTIES PASS_REGULAR_EXPRESSION "Machine:")\n')
     jsonio.write_json(source / PROJECT, project)
-    print(f'Created {PROJECT} for {name}. Run ember-sdk app build with a prepared SDK.')
+    step = 'build' if backend == 'python' and not project['packages'] else 'deps'
+    print(f'Created {PROJECT} for {name}. Run ember-sdk app {step}.')
     return 0
 
 
@@ -140,10 +141,10 @@ def _deps(config, project):
         if len(args) == 1:
             print('All selected application dependencies are installed.')
             return 0
-        from . import sdk_client
+        from . import client_entry
         selected = dict(config, repositories={k: v for k, v in config['repositories'].items()
                                              if any(v is repo for repo, _ in repos)})
-        return sdk_client.main(args, default_config=selected)
+        return client_entry.main(args, default_config=selected)
 
 
 def _installed_roots(host, repos, requested, *, names):
@@ -155,12 +156,22 @@ def _installed_roots(host, repos, requested, *, names):
     return installed_roots(native, (repo for repo, _ in repos), requested, names=names)
 
 
-def _check_roots(host, repos, requested):
-    found = _installed_roots(host, repos, requested, names=True)
+def _check_roots(host, repos, requested, *, names):
+    found = _installed_roots(host, repos, requested, names=names)
     missing = sorted(set(requested) - found.keys())
     if missing:
         raise SDKError('missing ' + ', '.join(missing) + '. Run ember-sdk app deps')
     return found
+
+
+def _package_inputs(host, repos, roots, previous, *, names):
+    """Reuse a local selection only under the locks for the same databases."""
+    databases = {str(path): app_cmake.stamp(path) for _, path in repos} if roots else {}
+    installed = previous.get('installed')
+    if (previous.get('databases') != databases or previous.get('roots') != roots
+            or not isinstance(installed, dict) or installed.keys() != set(roots)):
+        installed = _check_roots(host, repos, roots, names=names)
+    return dict(roots=roots, installed=installed, databases=databases)
 
 
 def _run(argv, env, descriptors):
@@ -176,15 +187,22 @@ def _build(config, project, source, work, args, host, root, repos, descriptors):
     env = app_cmake.environment(host, root)
     if backend not in ('go', 'python') and not root.is_dir():
         raise SDKError(f'missing {target} sysroot. Run ember-sdk app deps')
+    state = work / 'inputs.json'
+    roots = project['packages']
     if backend not in ('cmake', 'meson'):
         from . import app_languages
-        _check_roots(host, repos, project['packages'])
+        if roots:
+            previous = jsonio.read_json(state) if state.exists() else {}
+            packages = _package_inputs(host, repos, roots, previous, names=False)
+            if previous != packages:
+                jsonio.write_json(state, packages, exclusive=False)
         commands = (app_cmake.binding(config, target, definition, root, local_state=work.parent)
                     if backend == 'cargo' else None)
         with jobserver.host_budget(work / '.jobserver', jobs, os.environ.get('MAKEFLAGS')) as flags:
             if backend == 'cargo':
                 env['MAKEFLAGS'] = flags
-            with jobserver.slots(flags, jobs if backend != 'cargo' else 1) as reserved:
+            # Cargo shares the FIFO. Python packs one archive in one process.
+            with jobserver.slots(flags, jobs if backend == 'go' else 1) as reserved:
                 return app_languages.build(backend, project, source, work, host, root, commands,
                                            env, reserved, args.action, args.explain, descriptors)
     tools = [backend, 'ninja', *CLANG, 'ccache']
@@ -196,18 +214,14 @@ def _build(config, project, source, work, args, host, root, repos, descriptors):
     env['CCACHE_DIR'] = str(Path(cache_root(host, fallback=work.parents[1] / 'cache')) / 'ccache')
     env.update(ccache_environment(source, 'app-' + definition['triplet']))
     build_type = 'Release' if args.action == 'release' else 'Debug'
-    state = work / 'inputs.json'
     previous = jsonio.read_json(state) if state.exists() else {}
-    databases = {str(p): app_cmake.stamp(p) for _, p in repos}
-    roots = project['packages']
-    packages = (previous['installed'] if previous.get('databases') == databases and previous.get('roots') == roots
-                else _check_roots(host, repos, roots))
+    packages = _package_inputs(host, repos, roots, previous, names=True)
     meson = backend == 'meson'
     toolchain = work / ('cross.ini' if meson else 'toolchain.cmake')
     inputs = dict(backend=backend, host=str(host), root=str(root), target=target, type=build_type,
                   commands=str(commands), binding=app_cmake.stamp(commands / 'commands.json'),
                   tools={t: app_cmake.stamp(host / 'bin' / t) for t in tools},
-                  roots=roots, installed=packages, databases=databases)
+                  **packages)
     changed = [key for key, value in inputs.items() if previous.get(key) != value]
     cache = work / ('meson-private/coredata.dat' if meson else 'CMakeCache.txt')
     configure = set(changed) - {'databases'}
@@ -262,19 +276,25 @@ def _parser():
     init.add_argument('--target', required=True)
     init.add_argument('--name', help='executable target (default: directory name)')
     init.add_argument('--backend', choices=tuple(BACKENDS), help='default: detect project or create CMake')
-    init.add_argument('--package', action='append', default=[])
+    init.add_argument('--package', action='append', default=[],
+                      help='select a Ports path, with @native for host tools. Repeat for more packages')
     actions.add_parser('deps', help='install the selected SDK components and packages')
     actions.add_parser('vendor', help='refresh locked Cargo or Go dependencies in vendor/',
                        description='Refresh vendor/ from locked Cargo or Go dependencies. '
                                    'Keep one previous tree in .ember-build/vendor.previous.')
-    for action in ('build', 'run', 'test', 'release'):
-        p = actions.add_parser(action)
-        p.add_argument('--jobs', '-j')
-        p.add_argument('--explain', action='store_true')
+    for action, help_text in (
+            ('build', 'build the selected executable or Python archive'),
+            ('run', 'build and run on the selected device'),
+            ('test', 'build the tests and run the supported checks'),
+            ('release', 'build a release and run the supported checks')):
+        p = actions.add_parser(action, help=help_text)
+        p.add_argument('--jobs', '-j', help='limit parallel jobs (default: available CPUs)')
+        p.add_argument('--explain', action='store_true', help='explain build decisions')
         if action == 'run':
-            p.add_argument('--device')
+            p.add_argument('--device', help='SSH destination (default: EMBERBSD_DEVICE)')
             p.add_argument('arguments', nargs=argparse.REMAINDER)
-    actions.add_parser('symbolize').add_argument('addresses', nargs='+')
+    actions.add_parser('symbolize', help='look up device addresses in the local executable').add_argument(
+        'addresses', nargs='+')
     return parser
 
 

@@ -21,7 +21,6 @@ def check_prefix(root):
 
 
 def initialize(root):
-    from .package_cache import directory_lock
     root = root.resolve()
     check_prefix(root)
     state = root / 'var/sdk'
@@ -33,6 +32,7 @@ def initialize(root):
     if (metadata.get('schema') == 'emberbsd.bootstrap.v1' and
             metadata.get('initialized') and metadata.get('prefix') == str(root)):
         return metadata
+    from .package_cache import directory_lock
     state.mkdir(parents=True, exist_ok=True)
     with directory_lock(state / 'bootstrap.lock'):
         metadata = read_json(root / MANIFEST)
@@ -86,9 +86,45 @@ def app_command(argv=None, *, default_config=None):
             return 1
 
 
+def _client_parser(*, require_config):
+    groups = {
+        'Packages': ('catalog', 'list', 'show', 'plan', 'install', 'installed', 'update',
+                     'auto-update', 'cache-clean'),
+        'Builds': ('source-plan', 'profile-plan', 'profile-build'),
+        'Downloads': ('fetch-artifact', 'fetch-os-update'),
+    }
+    guide = ['Applications   ember-sdk app --help']
+    guide.extend(f'{group:<14} {", ".join(commands)}' for group, commands in groups.items())
+    parser = argparse.ArgumentParser(
+        prog='ember-sdk', formatter_class=argparse.RawDescriptionHelpFormatter,
+        description='Build applications and install SDK components.\n\n' + '\n'.join(guide))
+    parser.add_argument('--config', type=Path, required=require_config)
+    commands = [cmd for group in groups.values() for cmd in group]
+    parser.add_argument('command', metavar='COMMAND', choices=[*commands, 'profile-node'])
+    parser.add_argument('--artifact', help='select the exact signed artifact ID in current')
+    parser.add_argument('--output', type=Path, help='local artifact file, or a new OS update directory')
+    parser.add_argument('--os-profile', help='fetch-os-update: installed OS profile name')
+    parser.add_argument('--after', type=int, help='fetch-os-update: stage a generation above this floor')
+    parser.add_argument('--profile', type=Path, help='build profile for profile-plan and profile-build')
+    parser.add_argument('--explain', action='store_true', help='profile-build: let Ninja explain each rebuild')
+    parser.add_argument('--node', help=argparse.SUPPRESS)
+    parser.add_argument('--key', help=argparse.SUPPRESS)
+    parser.add_argument('--set', action='append', default=[], dest='sets')
+    parser.add_argument('--package', action='append', default=[], dest='roots')
+    parser.add_argument('--if-missing', action='store_true',
+                        help='install explicit packages only if at least one is absent locally')
+    parser.add_argument('--target', help='also acquire the application sysroot for this target')
+    parser.add_argument('--installed', action='store_true', help='plan updates for installed packages')
+    parser.add_argument('--interval', type=float, help='seconds between auto-update attempts (default: 3600)')
+    parser.add_argument('--state-dir', type=Path, help='read-only command state directory; does not change the configuration')
+    parser.add_argument('--cache-dir', type=Path, help='read-only command cache directory; does not change the configuration')
+    return parser
+
+
 def main(argv=None, *, default_config=None):
     result = app_command(argv, default_config=default_config)
     if result is not None:
         return result
+    args = _client_parser(require_config=default_config is None).parse_args(argv)
     from . import sdk_client
-    return sdk_client.main(argv, default_config=default_config)
+    return sdk_client.execute(args, default_config=default_config)

@@ -24,7 +24,7 @@ from emberbsd_sdk.jsonio import json_bytes
 from emberbsd_sdk.release_cli import seal_release
 from emberbsd_sdk.release_catalog import parse_release
 import emberbsd_sdk.release_delivery as release_delivery
-from emberbsd_sdk import sdk_client
+from emberbsd_sdk import client_entry
 from emberbsd_sdk.release_signing import ReleaseCrypto
 from emberbsd_sdk.release_s3 import HTTPStatusError
 from emberbsd_sdk.release_delivery import publish_release, fetch_release, fetch_artifact, release_snapshot
@@ -642,7 +642,7 @@ class DeliveryTests(unittest.TestCase):
         for floor in ('1', '2', '0'):
             expected = 0 if floor == '0' else 3
             with patch.object(sys, 'stdout', SimpleNamespace(buffer=io.BytesIO())) as stdout:
-                self.assertEqual(sdk_client.main([*options, '--after', floor], default_config=config), expected)
+                self.assertEqual(client_entry.main([*options, '--after', floor], default_config=config), expected)
                 self.assertEqual(json.loads(stdout.buffer.getvalue()), descriptor)
             self.assertEqual(output.exists(), expected == 0)
         self.assertEqual(output.stat().st_mode & 0o777, 0o700)
@@ -652,9 +652,9 @@ class DeliveryTests(unittest.TestCase):
         for role in descriptor['sets']:
             self.assertEqual((output / (role + '.tar.xz')).read_bytes(), ('OS ' + role).encode())
         with patch.object(sys, 'stderr', io.StringIO()):
-            self.assertEqual(sdk_client.main([*options, '--after', '0'], default_config=config), 1)
+            self.assertEqual(client_entry.main([*options, '--after', '0'], default_config=config), 1)
             config['repositories']['device']['target'] = dict(descriptor['target'], abi='other')
-            self.assertEqual(sdk_client.main([*options, '--after', '2'], default_config=config), 1)
+            self.assertEqual(client_entry.main([*options, '--after', '2'], default_config=config), 1)
         self.assertFalse((self.work / 'state').exists())
         self.assertFalse((self.work / 'cache').exists())
 
@@ -780,13 +780,13 @@ class DeliveryTests(unittest.TestCase):
         args = ['fetch-artifact', '--artifact', 'os-boot', '--output', str(output)]
         stdout = io.BytesIO()
         with patch.object(sys, 'stdout', SimpleNamespace(buffer=stdout)):
-            self.assertEqual(sdk_client.main(args, default_config=config), 0)
+            self.assertEqual(client_entry.main(args, default_config=config), 0)
         self.assertEqual(json.loads(stdout.getvalue())['target'], target)
         self.assertEqual(output.read_bytes(), payload)
         self.server.objects['/bucket/device/current/target/aarch64/payload'] = b'corrupt!'
         for extra, error in (([], 'bytes differ'), (['--target', 'amd64'], 'takes only')):
             with self.subTest(extra=extra), patch.object(sys, 'stderr', io.StringIO()) as stderr:
-                self.assertEqual(sdk_client.main(args + extra, default_config=config), 1)
+                self.assertEqual(client_entry.main(args + extra, default_config=config), 1)
                 self.assertIn(error, stderr.getvalue())
                 self.assertEqual(output.read_bytes(), payload)
         for name in ('sysroot', 'state', 'cache'):

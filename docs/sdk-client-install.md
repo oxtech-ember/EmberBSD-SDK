@@ -1,9 +1,11 @@
-# Install and update the SDK client
+# Install and update SDK components
 
 ## Use the client
 
 For a machine without Python or SDK tools, use the [first-install bootstrap](bootstrap-client.md).
 It provides an `ember-sdk` command and default configuration in one native prefix.
+To obtain a newer client, [fetch its signed archive](applications.md#use-the-published-client).
+The `update` command updates installed components.
 
 Use Python 3.15 and a native prefix containing OpenSSL and pkg_tools. No compiler
 or bmake is loaded for binary-only operations. A client configuration is shared
@@ -42,19 +44,26 @@ Without this setting the client connects directly; environment proxy variables
 are not consulted. This setting changes transport only, never release or package
 authentication.
 
+Use the installed command. Omit `--config /work/client.json` for its default configuration.
+From a source checkout, use `python3 scripts/packages.py --config /work/client.json`.
+Inspect available sets and the packages in the selected repositories first.
+
 ```sh
-python3 scripts/packages.py --config /work/client.json list
-python3 scripts/packages.py --config /work/client.json show --set host-fetch
-python3 scripts/packages.py --config /work/client.json catalog --state-dir /work/user-state --cache-dir /work/user-cache
-python3 scripts/packages.py --config /work/client.json plan --set host-fetch
-python3 scripts/packages.py --config /work/client.json install --set host-fetch
-python3 scripts/packages.py --config /work/client.json install --package net/fetch@native
-python3 scripts/packages.py --config /work/client.json install --if-missing --package net/fetch@native
-python3 scripts/packages.py --config /work/client.json installed
-python3 scripts/packages.py --config /work/client.json plan --installed
-python3 scripts/packages.py --config /work/client.json update
-python3 scripts/packages.py --config /work/client.json cache-clean
+ember-sdk --config /work/client.json list
+ember-sdk --config /work/client.json catalog
+ember-sdk --config /work/client.json installed
 ```
+
+Select a package root from the catalog. For example, if the host needs `net/fetch`, run
+
+```sh
+ember-sdk --config /work/client.json plan --package net/fetch@native
+ember-sdk --config /work/client.json install --if-missing --package net/fetch@native
+```
+
+For a group, inspect `show --set NAME` and use `--set NAME` with `plan` and `install`.
+Check [installed versions](#installed-versions-and-updates) before an update.
+Use [cache-clean](sdk-client-cache.md) to release cache space.
 
 Use `install --if-missing --package ROOT` in a development loop. Repeat
 `--package` for more roots. The client checks the installed paths in each

@@ -1,8 +1,8 @@
 # Initial SDK tools on Linux
 
-Use an existing compatible native prefix when one is available. Use
-`/opt/emberbsd` for a new standard prefix. Ask an administrator to reserve an
-empty directory for the SDK owner. Build as that owner. Keep source checkouts,
+Reuse an existing compatible native prefix. For a new SDK, choose an empty
+directory under your home directory, for example `$HOME/EmberSDK`.
+Build as the SDK owner. Keep source checkouts,
 the temporary compiler seed and `EMBERBSD_CACHE_ROOT` outside the prefix.
 
 The [SDK controller](../scripts/linux-bootstrap.py) checks the host, CPython
@@ -46,8 +46,8 @@ on this host:
   --clangxx /absolute/llvm-seed/bin/clang++ \
   --readelf /absolute/llvm-seed/bin/llvm-readelf \
   --export-stages /absolute/stages/pkgsrc \
-  --prefix /opt/emberbsd --workdir /absolute/common-build/native/bootstrap \
-  --pkgdbdir /opt/emberbsd/pkgdb \
+  --prefix "$HOME/EmberSDK" --workdir /absolute/common-build/native/bootstrap \
+  --pkgdbdir "$HOME/EmberSDK/pkgdb" \
   --bootstrap-fragment /absolute/bootstrap-tools.mk \
   --mk-fragment /absolute/initial-make.conf --plan
 ```

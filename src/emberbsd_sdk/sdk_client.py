@@ -2,7 +2,6 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Binary-first component installation, with source builds owned by Ports."""
 
-import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, redirect_stdout
 import hashlib
@@ -18,7 +17,7 @@ import tarfile
 import tempfile
 from urllib.parse import urlsplit, urlunsplit
 
-from . import paths, sysroot_package, package_automatic, package_runtime, prefix_lock
+from . import client_entry, paths, package_automatic, prefix_lock
 from .binary_catalog import load_release_catalogs, select_packages
 from .desktop_apps import bind_installed_desktops
 from .binary_release import _arch, _matches
@@ -664,6 +663,7 @@ def apply_plan(plan, config, installer, cache, store, *, source_locked=False, re
         lock_repositories(locks, existing)
         staged = None
         if new_sysroot:
+            from . import sysroot_package
             archive = paths[sysroot['artifact']['sha256']]
             staged = locks.enter_context(sysroot_package.staged_install(archive, sysroot))
         overlays = {}
@@ -671,6 +671,7 @@ def apply_plan(plan, config, installer, cache, store, *, source_locked=False, re
             repository = package['repository']
             cfg = config['repositories'][repository]
             if repository not in overlays and isinstance(installer, PackageInstaller):
+                from . import package_runtime
                 overlays[repository] = package_runtime.selected(cfg, staged if repository in fresh else None)
             item = package['artifact']
             path = paths[item['sha256']]
@@ -1004,6 +1005,7 @@ def install_selection(plan, config, installer, cache, store, *, accepted_release
     sysroot = plan.get('sysroot')
     bind_compiler = sysroot and sysroot['action'] != 'replace'
     if bind_compiler:
+        from . import sysroot_package
         # Check alias ownership and access before installing the base or any package.
         with sysroot_package.compiler_binding_change(config, sysroot):
             pass
@@ -1025,6 +1027,7 @@ def install_selection(plan, config, installer, cache, store, *, accepted_release
 def include_sysroot(plan, release, config, cache, target):
     if target is None:
         return plan
+    from . import sysroot_package
     selected = sysroot_package.selection(release, config, cache, target)
     plan = dict(plan, sysroot=selected)
     if selected['action'] != 'installed':
@@ -1131,35 +1134,8 @@ def run_profile_node(config, node, key, target):
     return profile_build.run_node(str(work), node, key, dict(options, jobs=resolve_jobs()))
 
 
-def main(argv=None, *, default_config=None):
-    if 'app' in (argv if argv is not None else sys.argv[1:])[:3]:
-        from .client_entry import app_command
-        result = app_command(argv, default_config=default_config)
-        if result is not None:
-            return result
-    parser = argparse.ArgumentParser(description=__doc__, epilog='Use app --help for application builds.')
-    parser.add_argument('--config', type=Path, required=default_config is None)
-    parser.add_argument('command', choices=('list', 'show', 'plan', 'source-plan', 'profile-plan', 'profile-build',
-                                            'profile-node', 'catalog', 'install', 'installed', 'update',
-                                            'auto-update', 'cache-clean', 'fetch-artifact', 'fetch-os-update'))
-    parser.add_argument('--artifact', help='fetch-artifact: exact signed artifact ID in current')
-    parser.add_argument('--output', type=Path, help='local artifact file, or a new OS update directory')
-    parser.add_argument('--os-profile', help='fetch-os-update: installed OS profile name')
-    parser.add_argument('--after', type=int, help='fetch-os-update: stage a generation above this floor')
-    parser.add_argument('--profile', type=Path, help='build profile for profile-plan and profile-build')
-    parser.add_argument('--explain', action='store_true', help='profile-build: let Ninja explain each rebuild')
-    parser.add_argument('--node', help=argparse.SUPPRESS)
-    parser.add_argument('--key', help=argparse.SUPPRESS)
-    parser.add_argument('--set', action='append', default=[], dest='sets')
-    parser.add_argument('--package', action='append', default=[], dest='roots')
-    parser.add_argument('--if-missing', action='store_true',
-                        help='install explicit packages only if at least one is absent locally')
-    parser.add_argument('--target', help='also acquire the application sysroot for this target')
-    parser.add_argument('--installed', action='store_true', help='plan updates for installed packages')
-    parser.add_argument('--interval', type=float, help='seconds between auto-update attempts (default: 3600)')
-    parser.add_argument('--state-dir', type=Path, help='read-only command state directory; does not change the configuration')
-    parser.add_argument('--cache-dir', type=Path, help='read-only command cache directory; does not change the configuration')
-    args = parser.parse_args(argv)
+def execute(args, *, default_config=None):
+    """Execute a parsed component, profile or download command."""
     try:
         if args.if_missing and (args.command != 'install' or not args.roots or args.sets or args.target is not None):
             raise SDKError('--if-missing requires install with only --package selections')
@@ -1196,7 +1172,7 @@ def main(argv=None, *, default_config=None):
                 arguments = ['--config', str(args.config), *arguments]
             for root in args.roots:
                 arguments.extend(('--package', root))
-            return watch_updates(lambda: main(arguments, default_config=default_config),
+            return watch_updates(lambda: client_entry.main(arguments, default_config=default_config),
                                  3600 if args.interval is None else args.interval)
         profiled = args.command in ('profile-plan', 'profile-build')
         if (args.profile is not None) != profiled:
@@ -1352,4 +1328,4 @@ def main(argv=None, *, default_config=None):
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(client_entry.main())

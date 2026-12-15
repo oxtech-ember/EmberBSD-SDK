@@ -1,19 +1,19 @@
 # Build and run an application
 
-Use `ember-sdk app --help` to check your client. [Install the SDK](bootstrap-client.md) first.
-Darwin arm64 client 0.30 installs saved Ports selections and refreshes existing vendor directories.
+[Install the SDK](bootstrap-client.md) or use an existing prefix.
+Run `ember-sdk app --help` to check the available commands.
 
 ## Use the published client
 
-For a new installation, use `ember-sdk` from the bootstrap.
-On Darwin arm64, clients 0.27 through 0.29 can fetch the signed client for an existing SDK.
-Use the new client for source builds with current Ports.
-Use a new output directory. The installed client verifies the download.
+Use the bootstrap client when it supports your workflow.
+If application commands are missing or the client cannot use the current Ports contract,
+fetch the signed client for your host. On Darwin arm64, set `sdk` to the installed prefix.
+The installed client verifies the archive. This leaves the installation intact.
 
 ```sh
-sdk=/opt/emberbsd
-mkdir -m 700 "$HOME/ember-client-0.30"
-client=$HOME/ember-client-0.30/ember-sdk.pyz
+sdk="$HOME/EmberSDK"
+client_dir=$(mktemp -d "$HOME/ember-client.XXXXXXXX")
+client="$client_dir/ember-sdk.pyz"
 "$sdk/bin/ember-sdk" fetch-artifact --artifact bootstrap-darwin-arm64-client --output "$client"
 ember_sdk() { "$sdk/bin/python3.15" -IBS "$client" "$@"; }
 ember_sdk app --help
@@ -29,15 +29,18 @@ Start with a Python application if you have only the bootstrap.
 In an empty directory, run these commands.
 
 ```sh
-ember-sdk app --help
 ember-sdk app init --target aarch64 --name hello --backend python
 ember-sdk app build
 ```
 
-For compiled applications, check that your SDK or provider supplies the required tools and target libraries.
-The minimal bootstrap does not include Clang. Check `ember-sdk plan --set sdk-c --target aarch64`.
-If the set is empty, select a [source provider](sdk-client-packages.md) with a matching compiler and LLVM runtime.
-For example, use another empty directory for CMake. Select `--backend meson`, `--backend cargo` or `--backend go` as needed.
+For a compiled application, use an SDK with a matching host toolchain and target sysroot.
+A fresh bootstrap has no Clang. Check `ember-sdk plan --set sdk-c --target aarch64` before you rely on the binary channel.
+If the set is empty or the plan lists `build_roots`, use a [configured Ports provider](sdk-client-packages.md)
+with the required build tools or an existing development SDK.
+A successful plan alone does not install the tools.
+
+Start a CMake project in another empty directory. For a different build system,
+select `--backend meson`, `--backend cargo` or `--backend go`.
 
 ```sh
 ember-sdk app init --target aarch64 --name hello
@@ -56,7 +59,7 @@ The SDK keeps local work in `.ember-build`.
 
 Add versionless Ports roots with `--package archivers/bzip2` or edit `packages`.
 Use `@native` for host tools. Select a target repository for target packages.
-Run `app deps` on a writable SDK after changing dependencies.
+Run `app deps` on a writable SDK when you change the SDK, target, tools or package selection.
 It checks package paths once per selected database, including the Rust target library for Cargo.
 It installs missing tools and selected packages. With a configured source provider,
 it [selects published dependencies](sdk-client.md) before building missing packages.
@@ -68,8 +71,6 @@ Keep this step outside the edit loop.
 For Cargo or Go, install the SDK language tools first.
 Run `ember-sdk app vendor` from the project root with network access.
 Use a current `Cargo.lock` or `go.mod` and `go.sum`.
-Check `ember-sdk app vendor --help` for refresh support.
-For an older client, [fetch the signed client](#use-the-published-client) before refreshing an existing directory.
 Run the same command after you change dependencies. The SDK prepares a new tree
 and swaps it with `vendor/` only after the tool succeeds. Use a real directory.
 The SDK keeps **one** previous tree in `.ember-build/vendor.previous` until the next refresh.
@@ -114,7 +115,7 @@ For CMake and Meson, put the executable in the top build directory.
 Include separate test programs in the default build. Use host checks or an explicit target runner.
 CMake writes `.ember-build/aarch64/debug/compile_commands.json` for editors.
 
-The SDK always uses ccache for CMake and Meson. Remove the old `ccache` key from existing manifests.
+The SDK configures ccache automatically for CMake and Meson.
 The SDK shares the 20 GiB Ports cache with a separate namespace per application target.
 If the SDK cache is read-only, builds use `.ember-build/cache`.
 Set `EMBERBSD_CACHE_ROOT` to select a different writable volume.
@@ -130,6 +131,7 @@ ember-sdk app symbolize 0x201234
 
 Use `--device user@board.local` to override the destination.
 [SSH transport](app-device.md) reuses the connection and sends changed blocks when possible.
+
 ## Diagnose a device failure
 
 Use `app run` to reproduce the failure. Keep the exact ELF file and debug symbols.

@@ -472,7 +472,7 @@ class BuildProfileTests(ProfileFixture):
 
 
     def test_cli_takes_checkouts_from_the_configuration(self):
-        from emberbsd_sdk.sdk_client import main
+        from emberbsd_sdk.client_entry import main
         host = dict(os=platform.system(), arch=platform.machine(), abi='test', runtime='native')
         config = dict(schema='emberbsd.sdk-client.v1', host_prefix=self.native.bundle_root,
                       cache_dir=str(self.root / 'cache'), state_dir=str(self.root / 'state'),

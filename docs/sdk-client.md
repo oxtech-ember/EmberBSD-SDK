@@ -1,5 +1,8 @@
 # Minimal SDK client
 
+For an application, [prepare dependencies once](applications.md#first-build).
+Use `app build` after each edit. Use [the installer](bootstrap-client.md) for a new SDK.
+
 The client connects the signed `current` catalog to pkg_tools and the Ports
 package selector. It prefers compatible installed packages, then published
 binaries, and builds missing roots through Ports. Network, integrity and
@@ -14,7 +17,7 @@ before using pkg_add. Target sysroots use alternate-root and no-script mode.
 ## Topics
 
 - <a id="use-the-client"></a>[Configure the client](sdk-client-install.md#use-the-client)
-- <a id="installed-versions-and-updates"></a>[Install and update the client](sdk-client-install.md#installed-versions-and-updates)
+- <a id="installed-versions-and-updates"></a>[Install and update components](sdk-client-install.md#installed-versions-and-updates)
 - <a id="application-compiler-and-sysroot"></a>[Install a compiler and sysroot](sdk-client-application.md#application-compiler-and-sysroot)
 - <a id="missing-binaries-and-source-builds"></a>[Build missing packages](sdk-client-packages.md#missing-binaries-and-source-builds)
 - <a id="target-packages"></a>[Install target packages](sdk-client-target-packages.md#target-packages)

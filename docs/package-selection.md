@@ -1,9 +1,10 @@
 # Selecting Ports packages
 
-For normal installation, use the [binary-first SDK client](sdk-client.md):
-`packages.py --config /path/client.json install --set NAME` checks installed
-packages and published binaries, then builds missing roots through this same
-Ports controller. This page covers explicit source builds. For already built components, the
+For normal installation, use the [binary-first SDK client](sdk-client.md).
+`ember-sdk install --set NAME` checks installed packages and published binaries.
+With a configured source provider, Ports builds the missing roots.
+An application can [declare its own roots](applications.md#first-build) and run `app deps` when they change.
+This page covers explicit source builds. For already built components, the
 [binary catalog](binary-catalog.md) lists and plans the same versionless sets
 without a Ports checkout or bmake on the reader.
 
@@ -47,11 +48,12 @@ python3 scripts/packages.py --ports-root /path/EmberBSD-Ports build \
   --host-prefix /path/host-pkg-llvm --state /path/sdk/state --set plasma
 ```
 
-The `plasma` set selects only the session root `sysutils/ember-plasma-session`;
-the graph supplies its dependencies, including Perl where required. A plan
-orders the selected closure. A build orders and builds it under the controller's
-single state lock. Both reuse compatible state; neither clears shared
-dependencies or objects when a selection is removed.
+The `plasma` set selects only the session root `sysutils/ember-plasma-session`.
+The graph supplies its dependencies. The SDK maps `plan` to the Ports
+`selected-order` command and `build` to `selected-build`.
+The latter installs all selected packages in the build prefixes under the controller's lock.
+The lower-level Ports `build` command can leave the final archives uninstalled.
+Both SDK commands reuse compatible state. Removing a selection preserves shared objects.
 
 On `SIGINT`, `SIGTERM` or `SIGHUP`, the frontend forwards only the first signal
 and waits for the controller to drain before removing its temporary roots file.

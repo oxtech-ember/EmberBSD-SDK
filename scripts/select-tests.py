@@ -17,9 +17,11 @@ Usage: select-tests.py [--base REF] [--run [PYTHON]]
 """
 import argparse
 import ast
+import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,22 +83,52 @@ def imports(node_name, path, known, source):
     return found
 
 
-def graph(root):
-    files = python_files(root)
-    edges, texts = {}, {}
-    for name, path in files.items():
-        source = path.read_bytes()
-        edges[name] = imports(name, path, files, source)
-        texts[name] = source.decode('utf-8', 'replace')
+def stamp(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def graph(root, files):
+    # Import resolution and program names both depend on the full module map.
+    index = root / '.git/ember-sdk-tests.json'
+    key = [stamp(Path(__file__)), list(sys.version_info[:2]),
+           {name: str(path.relative_to(root)) for name, path in files.items()}]
+    try:
+        cache = json.loads(index.read_bytes())
+    except (OSError, ValueError):
+        cache = None
+    records = cache.get('files') if isinstance(cache, dict) and cache.get('key') == key else None
+    if not isinstance(records, dict):
+        records = {}
     # A file that runs another one as a program or loads it by path names it.
     spelled = {other: (path.name if other.startswith(('scripts:', 'tests:')) else
                        other if path.name != '__init__.py' else None)
                for other, path in files.items()}
-    for name, text in texts.items():
-        for other, spelling in spelled.items():
-            if other != name and spelling and spelling in text:
-                edges[name].add(other)
-    return files, edges, texts
+    edges = {}
+    dirty = False
+    for name, path in files.items():
+        current = stamp(path)
+        item = records.get(name)
+        if (isinstance(item, list) and len(item) == 2 and item[0] == current
+                and isinstance(item[1], list) and all(isinstance(x, str) and x in files for x in item[1])):
+            edges[name] = set(item[1])
+            continue
+        source = path.read_bytes()
+        edges[name] = imports(name, path, files, source)
+        text = source.decode('utf-8', 'replace')
+        edges[name].update(other for other, spelling in spelled.items()
+                           if other != name and spelling and spelling in text)
+        records[name] = [current, sorted(edges[name])]
+        dirty = True
+    if dirty and index.parent.is_dir():
+        try:
+            with tempfile.TemporaryDirectory(dir=index.parent) as folder:
+                temp = Path(folder) / index.name
+                temp.write_text(json.dumps({'key': key, 'files': records}))
+                temp.replace(index)
+        except OSError:
+            pass  # Read-only checkouts can still select tests.
+    return edges
 
 
 def closure(name, edges):
@@ -114,10 +146,14 @@ def select(root, changed):
     """Return (sorted test module names, reason). None means the whole suite."""
     if not changed:
         return [], '0 changed paths'
-    files, edges, texts = graph(root)
+    files = python_files(root)
     tests = sorted(name for name in files if name.startswith('tests:test_'))
-    reach = {test: closure(test, edges) for test in tests}
     by_path = {str(path.relative_to(root)): name for name, path in files.items()}
+    if changed.intersection(by_path):
+        edges = graph(root, files)
+        reach = {test: closure(test, edges) for test in tests}
+    if changed.difference(by_path):
+        texts = {test: files[test].read_text(encoding='utf-8', errors='replace') for test in tests}
     selected = set()
     for path in sorted(changed):
         name = by_path.get(path)

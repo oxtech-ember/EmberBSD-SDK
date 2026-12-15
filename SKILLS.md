@@ -1,7 +1,8 @@
 # SDK instructions for AI assistants
 
-For CMake applications, use the [application workflow](docs/applications.md).
-Prepare dependencies once. Build the selected target locally after each edit.
+For CMake, Meson, Cargo, Go and Python, use the [application workflow](docs/applications.md).
+Reuse an installed SDK. Prepare dependencies when the selection changes.
+Build locally after each edit. Run tests or deploy when the task requires it.
 
 Use the same public commands and checks as a human developer.
 Read [README.md](README.md) and the selected procedure before changing inputs.
