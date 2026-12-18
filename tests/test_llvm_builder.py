@@ -835,7 +835,10 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
             return data
         self.assertEqual(parse_elf_header(arm(1, 0x05000000), arm_eabihf=True)['class'], 32)
         self.assertEqual(parse_elf_header(arm(2, 0x05000400), arm_eabihf=True)['type'], 2)
-        for value in (header(40, 1), arm(1, 0x04000000), arm(1, 0x05000200),
+        # An ELF64 header with EM_ARM fails the class check before the EABI5 check.
+        with self.assertRaisesRegex(SDKError, 'expected ELF32'):
+            parse_elf_header(header(40, 1), arm_eabihf=True)
+        for value in (arm(1, 0x04000000), arm(1, 0x05000200),
                       arm(2, 0x05000000), arm(3, 0x05000600)):
             with self.assertRaisesRegex(SDKError, 'ARM EABI5'):
                 parse_elf_header(value, arm_eabihf=True)
