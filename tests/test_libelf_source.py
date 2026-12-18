@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from test_core import TemporaryCase, git_environment, hostile_git_environment
 from libelf_fixture import RECIPE, recipe_fixture
-from emberbsd_sdk import jsonio
+from emberbsd_sdk import jsonio, libelf
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.libelf import (MANIFEST, RECEIPT, SOURCE_HEADER_OVERRIDES,
                                  prepare_source, validate_identity, validate_source)
@@ -265,6 +265,22 @@ class LibelfSourceTests(TemporaryCase):
         self.commit()
         with self.assertRaisesRegex(SDKError, 'override set'):
             self.prepare()
+
+    def test_relr_translator_requires_both_header_templates(self):
+        path = self.ports / MANIFEST
+        manifest = json.loads(path.read_text())
+        key = 'libelf/libelf_data.c'
+        manifest['files'][key] = dict(mode=0o644, size=1, sha256='1' * 64)
+        overrides = manifest['packaging_overrides']
+        overrides[key] = dict(mode=0o644, size=2, sha256='2' * 64,
+                              base_sha256='1' * 64, reason='RELR section data')
+        path.write_text(json.dumps(manifest))
+        self.assertEqual(libelf._manifest(self.ports)[2][key]['sha256'], '2' * 64)
+        for name in SOURCE_HEADER_OVERRIDES:
+            del overrides[name]
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(SDKError, 'override set'):
+            libelf._manifest(self.ports)
 
     def test_legacy_two_path_override_manifest_remains_supported(self):
         manifest_path = self.ports / MANIFEST

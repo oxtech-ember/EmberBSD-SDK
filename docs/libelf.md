@@ -46,7 +46,8 @@ overrides for `libelf/Makefile` and `libelf/Version.map`. It also accepts that
 pair with both source-header constants overrides, `common/sys/elfconstants.m4`
 and `common/sys/elfdefinitions.m4`. Each override retains its base hash and
 states its reason. The source-header entries are accepted only as a complete
-pair; other override paths are rejected.
+pair. The RELR section translator override in `libelf/libelf_data.c` requires
+both templates. The preparer rejects all other override paths.
 
 Patch application uses BSD patch options and sends any backup files to a fresh
 temporary directory for that patch. The temporary directory is outside the
