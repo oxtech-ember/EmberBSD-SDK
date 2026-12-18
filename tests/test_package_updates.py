@@ -248,6 +248,24 @@ class PackageUpdateTests(unittest.TestCase):
                         check_updates(self.crypto, self.cfg, packages, archives, installed)
                 self.assertNotIn('coordinated', provider)
 
+    def test_earlier_successor_without_the_pinned_dependency_is_accepted(self):
+        # llvm-23.1.6 pinned py315-llvm-lit-23.1.6 exactly; llvm-23.1.7 does not
+        # depend on lit and is installed first in the batch.
+        for depends, refused in (((), False), (('lib>=1',), False),
+                                 (('lib-2{,nb*}',), True), (('lib-1{,nb*}',), True)):
+            with self.subTest(depends=depends):
+                self.setUp()
+                packages, provider, archives = self.coordinated_batch(successor_depends=depends,
+                                                                      successor_first=True)
+                installed = {'lib-1', 'consumer-1'}
+                with patch('emberbsd_sdk.package_updates._matches', side_effect=self.exact):
+                    if refused:
+                        with self.assertRaisesRegex(SDKError, 'does not accept lib-2'):
+                            check_updates(self.crypto, self.cfg, packages, archives, installed)
+                    else:
+                        check_updates(self.crypto, self.cfg, packages, archives, installed)
+                self.assertNotIn('coordinated', provider)
+
     def test_coordinated_update_keeps_the_provider_guard(self):
         # The old dependent must stay usable until its replacement: a removed
         # provider without proof is still refused.

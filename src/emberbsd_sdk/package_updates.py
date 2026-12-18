@@ -199,6 +199,8 @@ def check_updates(crypto, config, packages, archives, installed):
                     if not _coordinated(matches, archives, package, new, old_name, successor, position):
                         raise SDKError(f"{dependent}: dependency {pattern} does not accept {new['name']}; "
                                        'a coordinated component update is required')
+                    if position[id(successor)] < position[id(package)]:
+                        continue  # The dependent is already replaced when this package changes.
                     # pkg_add -D: the dependent's own replacement follows in this batch.
                     following = package.setdefault('coordinated', [])
                     if successor['pkgname'] not in following:
@@ -206,19 +208,27 @@ def check_updates(crypto, config, packages, archives, installed):
 
 
 def _coordinated(matches, archives, package, new, old_name, successor, position):
-    """True when SUCCESSOR, later in the batch, replaces the dependent and accepts NEW.
+    """True when SUCCESSOR, in the same batch, replaces the dependent and accepts NEW.
 
-    The provider check above already proved that the old dependent's images
-    load no removed library, so it stays usable until its replacement. Only
-    its recorded dependency is unsatisfied between the two pkg_add calls and
-    after a failure of the second; installing the same selection again
-    replaces it.
+    When the successor follows, the provider check above already proved that
+    the old dependent's images load no removed library, so it stays usable
+    until its replacement. Only its recorded dependency is unsatisfied between
+    the two pkg_add calls and after a failure of the second; installing the
+    same selection again replaces it.
+
+    When the successor comes first, the old dependent is already replaced when
+    this package changes. The successor is installed while OLD_NAME is still
+    present, so its requirements must also accept OLD_NAME. A successor that no
+    longer depends on this package, such as llvm without an exact
+    py315-llvm-lit pin, is accepted.
     """
-    if successor is None or position[id(successor)] < position[id(package)]:
+    if successor is None:
         return False
+    earlier = position[id(successor)] < position[id(package)]
     base = new['name'].rsplit('-', 1)[0]
     requirements = _archive(archives[successor['artifact']['id']])['depends']
     # Every requirement of this package, also one that matches neither version.
-    return all(matches(pattern, new['name']) for pattern in requirements
+    return all(matches(pattern, new['name']) and (not earlier or matches(pattern, old_name))
+               for pattern in requirements
                if matches(pattern, old_name) or matches(pattern, new['name']) or
                (pattern.startswith(base) and pattern[len(base):len(base) + 1] in tuple('-<>=[{')))

@@ -103,7 +103,10 @@ accepts the new dependency: the dependency is installed with `pkg_add -D`, and
 the consumer follows it. The provider rule keeps the old consumer usable
 between the two `pkg_add` calls; only its recorded dependency is unsatisfied.
 If a later package fails, the error names the incomplete coordinated update,
-and the same install completes it. Other transitions which remove providers or
+and the same install completes it. The batch can also replace the consumer first. Its
+replacement must then accept both the old and the new dependency, or not
+depend on that package, as llvm 23.1.7 with no exact `py315-llvm-lit` pin.
+Other transitions which remove providers or
 replace an installed consumer before its dependency can change are refused;
 they require a compatible package selection. Use an explicit target update
 for a sysroot replacement. Update tools after active builds stop. A build that uses a prefix reads it: the supervised Ports
