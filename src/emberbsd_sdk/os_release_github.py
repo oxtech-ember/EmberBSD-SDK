@@ -102,7 +102,8 @@ class GitHub:
     def title(self):
         if self.profile == 'amd64':
             return f'EmberBSD {self.manifest["product_version"]} amd64 {self.sha[:12]} (no X11 VM candidate)'
-        return f'EmberBSD {self.manifest["product_version"]} AArch64 {self.sha[:12]} development sysroot'
+        arch = 'ARMv7hf' if self.profile == 'earmv7hf-sysroot' else 'AArch64'
+        return f'EmberBSD {self.manifest["product_version"]} {arch} {self.sha[:12]} development sysroot'
 
     @property
     def url(self):

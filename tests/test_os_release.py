@@ -1205,6 +1205,87 @@ class BuilderReleaseTests(TemporaryCase):
             OSReleaseBuilder(options).run()
         self.assertEqual(snapshot(output), before)
 
+    def test_actual_earmv7hf_prepare_and_verify(self):
+        options = release_fixture(self.root, 'aarch64', '2.7+fixture')
+        receipt = OSReleaseBuilder(options).run()
+        src_out = Path(options['destination'])
+        sha = receipt['sources']['os']['commit']
+        build = self.root / 'earmv7hf-build'
+        sets_dir = build / 'release/evbarm-earmv7hf/binary/sets'
+        sets_dir.mkdir(parents=True)
+        arm32_elf = b'\x7fELF\x01\x01\x01' + b'\x00' * 9 + b'\x02\x00\x28\x00' + b'\x00' * 44
+        base_files = {'./libexec/ld.elf_so': arm32_elf, './lib/libc.so.12.221': arm32_elf}
+        comp_files = {
+            './usr/include/stdio.h': b'/* stdio */\n',
+            './usr/include/stdlib.h': b'/* stdlib */\n',
+            './usr/include/pthread.h': b'/* pthread */\n',
+            './usr/lib/crt0.o': arm32_elf,
+            './usr/lib/crti.o': arm32_elf,
+            './usr/lib/crtn.o': arm32_elf,
+            './usr/lib/libc.a': b'!<arch>\n',
+            './usr/lib/libm.a': b'!<arch>\n',
+            './usr/lib/libpthread.a': b'!<arch>\n',
+        }
+        write(sets_dir / 'base.tar.xz', tar_bytes(base_files))
+        write(sets_dir / 'comp.tar.xz', tar_bytes(comp_files))
+        write(sets_dir / 'etc.tar.xz', tar_bytes({'./etc/rc.conf': b'# rc\n'}))
+        kdata = arm32_elf + f'EmberBSD:{sha}\n\0'.encode()
+        write(build / 'netbsd-GENERIC.gz', gzip.compress(kdata))
+        write(build / 'build-success', sha + '\n')
+        p = jsonio.read_json(src_out / 'build-profile.json')
+        p['profile'] = 'earmv7hf-sysroot'
+        p['architecture'] = 'earmv7hf'
+        p['kernel'] = 'GENERIC'
+        p['commands'] = [
+            [('-a' if x == '-a' else 'earmv7hf' if x == 'aarch64' else
+              'RELEASEMACHINEDIR=evbarm-earmv7hf' if x == 'RELEASEMACHINEDIR=evbarm-aarch64' else
+              'kernel=GENERIC' if x == 'kernel=EMBER64' else x) for x in c]
+            for c in p['commands']
+        ]
+        p['output_sha256'] = {
+            'release/evbarm-earmv7hf/binary/sets/base.tar.xz': kit.sha256_file(sets_dir / 'base.tar.xz'),
+            'release/evbarm-earmv7hf/binary/sets/comp.tar.xz': kit.sha256_file(sets_dir / 'comp.tar.xz'),
+            'release/evbarm-earmv7hf/binary/sets/etc.tar.xz': kit.sha256_file(sets_dir / 'etc.tar.xz'),
+            'netbsd-GENERIC.gz': kit.sha256_file(build / 'netbsd-GENERIC.gz'),
+        }
+        p['sdk_receipt']['libedit_installation']['machine'] = 40
+        p['sdk_receipt']['signature']['compiler']['triplet'] = 'armv7--netbsdelf-eabihf'
+        meta = p['sdk_receipt']['signature']['runtime']['report']['metadata']
+        meta['GCC_RUNTIME_TRIPLET'] = 'armv7--netbsdelf-eabihf'
+        meta['GCC_RUNTIME_TARGET'] = 'earmv7hf'
+        p['sdk_receipt']['signature']['target'] = dict(machine='evbarm', arch='earmv7hf', triplet='armv7--netbsdelf-eabihf', elf=40)
+        p['sdk_receipt']['signature']['flags'] = [
+            'RELEASEMACHINEDIR=evbarm-earmv7hf' if x == 'RELEASEMACHINEDIR=evbarm-aarch64' else x
+            for x in p['sdk_receipt']['signature']['flags']
+        ]
+        for rec in p['sdk_receipt']['commands']:
+            rec['argv'] = [
+                ('earmv7hf' if x == 'aarch64' else
+                 'RELEASEMACHINEDIR=evbarm-earmv7hf' if x == 'RELEASEMACHINEDIR=evbarm-aarch64' else
+                 'kernel=GENERIC' if x == 'kernel=EMBER64' else x)
+                for x in rec['argv']
+            ]
+        p['sdk_receipt']['outputs'] = p['output_sha256']
+        jsonio.write_json(build / 'build-profile.json', p)
+        out_kit = self.root / 'kit-earmv7hf'
+        manifest = kit.prepare(build, out_kit, 'earmv7hf-sysroot')
+        self.assertEqual(manifest['schema'], 'emberbsd.earmv7hf.sysroot.v4')
+        self.assertEqual(manifest['architecture'], 'earmv7hf')
+        self.assertEqual(manifest['machine'], 'evbarm')
+        names = [f['name'] for f in manifest['files']]
+        self.assertIn('netbsd-GENERIC.gz', names)
+        self.assertIn('etc.tar.xz', names)
+        self.assertIn('ARMv7hf', (out_kit / 'release-notes.md').read_text())
+        self.assertIn('ARMv7hf', GitHub(out_kit, 'earmv7hf-sysroot').title)
+        verified = kit.verify(out_kit, 'earmv7hf-sysroot')
+        self.assertEqual(verified['release_tag'], manifest['release_tag'])
+        cli = subprocess.run(
+            [sys.executable, str(SDK_SOURCE / 'scripts/os-release.py'),
+             '--profile', 'earmv7hf-sysroot', 'verify', str(out_kit)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+
     def test_release_source_identity_is_the_git_tree(self):
         options = release_fixture(self.root, 'aarch64')
         receipt = OSReleaseBuilder(options).run()

@@ -740,15 +740,15 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
     if profile['os']['sets']:
         from .os_release_builder import flags_for, release_sets
         names = sorted(name.removesuffix('.tar.xz') for name in release_sets())
-        _require(profile['platform']['target'] == 'aarch64' and compiler['target'] == 'clang',
-                 'profile os.sets needs the aarch64 target and Clang: the plan uses the aarch64-sysroot release')
+        _require(profile['platform']['target'] in ('aarch64', 'earmv7hf') and compiler['target'] == 'clang',
+                 'profile os.sets needs the aarch64 or earmv7hf target and Clang')
         _require(sorted(profile['os']['sets']) == names,
                  'profile os.sets must be ' + ', '.join(names) + ': the OS release builder makes them together')
         owned = {'MKCXX', 'MKLIBCXX', 'MKLLVM', 'MKLLVMRT', 'MKX11', 'MKREPRO'} & set(profile['os']['mk'])
         _require(not owned, 'profile os.sets does not accept ' + ', '.join(sorted(owned)) +
                  ': the release builder sets the C++ and LLVM runtime, X11 and reproducible build options')
         # The final release build adds the libc++ of the LLVM runtime to the base.
-        flags = [flag for flag in flags_for('aarch64', 'clang', mk=mk) if not flag.startswith(('MKCXX=', 'MKLIBCXX='))]
+        flags = [flag for flag in flags_for(profile['platform']['target'], 'clang', mk=mk) if not flag.startswith(('MKCXX=', 'MKLIBCXX='))]
         flags += ['MKCXX=yes', 'MKLIBCXX=yes']
         _require('release' in shared, 'profile os.sets needs an OS whose ember/shared-sources.json '
                  'names release.select; update the OS')

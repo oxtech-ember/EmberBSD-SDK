@@ -36,8 +36,8 @@ come from the client configuration. Start from an example:
   CONFIG`. The builder also selects the modules of its target. The plan
   accepts targets and configurations that the OS builder accepts. `os.sets`
   names installation sets: the OS release builder makes `base`, `comp` and
-  `etc` together, so the plan accepts exactly these three, for the aarch64
-  target with Clang (the `aarch64-sysroot` release).
+  `etc` together, so the plan accepts exactly these three, for the aarch64 or earmv7hf
+  target with Clang.
   `os.mk` maps `MK*` options to `yes` or `no`. The plan refuses a name that
   no file of the OS `share/mk` has: make ignores such a name, but the changed
   options would build all again in new directories. For OS sets, the LLVM

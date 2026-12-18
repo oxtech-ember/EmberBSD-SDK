@@ -17,13 +17,15 @@ from .target_toolchain import validate_clang_identity
 from .sysroot_builder import (SysrootBuilder, apply_os_make_options, native_host_flags,
                               gettext_target_host_flags, gnu_target_host_flags,
                               check_native_command_identity, validate_native_binding)
-from .targets import target_definition
-from .os_release import (check, full_hash, tag, images, product_version, git_source_identity, release_schema, kernel_check, KERNEL, SYSROOT_SETS, BOOT_SETS,
+from .targets import BUILD_TARGETS, target_definition
+from .os_release import (check, full_hash, tag, images, product_version, git_source_identity, release_schema, kernel_check, kernel_name, KERNEL, SYSROOT_SETS, BOOT_SETS,
                          GCC_SCHEMAS, CLANG_SCHEMAS, BASE_CXX_SCHEMAS, SOURCE_TREE_SCHEMAS)
 
 # Optional Clang-only aarch64 X11 sets built from the prepared xsrc input.
 X11_SETS = ['xbase.tar.xz', 'xcomp.tar.xz', 'xetc.tar.xz', 'xfont.tar.xz', 'xserver.tar.xz']
 X11_PACKAGE = 'netbsd/xsrc'
+SYSROOT_TARGETS = ('aarch64', 'earmv7hf')
+KERNEL_CONFIGS = {'aarch64': 'EMBER64', 'earmv7hf': 'GENERIC'}
 
 
 def release_sets(x11=False, boot=True):
@@ -32,8 +34,9 @@ def release_sets(x11=False, boot=True):
 
 
 def profile_boot_sets(profile):
-    """Whether a recorded aarch64 build profile produced the boot sets."""
-    names = {'release/evbarm-aarch64/binary/sets/' + name for name in BOOT_SETS}
+    """Whether a recorded sysroot build profile produced the boot sets."""
+    arch = profile.get('architecture', 'aarch64')
+    names = {f'release/evbarm-{arch}/binary/sets/' + name for name in BOOT_SETS}
     recorded = names.intersection(profile['output_sha256'])
     check(recorded in (set(), names), 'Incomplete boot set outputs')
     return bool(recorded)
@@ -114,7 +117,7 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
         install_base_cxx = base_cxx
     if type(install_base_cxx) is not bool or (install_base_cxx and not base_cxx):
         raise SDKError('runtime installation requires the base C++ selection')
-    definition = target_definition(target)
+    definition = target_definition(target, BUILD_TARGETS)
     # Only portable historical validation uses the original command contract.
     cc = host['cc']['path'] if native_selection is None else native_selection['tools']['cc']
     cxx = host['c++']['path'] if native_selection is None else native_selection['tools']['cxx']
@@ -161,9 +164,9 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
     if native_selection is None or native_selection['format'] != 'emberbsd-host-prefix':
         position = flags.index(f'MKREPRO_TIMESTAMP={timestamp}')
         flags[position:position] = [f'HOST_CC={cc}', f'HOST_CXX={cxx}']
-    if target == 'aarch64':
+    if target in SYSROOT_TARGETS:
         sets = ' '.join(name.split('.', 1)[0] for name in release_sets(x11, boot_sets))
-        flags += ['RELEASEMACHINEDIR=evbarm-aarch64', 'MAKETARSETS=' + sets, 'MKDEBUGKERNEL=no']
+        flags += [f'RELEASEMACHINEDIR=evbarm-{target}', 'MAKETARSETS=' + sets, 'MKDEBUGKERNEL=no']
     else:
         flags += ['KERNEL_SETS=GENERIC', 'BUILD_KERNELS=INSTALL',
                   'MAKEFLAGS=KERNEL_SETS=GENERIC BUILD_KERNELS=INSTALL',
@@ -176,8 +179,8 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
             '-R', paths['destination'] + '/release']
     for value in flags:
         base += ['-V', value]
-    if target == 'aarch64':
-        commands = [base + ['tools', 'kernel=EMBER64'], base + ['distribution', 'sets']]
+    if target in SYSROOT_TARGETS:
+        commands = [base + ['tools', 'kernel=' + KERNEL_CONFIGS[target]], base + ['distribution', 'sets']]
     else:
         commands = [base + ['tools', 'release'],
                     [paths['tools'] + '/bin/nbmake-amd64', '-C', paths['os'] + '/distrib/amd64/installimage',
@@ -189,7 +192,7 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
         overlay = 'EMBER_SETS_SOURCE=' + paths['destination'] + '/llvm-sets'
         make = paths['tools'] + '/bin/nbmake-' + definition['machine']
         check_sets = [make, '-C', paths['os'] + '/distrib/sets', overlay, 'checkflist']
-        if target == 'aarch64':
+        if target in SYSROOT_TARGETS:
             commands = [commands[0], base + ['distribution'], check_sets,
                         base + ['-V', overlay, 'sets']]
         else:
@@ -199,7 +202,7 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
     # gettext's target libtool is configured against a complete foundation.
     # Keep kernel/tool production ahead of the ordinary libraries stage.
     if 'gettext-source' in paths:
-        if target == 'aarch64':
+        if target in SYSROOT_TARGETS:
             commands.insert(1, base + ['libs'])
         else:
             commands[0] = base + [commands[0][-1]]
@@ -239,7 +242,7 @@ def validate_profile(profile, sha, target, *, make_options=False):
     explicit_native = profile['schema'] >= 3
     check(profile['source_commit'] == sha and full_hash(sha, 40), 'Build receipt belongs to another source')
     check(profile['source_repository'] == 'https://github.com/oxtech-ember/EmberBSD', 'Wrong source repository')
-    check(profile['architecture'] == target and profile['machine'] == target_definition(target)['machine'], 'Wrong release target')
+    check(profile['architecture'] == target and profile['machine'] == target_definition(target, BUILD_TARGETS)['machine'], 'Wrong release target')
     if profile['schema'] in SOURCE_TREE_SCHEMAS:
         check(full_hash(profile['source_tree'], 40) and 'source_sha256' not in profile, 'Invalid source tree identity')
     else:
@@ -262,7 +265,7 @@ def validate_profile(profile, sha, target, *, make_options=False):
     installed = receipt['libedit_installation']
     check(isinstance(installed, dict) and set(installed) == {'distinfo_sha256', 'library', 'library_sha256', 'machine', 'soname'} and
           installed['distinfo_sha256'] == signature['libedit']['recipe']['distinfo_sha256'] and
-          full_hash(installed['library_sha256']) and installed['machine'] == target_definition(target)['elf'] and
+          full_hash(installed['library_sha256']) and installed['machine'] == target_definition(target, BUILD_TARGETS)['elf'] and
           installed['soname'] == 'libedit.so.3' and isinstance(installed['library'], str) and
           re.fullmatch(r'(?:lib|usr/lib)/libedit\.so\.3(?:\.[0-9]+)?', installed['library']) is not None,
           'Incomplete native libedit installation receipt')
@@ -272,7 +275,7 @@ def validate_profile(profile, sha, target, *, make_options=False):
     check(profile['schema'] not in BASE_CXX_SCHEMAS or base_cxx, 'Common-runtime release must select base C++')
     if clang:
         check(signature['compiler_family'] == 'clang', 'Mixed release compiler family')
-        validate_clang_identity(compiler, target_definition(target)['triplet'])
+        validate_clang_identity(compiler, target_definition(target, BUILD_TARGETS)['triplet'])
         runtime = llvm_runtime.validate_identity(signature['runtime']['manifest'], target=target,
                                                  required_components=llvm_runtime.FULL_COMPONENTS)
         check(runtime['llvm_version'] == compiler['version'] and
@@ -282,7 +285,7 @@ def validate_profile(profile, sha, target, *, make_options=False):
         check(not base_cxx, 'GCC release cannot select the LLVM libc++ base aliases')
         check(signature.get('compiler_family', 'gcc') == 'gcc', 'Mixed historical compiler family')
         check(compiler['version'] == '16.2.0' and compiler['threads'] == 'posix' and
-          compiler['triplet'] == target_definition(target)['triplet'], 'Unverified common GCC16 compiler')
+          compiler['triplet'] == target_definition(target, BUILD_TARGETS)['triplet'], 'Unverified common GCC16 compiler')
         binaries = compiler['binaries']
         expected_binaries = {'gcc', 'g++', 'cpp', 'ar', 'as', 'ld', 'nm', 'objcopy', 'objdump', 'ranlib', 'readelf', 'strip',
                          'resolved-cc1', 'resolved-cc1plus', 'resolved-collect2', 'resolved-lto1', 'resolved-as', 'resolved-ld'}
@@ -346,7 +349,7 @@ def validate_profile(profile, sha, target, *, make_options=False):
     if 'host-binutils' in paths:
         check(isinstance(paths['host-binutils'], str) and paths['host-binutils'].startswith('/') and
               not re.search(r'\s', paths['host-binutils']), 'Invalid host Binutils producer path')
-    check(signature['target'] == target_definition(target), 'Mixed target signature')
+    check(signature['target'] == target_definition(target, BUILD_TARGETS), 'Mixed target signature')
     # This checks saved command consistency without reading mutable tools.
     native = None
     if explicit_native:
@@ -355,7 +358,7 @@ def validate_profile(profile, sha, target, *, make_options=False):
     flags, commands = producer_commands(target, paths, signature['host_tools'], sha, profile['source_timestamp'], profile['jobs'], profile['shell'], native,
                                        signature.get('compiler_family'), base_cxx=base_cxx,
                                        install_base_cxx=profile['schema'] in BASE_CXX_SCHEMAS,
-                                       boot_sets=target == 'aarch64' and profile_boot_sets(profile),
+                                       boot_sets=target in SYSROOT_TARGETS and profile_boot_sets(profile),
                                        mk=signature.get('os_mk', ()))
     check(signature['flags'] == flags and profile['commands'] == commands, 'Build command does not select the exact required profile')
     preparation = source_refresh_commands(paths, flags, commands, target,
@@ -370,8 +373,8 @@ def validate_profile(profile, sha, target, *, make_options=False):
     x11 = 'x11-source' in paths
     if x11:
         require_x11_profile(target, signature.get('compiler_family'))
-    outputs = ([KERNEL] + ['release/evbarm-aarch64/binary/sets/' + n
-                           for n in release_sets(x11, profile_boot_sets(profile))] if target == 'aarch64'
+    outputs = ([kernel_name(target)] + [f'release/evbarm-{target}/binary/sets/' + n
+                           for n in release_sets(x11, profile_boot_sets(profile))] if target in SYSROOT_TARGETS
                else ['release/images/' + n for n in images(version)])
     check(set(profile['output_sha256']) == set(outputs) and all(full_hash(h) for h in profile['output_sha256'].values()), 'Incomplete output hashes')
     check(receipt['outputs'] == profile['output_sha256'], 'Mixed output receipts')
@@ -395,7 +398,7 @@ def source_refresh_commands(paths, flags, commands, target, directories):
     check(end < len(first), 'Invalid source refresh producer')
     result = [first[:end] + ['makewrapper']]
     for directory in directories:
-        command = [paths['tools'] + '/bin/nbmake-' + target_definition(target)['machine'],
+        command = [paths['tools'] + '/bin/nbmake-' + target_definition(target, BUILD_TARGETS)['machine'],
                    '-C', os.path.join(paths['os'], directory),
                    'DESTDIR=' + paths['destination'],
                    'EMBER_NATIVE_TOOLS=' + paths['native-routing'], *flags]
@@ -413,7 +416,7 @@ def make_release_profile(receipt, timestamp, jobs, shell, commands, source_tree,
                    source_commit=sha, source_timestamp=timestamp,
                    product_version=receipt['signature']['product_version'],
                    source_tree=source_tree, architecture=target,
-                   machine=target_definition(target)['machine'], jobs=jobs, shell=shell,
+                   machine=target_definition(target, BUILD_TARGETS)['machine'], jobs=jobs, shell=shell,
                    commands=commands, output_sha256=receipt['outputs'], sdk_receipt=receipt)
     validate_profile(profile, sha, target, make_options=make_options)
     return profile
@@ -474,7 +477,7 @@ def finalize_release(destination):
         # publishes the inspected outputs, identified by their hashes below.
         identity = receipt['signature']['libedit']
         target = receipt['signature']['release_profile']
-        installed = libedit.validate_installation(output / 'dest', identity, target_definition(target)['elf'])
+        installed = libedit.validate_installation(output / 'dest', identity, target_definition(target, BUILD_TARGETS)['elf'])
         check(installed == receipt['libedit_installation'], 'Installed libedit differs from receipt')
         signature = receipt['signature']
         check(signature.get('compiler_family') == 'clang', 'Finalization requires a selected LLVM runtime')
@@ -500,8 +503,8 @@ def finalize_release(destination):
         # The saved commit names the source; its Git tree is the source identity.
         source_tree, version = git_source_identity(git, paths['os'], receipt['sources']['os']['commit'])
         check(version == signature['product_version'], 'OS product version differs from receipt')
-        if target == 'aarch64':
-            kernel_check(output / KERNEL, receipt['sources']['os']['commit'])
+        if target in SYSROOT_TARGETS:
+            kernel_check(output / kernel_name(target), receipt['sources']['os']['commit'], target)
         profile = make_release_profile(receipt, timestamp, jobs, shell, commands, source_tree)
         for name, expected in receipt['outputs'].items():
             check(inventory.sha256_file(output / name) == expected, 'Release output changed: ' + name)
@@ -696,9 +699,10 @@ class OSReleaseBuilder(SysrootBuilder):
         # Historical profiles keep their original build-only runtime input.
         # An enabled base C++ profile imports the same common payload and
         # records its ownership through the native unprivileged installer.
-        if self.options['target'] == 'aarch64':
-            kernel = Path(self.paths['objects'], 'kernels/EMBER64/netbsd')
-            with open(kernel, 'rb') as source, open(output / KERNEL, 'xb') as destination:
+        if self.options['target'] in SYSROOT_TARGETS:
+            target = self.options['target']
+            kernel = Path(self.paths['objects'], 'kernels', KERNEL_CONFIGS[target], 'netbsd')
+            with open(kernel, 'rb') as source, open(output / kernel_name(target), 'xb') as destination:
                 with gzip.GzipFile(filename='', mode='wb', fileobj=destination, mtime=0) as packed:
                     shutil.copyfileobj(source, packed)
 
@@ -716,15 +720,16 @@ class OSReleaseBuilder(SysrootBuilder):
 
     def inspect_payload(self):
         output = Path(self.paths['destination'])
-        if self.options['target'] == 'aarch64':
-            kernel_check(output / KERNEL, self.sources['os']['commit'])
+        if self.options['target'] in SYSROOT_TARGETS:
+            target = self.options['target']
+            kernel_check(output / kernel_name(target), self.sources['os']['commit'], target)
         if llvm_runtime_install.base_cxx_enabled(self.flags):
             llvm_runtime_install.validate_base_aliases(output / 'dest',
                                                        self.runtime_record['manifest'])
         self.receipt['libedit_installation'] = libedit.validate_installation(
             output / 'dest', self.libedit_record, self.target['elf'])
-        names = ([KERNEL] + ['release/evbarm-aarch64/binary/sets/' + n for n in release_sets('x11-source' in self.paths)]
-                 if self.options['target'] == 'aarch64' else ['release/images/' + n for n in images(self.product_version)])
+        names = ([kernel_name(self.options['target'])] + [f"release/evbarm-{self.options['target']}/binary/sets/" + n for n in release_sets('x11-source' in self.paths)]
+                 if self.options['target'] in SYSROOT_TARGETS else ['release/images/' + n for n in images(self.product_version)])
         hashes = {}
         for name in names:
             check((output / name).stat().st_size > 0, 'The build did not create ' + name)

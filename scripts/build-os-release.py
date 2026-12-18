@@ -77,7 +77,7 @@ def main():
                         help='LLVM coordinator stage directory inside SDK/stages')
     parser.add_argument('--base-cxx', action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS,
                         help='install the selected LLVM libc++ headers and linker aliases into the OS base paths (default for Clang)')
-    parser.add_argument('--profile', required=True, choices=('amd64', 'aarch64-sysroot'))
+    parser.add_argument('--profile', required=True, choices=('amd64', 'aarch64-sysroot', 'earmv7hf-sysroot'))
     parser.add_argument('--object-mode', choices=('incremental', 'fresh'), action=UniqueOption,
                         help='incremental (default) updates compatible kept objects with build.sh -u; '
                              'fresh requires new objects and tools directories, for a published release')
@@ -108,7 +108,8 @@ def main():
     try:
         options = {key.replace('_', '-'): value for key, value in vars(arguments).items() if value is not None}
         options['os'] = options.pop('os-source')
-        options['target'] = 'amd64' if options.pop('profile') == 'amd64' else 'aarch64'
+        profile = options.pop('profile')
+        options['target'] = 'amd64' if profile == 'amd64' else profile.removesuffix('-sysroot')
         # The build plan selects and prepares the shared sources of the OS.
         planned = builder_sources(options, OSReleaseBuilder)
         result = planned if planned is not None else OSReleaseBuilder(options).run()

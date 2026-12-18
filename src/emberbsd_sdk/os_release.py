@@ -39,7 +39,7 @@ GCC_SCHEMAS = (2, 3, 6)
 CLANG_SCHEMAS = (4, 5, 7, 8)
 BASE_CXX_SCHEMAS = (5, 8)
 SOURCE_TREE_SCHEMAS = (6, 7, 8)
-SOURCE_TREE_MANIFESTS = ('emberbsd.aarch64.sysroot.v4', 'emberbsd.amd64.release.v4')
+SOURCE_TREE_MANIFESTS = ('emberbsd.aarch64.sysroot.v4', 'emberbsd.earmv7hf.sysroot.v4', 'emberbsd.amd64.release.v4')
 # Historical kits also carry the hash of the removed source export.
 SOURCE_EXPORT = 'source-export.sha256'
 SYSROOT_CHECKS = 'libc_aliases cross_c11 cross_cxx20 target_c11 target_cxx20 base_loader_smoke fork_cas'.split()
@@ -84,7 +84,7 @@ def git_source_identity(git_command, root, commit, env=None):
 
 
 def tag(sha, profile):
-    return f'build-{sha}-' + ('amd64-no-x11' if profile == 'amd64' else 'aarch64-sysroot')
+    return f'build-{sha}-' + ('amd64-no-x11' if profile == 'amd64' else profile)
 
 
 def product_version(value):
@@ -179,7 +179,17 @@ def elf_aarch64(data):
     return data[:6] == b'\x7fELF\x02\x01' and data[18:20] == b'\xb7\x00'
 
 
-def set_content_check(directory):
+def elf_target(data, target='aarch64'):
+    if target == 'earmv7hf':
+        return data[:6] == b'\x7fELF\x01\x01' and data[18:20] == b'\x28\x00'
+    return elf_aarch64(data)
+
+
+def kernel_name(target='aarch64'):
+    return 'netbsd-GENERIC.gz' if target == 'earmv7hf' else KERNEL
+
+
+def set_content_check(directory, target='aarch64'):
     base, comp = (Path(directory) / name for name in SYSROOT_SETS)
     base_names, comp_names = archive_names(base), archive_names(comp)
     required = ('usr/include/stdio.h usr/include/stdlib.h usr/include/pthread.h usr/lib/crt0.o '
@@ -187,25 +197,25 @@ def set_content_check(directory):
     normalized = {n.removeprefix('./'): n for n in comp_names}
     check(set(required).issubset(normalized), 'comp lacks required headers, startup objects or link libraries')
     check_native_compiler(comp)
-    check(elf_aarch64(extract_bytes(comp, normalized['usr/lib/crt0.o'])), 'Startup object is not AArch64 ELF64 little-endian')
+    check(elf_target(extract_bytes(comp, normalized['usr/lib/crt0.o']), target), f'Startup object is not {target} ELF little-endian')
     loader = next((n for n in base_names if n.removeprefix('./') == 'libexec/ld.elf_so'), None)
-    check(loader and elf_aarch64(extract_bytes(base, loader)), 'Base lacks the AArch64 ELF loader')
+    check(loader and elf_target(extract_bytes(base, loader), target), f'Base lacks the {target} ELF loader')
     libc = [n for n in base_names if re.fullmatch(r'(?:\./)?(?:usr/)?lib/libc\.so\.12\.\d+', n)]
-    check(libc and any(elf_aarch64(extract_bytes(base, n)) for n in libc), 'Base lacks an AArch64 libc provider')
+    check(libc and any(elf_target(extract_bytes(base, n), target) for n in libc), f'Base lacks a {target} libc provider')
 
 
-def boot_sets(profile):
+def boot_sets(profile, target='aarch64'):
     """The boot sets a build profile records. Schema 1 predates them; its
     outputs are not bound to its commands, so it can record none."""
     if profile.get('schema') not in GCC_SCHEMAS + CLANG_SCHEMAS:
         return []
-    return [n for n in BOOT_SETS if 'release/evbarm-aarch64/binary/sets/' + n in profile['output_sha256']]
+    return [n for n in BOOT_SETS if f'release/evbarm-{target}/binary/sets/' + n in profile['output_sha256']]
 
 
-def kernel_check(path, sha):
+def kernel_check(path, sha, target='aarch64'):
     with gzip.open(path, 'rb') as handle:
         data = handle.read()
-    check(elf_aarch64(data), 'Test kernel is not AArch64 ELF64 little-endian')
+    check(elf_target(data, target), f'Test kernel is not {target} ELF little-endian')
     check(f'EmberBSD:{sha}\n\0'.encode() in data, 'Test kernel lacks the full source build identity')
 
 
@@ -325,10 +335,14 @@ def _verify(directory, profile, known=None):
             required += ['build-profile.json'] + ([] if tree_kit else [SOURCE_EXPORT])
         allowed = required + [n + '.tar.xz' for n in OPTIONAL_SETS] + ['SHA512', 'qualification.json']
     else:
-        check(m['schema'] in ('emberbsd.aarch64.sysroot.v1', 'emberbsd.aarch64.sysroot.v2', 'emberbsd.aarch64.sysroot.v3',
-                              'emberbsd.aarch64.sysroot.v4') and
-              m['architecture'] == 'aarch64' and m['machine'] == 'evbarm', 'Wrong sysroot identity')
-        required = SYSROOT_REQUIRED + ([] if tree_kit else [SOURCE_EXPORT])
+        target = 'earmv7hf' if profile == 'earmv7hf-sysroot' else 'aarch64'
+        kname = kernel_name(target)
+        valid_schemas = (('emberbsd.earmv7hf.sysroot.v4',) if target == 'earmv7hf' else
+                         ('emberbsd.aarch64.sysroot.v1', 'emberbsd.aarch64.sysroot.v2',
+                          'emberbsd.aarch64.sysroot.v3', 'emberbsd.aarch64.sysroot.v4'))
+        check(m['schema'] in valid_schemas and
+              m['architecture'] == target and m['machine'] == 'evbarm', 'Wrong sysroot identity')
+        required = list(SYSROOT_SETS) + [kname, 'build-profile.json', 'release-notes.md'] + ([] if tree_kit else [SOURCE_EXPORT])
         allowed = required + BOOT_SETS + ['qualification.json', 'build-run.json', EVIDENCE]
     files = m['files']
     check(isinstance(files, list) and all(isinstance(f, dict) for f in files), 'Invalid asset list')
@@ -351,18 +365,20 @@ def _verify(directory, profile, known=None):
     if profile != 'amd64' or modern:
         p = read_json(directory / 'build-profile.json')
         check(type(p['schema']) is int and p['schema'] in (SOURCE_TREE_SCHEMAS if tree_kit else (4, 5) if llvm else (2, 3) if modern else (1,)), 'Manifest and build profile schema differ')
-        profile_check(p, sha, version, 'amd64' if profile == 'amd64' else 'aarch64')
+        target = 'amd64' if profile == 'amd64' else 'earmv7hf' if profile == 'earmv7hf-sysroot' else 'aarch64'
+        profile_check(p, sha, version, target)
         if tree_kit:
             check(m['source_tree'] == p['source_tree'] and m['build_profile'] == p, 'Source/build receipt changed')
         else:
             check(m['source_archive_sha256'] == p['source_sha256'] and m['build_profile'] == p, 'Source/build receipt changed')
             check((directory / SOURCE_EXPORT).read_text() == p['source_sha256'] + '  source.tar.gz\n', 'Source export hash receipt changed')
         if profile != 'amd64':
-            boot = boot_sets(p)
+            kname = kernel_name(target)
+            boot = boot_sets(p, target)
             check(set(BOOT_SETS).intersection(names) == set(boot), 'Kit and build boot sets differ')
             for name in SYSROOT_SETS + boot:
-                check(p['output_sha256']['release/evbarm-aarch64/binary/sets/' + name] == digests[name], 'Set belongs to another build: ' + name)
-            check(p['output_sha256'][KERNEL] == digests[KERNEL], 'Kernel belongs to another build')
+                check(p['output_sha256'][f'release/evbarm-{target}/binary/sets/' + name] == digests[name], 'Set belongs to another build: ' + name)
+            check(p['output_sha256'][kname] == digests[kname], 'Kernel belongs to another build')
         else:
             for name in images(version):
                 check(p['output_sha256']['release/images/' + name] == digests[name], 'Image belongs to another build: ' + name)
@@ -376,26 +392,29 @@ def _verify(directory, profile, known=None):
         check(run['headSha'] == sha and run['conclusion'] == 'success' and isinstance(run['url'], str) and
               re.fullmatch(r'https://github\.com/oxtech-ember/(?:EmberBSD|EmberBSD-SDK)/actions/runs/[0-9]+', run['url']), 'CI receipt belongs to another build')
     if profile != 'amd64':
-        kernel_check(directory / KERNEL, sha)
-        set_content_check(directory)
+        target = 'earmv7hf' if profile == 'earmv7hf-sysroot' else 'aarch64'
+        kernel_check(directory / kernel_name(target), sha, target)
+        set_content_check(directory, target)
     return m
 
 
 def verify(directory, profile, known=None):
     """Check a kit. known maps asset names to records hashed earlier in this run."""
-    check(profile in ('amd64', 'aarch64-sysroot'), 'Unknown release profile')
+    check(profile in ('amd64', 'aarch64-sysroot', 'earmv7hf-sysroot'), 'Unknown release profile')
     try:
         return _verify(directory, profile, known)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, OSError, EOFError) as exc:
         raise SDKError(f'Invalid kit: {exc}') from exc
 
 
-def prepare_sysroot(build, directory, qualification):
+def prepare_sysroot(build, directory, qualification, profile='aarch64-sysroot'):
+    target = 'earmv7hf' if profile == 'earmv7hf-sysroot' else 'aarch64'
+    kname = kernel_name(target)
     sha = (build / 'build-success').read_text().strip()
     check(full_hash(sha, 40), 'No complete pinned build')
     p = read_json(build / 'build-profile.json')
     version = build_version(build, p)
-    profile_check(p, sha, version)
+    profile_check(p, sha, version, target)
     q = None
     evidence = None
     if qualification:
@@ -412,13 +431,13 @@ def prepare_sysroot(build, directory, qualification):
               sha256_file(evidence) == expected_evidence,
               'Target evidence is missing or differs from its qualification receipt')
     directory.mkdir(mode=0o700)
-    boot = boot_sets(p)
+    boot = boot_sets(p, target)
     for name in SYSROOT_SETS + boot:
-        shutil.copyfile(build / 'release/evbarm-aarch64/binary/sets' / name, directory / name)
-    for name in (KERNEL, 'build-profile.json'):
+        shutil.copyfile(build / f'release/evbarm-{target}/binary/sets' / name, directory / name)
+    for name in (kname, 'build-profile.json'):
         shutil.copyfile(build / name, directory / name)
     tree_kit = p.get('schema') in SOURCE_TREE_SCHEMAS
-    names = list(SYSROOT_REQUIRED) + boot
+    names = list(SYSROOT_SETS) + [kname, 'build-profile.json', 'release-notes.md'] + boot
     if not tree_kit:
         (directory / SOURCE_EXPORT).write_text(p['source_sha256'] + '  source.tar.gz\n')
         names.append(SOURCE_EXPORT)
@@ -434,7 +453,7 @@ def prepare_sysroot(build, directory, qualification):
     compiler = ('the common Clang/LLVM compiler and runtime' if llvm else
                 'the verified common GCC16 and runtime' if modern else 'the historical in-tree GCC12.5 bootstrap')
     (directory / 'release-notes.md').write_text(
-        f'# EmberBSD {version} AArch64 development sysroot\n\nSource: `{sha}`. Compatibility base: NetBSD 11.0.\n'
+        f'# EmberBSD {version} ' + ('ARMv7hf' if target == 'earmv7hf' else 'AArch64') + ' development sysroot\n\nSource: `{sha}`. Compatibility base: NetBSD 11.0.\n'
         f'The complete base and comp sets use {compiler}.\n'
         + ('The etc set holds the default configuration to boot a VM or a board.\n' if boot else '')
         + 'Native bootstrap compiler commands are excluded. Build commands and hashes are in build-profile.json.\n'
@@ -444,14 +463,15 @@ def prepare_sysroot(build, directory, qualification):
         + ('The bound target receipt records finite C/C++ and libc checks with the selected compiler.\n' if q else 'No target qualification receipt is bound to this kit.\n')
         + 'This kit does not qualify installation media or physical hardware. Firmware and source licences remain in the sets.\n'
         'Verify SHA256 and provenance before extracting into an empty sysroot. Do not install over a live system.\n')
-    m = dict(schema=('emberbsd.aarch64.sysroot.v4' if tree_kit else 'emberbsd.aarch64.sysroot.v3' if llvm else
-                     'emberbsd.aarch64.sysroot.v2' if modern else 'emberbsd.aarch64.sysroot.v1'), repository=REPOSITORY,
-             source_commit=sha, release_tag=tag(sha, 'aarch64-sysroot'),
+    schema = (f'emberbsd.{target}.sysroot.v4' if tree_kit else 'emberbsd.aarch64.sysroot.v3' if llvm else
+              'emberbsd.aarch64.sysroot.v2' if modern else 'emberbsd.aarch64.sysroot.v1')
+    m = dict(schema=schema, repository=REPOSITORY,
+             source_commit=sha, release_tag=tag(sha, profile),
              **(dict(source_tree=p['source_tree']) if tree_kit else dict(source_archive_sha256=p['source_sha256'])),
-             architecture='aarch64', machine='evbarm', product_version=version, base_version='11.0', build_profile=p,
+             architecture=target, machine='evbarm', product_version=version, base_version='11.0', build_profile=p,
              files=[asset(directory, n) for n in names], qualification=q, hardware_qualification='not-tested')
     seal(directory, m)
-    return verify(directory, 'aarch64-sysroot', {f['name']: f for f in m['files']})
+    return verify(directory, profile, {f['name']: f for f in m['files']})
 
 
 def prepare_amd64(build, directory, qualification, os_source):
@@ -543,11 +563,11 @@ def prepare_amd64(build, directory, qualification, os_source):
 
 
 def prepare(build, directory, profile, qualification=None, os_source=None):
-    check(profile in ('amd64', 'aarch64-sysroot'), 'Unknown release profile')
+    check(profile in ('amd64', 'aarch64-sysroot', 'earmv7hf-sysroot'), 'Unknown release profile')
     try:
         if profile == 'amd64':
             return prepare_amd64(Path(build), Path(directory), qualification, os_source)
-        return prepare_sysroot(Path(build), Path(directory), qualification)
+        return prepare_sysroot(Path(build), Path(directory), qualification, profile)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, OSError, EOFError) as exc:
         raise SDKError(f'Preparation stopped; do not publish partial output: {exc}') from exc
 
@@ -559,7 +579,7 @@ def main(argv=None):
         return personalize_main(arguments[1:])
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         'For private root preparation, run: os-release.py personalize --help'))
-    parser.add_argument('--profile', required=True, choices=('amd64', 'aarch64-sysroot'))
+    parser.add_argument('--profile', required=True, choices=('amd64', 'aarch64-sysroot', 'earmv7hf-sysroot'))
     commands = parser.add_subparsers(dest='action', required=True)
     p = commands.add_parser('prepare')
     p.add_argument('build')
