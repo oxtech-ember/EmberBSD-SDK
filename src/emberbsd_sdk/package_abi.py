@@ -232,14 +232,36 @@ _OTHER_MACHO = (b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
                 b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
 
 
+# ELF machines of the repository platforms that consumers_unbound reads.
+_ELF_MACHINES = {'aarch64': 183, 'arm64': 183, 'x86_64': 62, 'amd64': 62, 'i386': 3,
+                 'earmv7hf': 40, 'riscv32': 243, 'riscv64': 243}
+
+
+def _foreign_elf(head, config):
+    """Return True when the ELF HEAD is not an image of the repository platform.
+
+    The dynamic linker of the platform cannot load an image with another byte
+    order or machine, for example the firmware files that an emulator installs.
+    Such a file cannot bind a provider. Without a known platform machine, the
+    caller keeps the strict read.
+    """
+    platform = config.get('target') or config.get('host') or {}
+    machine = _ELF_MACHINES.get(platform.get('arch'))
+    if machine is None or len(head) < 20 or head[5] not in (1, 2):
+        return False
+    return head[5] != 1 or struct.unpack_from('<H', head, 18)[0] != machine
+
+
 def _loads(path, config):
     """Return the library names that the ELF or Mach-O file PATH loads, or None."""
     stream, before = open_regular(path)
     with stream:
-        head = stream.read(16)
+        head = stream.read(20)
     verify_stable(path, before)
     magic = head[:4]
     if magic == _ELF_MAGIC:
+        if _foreign_elf(head, config):
+            return None
         return read_elf_dynamic(path).get('needed') or []
     if magic == _MACHO_MAGIC:
         host = config.get('host', {})
@@ -261,7 +283,8 @@ def consumers_unbound(config, database, consumers, removed):
 
     The consumers stay installed while their dependency changes, also between
     the individual package updates and after a partial failure. Each regular
-    ELF and Mach-O file of each consumer is read. A load of a library with the
+    ELF and Mach-O file of each consumer is read; an ELF file of another
+    platform is skipped. A load of a library with the
     basename of a removed provider binds the consumer to it. dlopen users are
     not seen, as for REQUIRES. A consumer without a readable image, a missing
     listed file and unreadable evidence keep the strict guard.

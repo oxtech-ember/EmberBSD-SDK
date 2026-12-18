@@ -106,6 +106,28 @@ class PackageUpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(SDKError, 'removes library providers'):
                     self.removal('lib/libremoved.so.1', files)
 
+    def test_foreign_elf_in_consumer_does_not_bind_a_provider(self):
+        # qemu installs firmware images for other machines, such as a
+        # big-endian ELF32 hppa file, beside its native programs.
+        firmware = bytearray(b'\x7fELF\x01\x02\x01' + b'\0' * 9)
+        firmware.extend(struct.pack('>HHI', 2, 15, 1))
+        other_machine = bytearray(dynamic_elf())
+        struct.pack_into('<H', other_machine, 18, 62)
+        files = {'bin/tool': dynamic_elf(), 'share/hppa-firmware.img': bytes(firmware),
+                 'share/x86_64-firmware.img': bytes(other_machine)}
+        host = {'os': 'Darwin', 'arch': 'arm64', 'abi': 'native', 'runtime': 'native'}
+        self.cfg['host'] = host
+        self.removal('lib/libremoved.so.1', files)
+        # Without a platform machine the strict read remains.
+        self.setUp()
+        with self.assertRaisesRegex(SDKError, 'removes library providers'):
+            self.removal('lib/libremoved.so.1', files)
+        # A foreign file does not count as the consumer's image.
+        self.setUp()
+        self.cfg['host'] = host
+        with self.assertRaisesRegex(SDKError, 'removes library providers'):
+            self.removal('lib/libremoved.so.1', {'share/hppa-firmware.img': bytes(firmware)})
+
     def test_macho_consumer_of_the_retained_name_allows_versioned_removal(self):
         # lz4 1.10 -> 1.11: the old dylib had its versioned file as install ID,
         # and the consumer loads the retained name.

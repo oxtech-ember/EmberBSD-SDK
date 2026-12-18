@@ -89,7 +89,11 @@ consumer loads a library with the removed name. A relocatable Mach-O object
 (`MH_OBJECT`, such as `python.o` in python315) counts as readable only when all
 its load commands are known and none records a library for the linker; it loads
 only the libraries named by its dylib load commands. Static archives (`.a`) are
-not inspected. A consumer without a readable image, with a missing listed file or
+not inspected. An ELF file with another byte order or machine than the
+repository platform, such as an emulator firmware image, loads no provider of
+that platform and is not counted as an image. Without a known platform machine,
+such a file keeps the refusal.
+A consumer without a readable image, with a missing listed file or
 with an unsupported image keeps the refusal;
 dlopen users are not seen, as for `REQUIRES`.
 An installed consumer can pin the old dependency exactly, as
