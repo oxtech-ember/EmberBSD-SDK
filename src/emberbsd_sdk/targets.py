@@ -8,17 +8,12 @@ from .errors import SDKError
 TARGETS = {
     'aarch64': dict(machine='evbarm', arch='aarch64', triplet='aarch64--netbsd', elf=183),
     'amd64': dict(machine='amd64', arch='x86_64', triplet='x86_64--netbsd', elf=62),
+    'earmv7hf': dict(machine='evbarm', arch='earmv7hf', triplet='armv7--netbsdelf-eabihf', elf=40),
     'riscv32': dict(machine='riscv', arch='riscv32', triplet='riscv32--netbsd', elf=243),
 }
 
-# Build profiles and workspaces also accept targets with a kernel producer only.
-BUILD_TARGETS = {
-    **TARGETS,
-    'earmv7hf': dict(machine='evbarm', arch='earmv7hf', triplet='armv7--netbsdelf-eabihf', elf=40),
-}
-
-# The ARMv7 userland producer stops at the static C foundation.
-FOUNDATION_TARGETS = {**TARGETS, 'earmv7hf': BUILD_TARGETS['earmv7hf']}
+BUILD_TARGETS = dict(TARGETS)
+FOUNDATION_TARGETS = dict(TARGETS)
 
 # Per-target ABI flags are shared by application compiler bindings. Keep these
 # aligned with the OS target ABI; they are not compiler-family fallbacks.

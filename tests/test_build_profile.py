@@ -454,8 +454,8 @@ class BuildProfileTests(ProfileFixture):
         kernel = self.nodes(self.plan(profile))['os:kernel:GENERIC']
         self.assertEqual(kernel['inputs']['target'], dict(name='earmv7hf', machine='evbarm',
                          arch='earmv7hf', triplet='armv7--netbsdelf-eabihf', elf=40))
-        with self.assertRaisesRegex(SDKError, 'target'):
-            target_definition('earmv7hf')
+        self.assertEqual(target_definition('earmv7hf'), dict(machine='evbarm',
+                         arch='earmv7hf', triplet='armv7--netbsdelf-eabihf', elf=40))
 
     def test_a_kernel_of_a_target_without_a_kernel_builder_is_refused(self):
         profile = copy.deepcopy(PROFILE)
