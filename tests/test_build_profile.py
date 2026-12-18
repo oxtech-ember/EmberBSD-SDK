@@ -481,7 +481,7 @@ class BuildProfileTests(ProfileFixture):
                       source=dict(ports_root=str(self.ports),
                                   pkgsrc=str(self.root / 'stages/pkgsrc-export' / ('a' * 64) / 'pkgsrc'),
                                   makeconf='/m', state='/s'),
-                      build=dict(os_source=str(self.os), host_bfd_config=str(self.bfd)))
+                      build=dict(os_source=str(self.os), host_bfd_config=str(self.bfd), host_sysroot=str(self.root)))
         path = self.write('client.json', json.dumps(config))
         profile = self.write('profile.json', json.dumps(PROFILE))
         output = io.BytesIO()
@@ -491,6 +491,12 @@ class BuildProfileTests(ProfileFixture):
             self.assertEqual(main(['--config', str(path), 'profile-plan', '--profile', str(profile)]), 0)
         self.assertEqual(json.loads(output.getvalue()), {'nodes': []})
         options = plan.call_args.kwargs
+        self.assertEqual(options['host_sysroot'], str(self.root.resolve()))
+        self.assertEqual(build_profile.host_sysroot_flags(options['host_sysroot']),
+                         {key: ['-isysroot', options['host_sysroot']]
+                          for key in ('cppflags', 'cflags', 'cxxflags', 'ldflags')})
+        with self.assertRaises(SDKError):
+            build_profile.host_sysroot_flags('relative')
         from emberbsd_sdk import workspace
         self.assertEqual((options['os_root'], options['ports_root'], options['host_bfd_config'], options['state']),
                          (str(self.os), str(self.ports), str(self.bfd),

@@ -38,7 +38,7 @@ open(os.environ['TEST_LOG'], 'a').write('prepare ' + archive + '\\n')
 # ember/build-kernel.sh: record the selected sources, then write the outputs.
 KERNEL = '''set -eu
 ''' + KERNEL_OUTPUTS_SH + '''out=$1; config=${2##*/}
-echo "kernel $2 byacc=$EMBER_BYACC_SOURCE llvm=$EMBER_LLVM_SOURCE jobs=$NETBSD2_JOBS target=$EMBER_KERNEL_TARGET" >> LOG
+echo "kernel $2 byacc=$EMBER_BYACC_SOURCE llvm=$EMBER_LLVM_SOURCE jobs=$NETBSD2_JOBS target=$EMBER_KERNEL_TARGET sysroot=${EMBER_HOST_SYSROOT:-}" >> LOG
 # The builder runs in a clean environment; a file selects the failure.
 [ ! -e LOG.fail ] || exit 1
 # Like the OS builder, only an aarch64 build makes a kernel image.
@@ -269,7 +269,7 @@ class ProfileBuildTests(ProfileFixture):
         self.work = self.root / 'work'
         self.config = dict(host_prefix=str(prefix), os_source=str(self.os), ports_root=str(self.ports),
                            sdk_root=str(self.sdk), host_bfd_config=str(self.bfd), distfiles=str(self.root / 'distfiles'),
-                           selected_sources={'EMBER_LLVM_SOURCE': str(self.llvm)}, jobs=3)
+                           selected_sources={'EMBER_LLVM_SOURCE': str(self.llvm)}, jobs=3, host_sysroot=str(self.root))
         runner = self.write('runner.py', '\n'.join([
             'import json, sys', f'sys.path.insert(0, {str(Path(profile_build.__file__).parents[1])!r})',
             'from emberbsd_sdk import profile_build',
@@ -303,6 +303,7 @@ class ProfileBuildTests(ProfileFixture):
         self.assertIn(f'llvm={self.llvm} jobs=2', kernel[0])
         # The OS kernel builder takes the target of the profile.
         self.assertIn('target=aarch64', kernel[0])
+        self.assertIn(f'sysroot={self.root}', kernel[0])
         self.assertTrue((self.work / 'kernels/netbsd-EMBER64.img').is_file())
         # Nothing changed: the plan is ready and Ninja does not run.
         status, plan, log = self.build()

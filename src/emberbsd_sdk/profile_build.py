@@ -299,6 +299,8 @@ def run_node(work, node_id, key, config):
         config_name = node['identity']['config']
         out = Path(work, 'kernels')
         env = process.sanitized_environment()
+        if 'host_sysroot' in config:
+            env['EMBER_HOST_SYSROOT'] = config['host_sysroot']
         env.pop('MAKECONF', None)
         env.update(EMBERBSD_SDK_SOURCE=config['sdk_root'], EMBER_HOST_PREFIX=prefix,
                    EMBER_HOST_COMPILER_FAMILY=plan['profile']['platform']['compiler']['host'],
@@ -402,6 +404,8 @@ def _release(work, node, nodes, plan, config, prefix):
                'distdir': config['distfiles'], 'target': platform['target'],
                'compiler-family': platform['compiler']['target'],
                'host-compiler-family': platform['compiler']['host'], 'mk': mk}
+    for name, flags in build_profile.host_sysroot_flags(config.get('host_sysroot')).items():
+        options['host-abi-' + name] = shlex.join(flags)
     for variable, path in sources.items():
         options[_source_option(variable)] = path
     # bmake has its own job pool: take the free jobserver tokens for it.

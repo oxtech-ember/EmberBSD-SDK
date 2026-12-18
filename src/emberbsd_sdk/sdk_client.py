@@ -1038,7 +1038,7 @@ def include_sysroot(plan, release, config, cache, target):
 
 
 BUILD_REQUIRED = {'os_source', 'host_bfd_config'}
-BUILD_OPTIONAL = {'work', 'distfiles', 'sources', 'kernel_configs', 'pkgsrc_export_root'}
+BUILD_OPTIONAL = {'work', 'distfiles', 'sources', 'kernel_configs', 'pkgsrc_export_root', 'host_sysroot'}
 
 
 def build_options(config, target=None):
@@ -1046,7 +1046,7 @@ def build_options(config, target=None):
     build, source = config.get('build'), config.get('source')
     if not isinstance(build, dict) or not BUILD_REQUIRED <= set(build) <= BUILD_REQUIRED | BUILD_OPTIONAL:
         raise SDKError('the build section needs os_source and host_bfd_config, '
-                       'and accepts work, distfiles, sources, kernel_configs and pkgsrc_export_root')
+                       'and accepts work, distfiles, sources, kernel_configs, host_sysroot and pkgsrc_export_root')
     if not isinstance(source, dict) or not isinstance(source.get('ports_root'), str):
         raise SDKError('builds need the Ports checkout in source.ports_root')
     sources = build.get('sources', {})
@@ -1077,6 +1077,11 @@ def build_options(config, target=None):
     for key, value in paths:
         if not isinstance(value, str) or not Path(value).is_absolute():
             raise SDKError(f'build needs an absolute {key}')
+    if 'host_sysroot' in build:
+        from .build_profile import host_sysroot_flags
+        root = os.path.realpath(build['host_sysroot'])
+        host_sysroot_flags(root)
+        build = dict(build, host_sysroot=root)
     return dict(build, work=work, distfiles=distfiles, pkgsrc_export_root=export_root,
                 ports_root=source['ports_root'], source_pkgsrc=source_pkgsrc, selected_sources=dict(sources),
                 sdk_root=str(Path(__file__).resolve().parents[2]), host_prefix=config['host_prefix'])
@@ -1089,7 +1094,7 @@ def make_profile_plan(config, profile_path):
     return options, build_profile.make_plan(
         profile, os_root=options['os_source'],
         ports_root=options['ports_root'], sdk_root=options['sdk_root'], host_prefix=options['host_prefix'],
-        host_bfd_config=options['host_bfd_config'],
+        host_bfd_config=options['host_bfd_config'], host_sysroot=options.get('host_sysroot'),
         state=options.get('work', os.path.join(config['state_dir'], 'build')),
         cache=os.path.join(config['cache_dir'], 'plan'), selected_sources=options['selected_sources'],
         kernel_configs=options.get('kernel_configs', ()))

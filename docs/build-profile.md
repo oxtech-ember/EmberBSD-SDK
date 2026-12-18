@@ -74,6 +74,11 @@ Add the OS checkout and the common Binutils build to the
 }
 ```
 
+Set optional `build.host_sysroot` to the absolute path of the host ABI directory
+if the native compiler needs an explicit system SDK. For example, use a macOS SDK
+with the selected Ports Clang. The plan records its resolved path. Kernel and
+set builds pass `-isysroot` only to native tools. The target keeps its own sysroot.
+
 `work` holds the plan, `build.ninja`, the node records and this project's build
 outputs. Give each project and target its own `work` directory. When omitted,
 the client uses one profile workspace per target under

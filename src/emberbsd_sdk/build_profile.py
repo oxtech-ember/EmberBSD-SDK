@@ -399,11 +399,20 @@ def source_manifest_digest(root):
     raise SDKError(f'{root} is not a prepared source: it has no manifest')
 
 
+def host_sysroot_flags(root):
+    """Select only the native system headers and libraries for OS producers."""
+    if root is None:
+        return {}
+    _require(re.fullmatch(r'/[A-Za-z0-9_./+@-]+', root) and os.path.isdir(root),
+             'build.host_sysroot needs an absolute directory without shell metacharacters')
+    return {name: ['-isysroot', root] for name in ('cppflags', 'cflags', 'cxxflags', 'ldflags')}
+
+
 class _Planner:
     """The checkouts, OS source list, host prefix and nodes of one plan."""
 
     def __init__(self, *, os_root, ports_root, sdk_root, host_prefix, host_compiler, target_name, state,
-                 selected_sources, required_sources, native, jobs, cache=None):
+                 selected_sources, required_sources, native, jobs, cache=None, host_sysroot=None):
         from .native_os_routing import parse_native_os_contract
         self.state, self.cache, self.target_name = state, cache, target_name
         self.target = target_definition(target_name, BUILD_TARGETS)
@@ -422,7 +431,7 @@ class _Planner:
         if native is None:
             from .host_prefix import load_host_prefix
             native = load_host_prefix(host_prefix, required_roles=set(roles) | {'make'},
-                                      compiler_family=host_compiler)
+                                      compiler_family=host_compiler, abi_flags=host_sysroot_flags(host_sysroot) or None)
         self.native, self.jobs = native, jobs
         self.prefix = os.path.realpath(native.bundle_root)
         self.required = required_sources or self.walk
@@ -650,7 +659,7 @@ def _config_digest(path, os_root):
 
 
 def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_config, state=None, cache=None,
-              selected_sources=None, required_sources=None, native=None, jobs=None, kernel_configs=()):
+              selected_sources=None, required_sources=None, native=None, jobs=None, kernel_configs=(), host_sysroot=None):
     """Return the build-graph-v2 plan of PROFILE. Build nothing.
 
     The CACHE directory keeps the results of the bmake guard walks and the
@@ -668,7 +677,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
     planner = _Planner(os_root=os_root, ports_root=ports_root, sdk_root=sdk_root, host_prefix=host_prefix,
                        host_compiler=compiler['host'], target_name=profile['platform']['target'], state=state,
                        selected_sources=selected_sources, required_sources=required_sources, native=native,
-                       jobs=jobs, cache=cache)
+                       jobs=jobs, cache=cache, host_sysroot=host_sysroot)
     native, prefix, shared, target = planner.native, planner.prefix, planner.shared, planner.target
     os_identity, add, nodes = planner.found['os'], planner.add, planner.nodes
     _require_make_options(os_identity['root'], profile['os']['mk'])
