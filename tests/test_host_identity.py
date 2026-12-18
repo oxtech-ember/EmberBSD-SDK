@@ -74,6 +74,26 @@ class HostIdentityTests(unittest.TestCase):
                 with self.assertRaises(SDKError):
                     sdk_client.validate_config(host_config)
 
+    def test_native_abi_label_pins_the_trunk_version(self):
+        for release, label in (('11.0', 'netbsd-11'), ('11.1', 'netbsd-11'), ('11.0_RC1', 'netbsd-11'),
+                               ('11.99.11', 'netbsd-11.99.11'), ('12.99.3_x', 'netbsd-12.99.3')):
+            with self.subTest(release=release):
+                self.assertEqual(package_install.native_abi(release), label)
+
+    def test_native_target_must_match_the_running_abi_label(self):
+        def config(label, version):
+            target = dict(arch='aarch64', triplet='aarch64--netbsd', abi=label, runtime='libc++')
+            return dict(prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb', target=target,
+                        install_mode='native', os_version=version)
+        for release, accepted, rejected in (('11.99.11', 'netbsd-11.99.11', 'netbsd-11'),
+                                            ('11.1', 'netbsd-11', 'netbsd-11.99.11'),
+                                            ('11.99.12', 'netbsd-11.99.12', 'netbsd-11.99.11')):
+            with self.subTest(release=release), \
+                 patch('emberbsd_sdk.package_install.platform.release', return_value=release):
+                package_install.install_paths(config(accepted, release))
+                with self.assertRaises(SDKError):
+                    package_install.install_paths(config(rejected, release))
+
     def test_default_prefix_requires_matching_actual_elf_cpu(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); (root / 'sbin').mkdir()

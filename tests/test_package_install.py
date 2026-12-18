@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.host_identity import native_cpu
-from emberbsd_sdk.package_install import PackageInstaller, inspect_install_paths, PORTABLE_PREFIX
+from emberbsd_sdk.package_install import PackageInstaller, inspect_install_paths, native_abi, PORTABLE_PREFIX
 from emberbsd_sdk.package_updates import check_updates
 from emberbsd_sdk.binary_release import _arch, _package_payload
 from emberbsd_sdk import bootstrap_bundle, package_relocation
@@ -95,10 +95,9 @@ class InstallTests(unittest.TestCase):
     @unittest.skipUnless(platform.system() == 'NetBSD', 'native NetBSD lifecycle')
     def test_native_target_signed_package_hooks_and_replacement(self):
         arch = _arch(native_cpu())
-        major = platform.release().split('.', 1)[0]
         self.cfg = dict(prefix=str(self.destination), pkgdb=str(self.destination / 'pkgdb'),
                         target=dict(arch=arch, triplet=arch + '--netbsd',
-                                    abi='netbsd-' + major, runtime='libc++'),
+                                    abi=native_abi(platform.release()), runtime='libc++'),
                         install_mode='native', os_version=platform.release())
         installed = self.work / 'installed-hook'
         removed = self.work / 'removed-hook'

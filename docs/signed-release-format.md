@@ -97,7 +97,10 @@ The other platform field is null. `host` is `{os,arch,abi,runtime}`, for example
 `Darwin`, `arm64`, `macos-15.0`, `libSystem-libcxx`. `target` is
 `{arch,triplet,abi,runtime}`. These strings name the producer's compatibility
 contract; the installer must match its consumer. Verification authenticates
-declarations, not binary ABI compatibility.
+declarations, not binary ABI compatibility. A NetBSD stable release uses
+`netbsd-<major>`, for example `netbsd-11`. NetBSD trunk uses its exact
+version, for example `netbsd-11.99.11`, because trunk changes ABI between
+versions.
 
 IDs use lowercase letters, digits, `.`, `_`, `-`, starting with a letter/digit.
 Paths use nonempty ASCII segments of letters, digits, `.`, `_`, `+`, `-`.
