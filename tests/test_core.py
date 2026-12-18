@@ -223,8 +223,34 @@ class CoreTests(TemporaryCase):
                 elf.parse_elf_header(data, machine=machine, required_type=kind)
         self.assertEqual(elf.read_elf_dynamic(file)['needed'], [])
         arm_file = self.write('arm-elf', elf32_header(kind=1))
+        arm_dyn = elf.read_elf_dynamic(arm_file, machine=40)
+        self.assertEqual((arm_dyn['class'], arm_dyn['machine'], arm_dyn['needed']), (32, 40, []))
+        with self.assertRaisesRegex(SDKError, 'ELF32 little-endian'):
+            elf.parse_elf_header(header(machine=40, kind=1), machine=40)
         with self.assertRaisesRegex(SDKError, 'ELF64 little-endian'):
-            elf.read_elf_dynamic(arm_file, machine=40)
+            elf.parse_elf_header(elf32_header(machine=183, kind=1), machine=183)
+        with self.assertRaisesRegex(SDKError, 'ELF64 little-endian'):
+            elf.is_elf64_executable(arm_file, machine=40)
+
+    def test_elf32_dynamic_fields(self):
+        strings = b'\0libedit.so.3\0libc.so.12\0'
+        strtab_off, dyn_off = 256, 320
+        dyn = b''.join(struct.pack('<iI', tag, val) for tag, val in (
+            (5, strtab_off), (10, len(strings)), (14, 1), (1, 14), (0, 0)
+        ))
+        data = bytearray(512)
+        data[:52] = elf32_header(machine=40, kind=3)
+        struct.pack_into('<I', data, 28, 52)
+        struct.pack_into('<HH', data, 42, 32, 3)
+        struct.pack_into('<IIIIIIII', data, 52, 1, 0, 0, 0, 512, 512, 5, 4096)
+        struct.pack_into('<IIIIIIII', data, 84, 2, dyn_off, dyn_off, dyn_off, len(dyn), len(dyn), 6, 4)
+        struct.pack_into('<IIIIIIII', data, 116, 0x6474e552, dyn_off, dyn_off, dyn_off, len(dyn), len(dyn), 4, 4)
+        data[strtab_off:strtab_off + len(strings)] = strings
+        data[dyn_off:dyn_off + len(dyn)] = dyn
+        arm_so = self.write('libedit.so.3', bytes(data))
+        result = elf.read_elf_dynamic(arm_so, machine=40)
+        self.assertEqual((result['class'], result['machine'], result['soname'], result['needed'], result['relro']),
+                         (32, 40, 'libedit.so.3', ['libc.so.12'], True))
 
     def test_dynamic_fields_and_bounds(self):
         file = self.write('elf', dynamic_elf())

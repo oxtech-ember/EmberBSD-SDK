@@ -2,7 +2,7 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Bounded little-endian ELF32/ELF64 headers and normal GNU/BSD ar readers.
 
-Dynamic and relocation inspection remain ELF64-only. Header-only inspection does not
+Relocation inspection remains ELF64-only. Header-only inspection does not
 qualify dynamic linkage. Package policy belongs in the caller. This module
 never invokes objdump, readelf, or an extractor.
 """
@@ -33,6 +33,9 @@ _PACKED_RELOCATION_TAGS = {
 }
 
 
+_MACHINE_CLASS = {40: 32, 62: 64, 183: 64}
+
+
 def parse_elf_header(data, *, label='<bytes>', machine=None, required_type=None,
                      riscv32_soft_float=False, arm_eabihf=False):
     if not data.startswith(b'\x7fELF'):
@@ -56,6 +59,10 @@ def parse_elf_header(data, *, label='<bytes>', machine=None, required_type=None,
     kind, actual = struct.unpack_from('<HH', data, 16)
     if machine is not None and actual != machine:
         raise SDKError(f'expected {description} target header: {label}')
+    bits = 32 if elf_class == 1 else 64
+    expected_class = _MACHINE_CLASS.get(actual)
+    if expected_class is not None and bits != expected_class:
+        raise SDKError(f'expected ELF{expected_class} little-endian target header: {label}')
     if required_type is not None and kind != required_type:
         raise SDKError(f'wrong ELF type: {label}')
     if riscv32_soft_float and (actual != 243 or elf_class != 1 or
@@ -170,7 +177,7 @@ def read_elf_header(path, machine=None, required_type=None, *, riscv32_soft_floa
     return result
 
 
-def _elf64_layout(handle, size, path, machine):
+def _elf_layout(handle, size, path, machine, *, elf64_only=False):
     def read_at(offset, length):
         if offset < 0 or length < 0 or offset > size or length > size - offset:
             raise SDKError(f'ELF data outside file bounds: {path}')
@@ -182,19 +189,32 @@ def _elf64_layout(handle, size, path, machine):
 
     header = read_at(0, min(64, size))
     result = parse_elf_header(header, label=str(path), machine=machine)
-    if result is None or result['class'] != 64:
+    if result is None:
+        raise SDKError(f'expected ELF64 little-endian or ELF32 little-endian target header: {path}')
+    bits = result['class']
+    if elf64_only and bits != 64:
         raise SDKError(f'expected ELF64 little-endian target header: {path}')
-    phoff = struct.unpack_from('<Q', header, 32)[0]
-    phentsize, phnum = struct.unpack_from('<HH', header, 54)
-    if phnum > MAX_HEADERS or (phnum and phentsize != 56):
+    if bits == 32:
+        header_size, expected_phentsize = 52, 32
+        phoff = struct.unpack_from('<I', header, 28)[0]
+        phentsize, phnum = struct.unpack_from('<HH', header, 42)
+    else:
+        header_size, expected_phentsize = 64, 56
+        phoff = struct.unpack_from('<Q', header, 32)[0]
+        phentsize, phnum = struct.unpack_from('<HH', header, 54)
+    if phnum > MAX_HEADERS or (phnum and phentsize != expected_phentsize):
         raise SDKError(f'unsupported ELF program-header table: {path}')
-    if phnum and phoff < 64:
+    if phnum and phoff < header_size:
         raise SDKError(f'invalid ELF program-header offset: {path}')
     table = read_at(phoff, phnum * phentsize) if phnum else b''
     loads, memory_loads, dynamics, relro_ranges = [], [], [], []
+    addr_limit = 1 << bits
     for index in range(phnum):
-        kind, flags, offset, address, physical, filesz, memsz, align = struct.unpack_from('<IIQQQQQQ', table, index * 56)
-        if filesz > memsz or address + memsz > 1 << 64 or offset > size or filesz > size - offset:
+        if bits == 32:
+            kind, offset, address, physical, filesz, memsz, flags, align = struct.unpack_from('<IIIIIIII', table, index * 32)
+        else:
+            kind, flags, offset, address, physical, filesz, memsz, align = struct.unpack_from('<IIQQQQQQ', table, index * 56)
+        if filesz > memsz or address + memsz > addr_limit or offset > size or filesz > size - offset:
             raise SDKError(f'ELF segment outside file bounds: {path}')
         if kind == 1:
             loads.append((address, offset, filesz))
@@ -210,18 +230,19 @@ def _elf64_layout(handle, size, path, machine):
             raise SDKError(f'ELF RELRO range is not inside a load segment: {path}')
     if len(dynamics) > 1:
         raise SDKError(f'multiple ELF dynamic segments: {path}')
-    return result, read_at, loads, dynamics, relro_ranges, [(0, 64), (phoff, phnum * 56)]
+    return result, read_at, loads, dynamics, relro_ranges, [(0, header_size), (phoff, phnum * expected_phentsize)]
 
 
-def _elf_dynamic_tags(read_at, dynamics, path):
+def _elf_dynamic_tags(read_at, dynamics, path, bits=64):
     tags = {}
     if dynamics:
         address, offset, length = dynamics[0]
-        if length == 0 or length > MAX_DYNAMIC or length % 16:
+        stride, packing = (8, '<iI') if bits == 32 else (16, '<qQ')
+        if length == 0 or length > MAX_DYNAMIC or length % stride:
             raise SDKError(f'invalid ELF dynamic segment size: {path}')
         entries = []
         terminated = False
-        for tag, value in struct.iter_unpack('<qQ', read_at(offset, length)):
+        for tag, value in struct.iter_unpack(packing, read_at(offset, length)):
             if tag == 0:
                 terminated = True
                 break
@@ -236,8 +257,8 @@ def _elf_dynamic_tags(read_at, dynamics, path):
     return tags
 
 
-def _elf_file_offset(loads, address, length, path, label):
-    if address < 0 or length < 0 or address + length > 1 << 64:
+def _elf_file_offset(loads, address, length, path, label, bits=64):
+    if address < 0 or length < 0 or address + length > (1 << bits):
         raise SDKError(f'ELF {label} address range overflows: {path}')
     offsets = [offset + address - start for start, offset, filesz in loads
                if start <= address and address - start <= filesz and
@@ -251,11 +272,11 @@ def is_elf64_executable(path, *, machine=None):
     """Distinguish position-independent executables from shared objects."""
     handle, before = open_regular(path)
     with handle:
-        result, read_at, _, dynamics, _, _ = _elf64_layout(
-            handle, before.st_size, path, machine)
+        result, read_at, _, dynamics, _, _ = _elf_layout(
+            handle, before.st_size, path, machine, elf64_only=True)
         executable = result['type'] == 2
         if result['type'] == 3:
-            tags = _elf_dynamic_tags(read_at, dynamics, path)
+            tags = _elf_dynamic_tags(read_at, dynamics, path, bits=64)
             executable = bool(tags.get(0x6FFFFFFB, [0])[0] & 0x08000000)  # DT_FLAGS_1, DF_1_PIE
     verify_stable(path, before)
     return executable
@@ -264,9 +285,10 @@ def is_elf64_executable(path, *, machine=None):
 def read_elf_dynamic(path, *, machine=None):
     handle, before = open_regular(path)
     with handle:
-        result, read_at, loads, dynamics, relro_ranges, _ = _elf64_layout(
+        result, read_at, loads, dynamics, relro_ranges, _ = _elf_layout(
             handle, before.st_size, path, machine)
-        tags = _elf_dynamic_tags(read_at, dynamics, path)
+        bits = result['class']
+        tags = _elf_dynamic_tags(read_at, dynamics, path, bits=bits)
         result.update(soname=None, needed=[], rpath=None, runpath=None, relro=bool(relro_ranges))
         if dynamics:
             strings_needed = any(tag in tags for tag in (1, 14, 15, 29))
@@ -276,7 +298,7 @@ def read_elf_dynamic(path, *, machine=None):
                 address, length = tags[5][0], tags[10][0]
                 if length == 0 or length > MAX_STRTAB:
                     raise SDKError(f'invalid ELF dynamic string-table size: {path}')
-                strings = read_at(_elf_file_offset(loads, address, length, path, 'string table'), length)
+                strings = read_at(_elf_file_offset(loads, address, length, path, 'string table', bits=bits), length)
 
                 def string_at(index):
                     if index >= len(strings):
@@ -301,8 +323,8 @@ def read_elf_relocations(path, *, machine=None):
     """Read bounded ELF64 dynamic REL/RELA/PLT tables, without target policy."""
     handle, before = open_regular(path)
     with handle:
-        result, read_at, loads, dynamics, _, protected = _elf64_layout(
-            handle, before.st_size, path, machine)
+        result, read_at, loads, dynamics, _, protected = _elf_layout(
+            handle, before.st_size, path, machine, elf64_only=True)
         if result['type'] not in (2, 3):
             raise SDKError(f'expected executable or shared ELF for dynamic relocations: {path}')
         tags = _elf_dynamic_tags(read_at, dynamics, path)
