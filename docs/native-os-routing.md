@@ -139,8 +139,17 @@ build rather than from a list of consumers:
   makefile fragment, and every header and makefile below common, crypto,
   external, gnu, include, lib and sys.
 
-The direct files of each listed directory and of its parent directories are
-included, so a new file in a used directory is an input. The record's key is
+The selector includes the files of each used directory and the make rules of
+its parents. A new file in a used directory counts. Unused sibling programs
+and Markdown documentation do not.
+
+For both phases the SDK matches each installed device header to a source
+by name and SHA-256. If that succeeds, the record can omit existing private
+headers below `sys/dev`. Keep directories with a Makefile, all installed
+header names, observed dependencies and new headers. If either phase lacks
+evidence, keep all driver headers. Kernel builds use their own dependencies.
+
+The record's key is
 a hash of the Git blob ids and modes of those files, the LLVM source record
 and the compiler record. A later run selects the first recorded stage set
 whose key, computed at the new OS commit, is unchanged, so an OS change that

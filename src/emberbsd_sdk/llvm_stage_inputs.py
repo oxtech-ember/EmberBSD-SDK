@@ -13,11 +13,12 @@ own build, not from a list of consumers:
   and bmake. A tool that the stage never runs, such as config(1), cannot
   change the stage outputs;
 * the shared build rules: build.sh, the top Makefile, share/mk, etc/mtree,
-  tools/, every shared makefile fragment, and every header and makefile
-  below the trees that install headers.
+  tools/, every shared makefile fragment, and headers and makefiles below
+  the trees that install headers. The driver export check below can exclude
+  headers private to the kernel.
 
-The direct files of each selected directory and of its parent directories
-are included except for Markdown documentation.
+Use the files in each selected directory and the build rules of its ancestors.
+Do not include Markdown documentation.
 """
 
 import hashlib
@@ -224,47 +225,100 @@ def tree_rows(git, root, commit):
     return rows
 
 
-def selected_rows(rows, directories):
-    selected = selected_directories(directories)
+def private_driver_headers(rows, receipts, root):
+    """Find kernel-only headers outside the stage's observed inputs.
+
+    bsd.kinc.mk installs a header under INCSDIR with its original name.
+    A directory can have a different name in usr/include/dev. Check both
+    phases against the actual source bytes before narrowing the selection.
+    Keep every possible exporter, including ambiguous installed names.
+    """
+    names, required = set(), set()
+    for receipt in receipts.values():
+        exported = set()
+        outputs = receipt.get('outputs')
+        if not isinstance(outputs, dict):
+            return []
+        for path, meta in outputs.items():
+            if not isinstance(meta, dict):
+                return []
+            if not path.startswith('usr/include/') or meta.get('kind') == 'directory':
+                continue
+            name = os.path.basename(path)
+            names.add(name)
+            if path.startswith('usr/include/dev/'):
+                if meta.get('kind') != 'file' or not isinstance(meta.get('sha256'), str):
+                    return []
+                exported.add((name, meta['sha256']))
+        if not exported:
+            return []
+        required.update(exported)
+    drivers = {path: oid for mode, _, oid, path in rows
+               if path.startswith('sys/dev/') and mode in ('100644', '100755')}
+    owners = {os.path.dirname(path) for path in drivers if os.path.basename(path) == 'Makefile'}
+    expected = {name for name, _ in required}
+    candidates = []
+    for path, oid in drivers.items():
+        parent, name = os.path.split(path)
+        if name in expected:
+            # Never use a different checkout's bytes as evidence for this commit.
+            try:
+                with open(os.path.join(root, path), 'rb') as source:
+                    blob = source.read()
+            except OSError:
+                return []
+            header = f'blob {len(blob)}\0'.encode('ascii')
+            if hashlib.sha1(header + blob, usedforsecurity=False).hexdigest() != oid:
+                return []
+            required.discard((name, hashlib.sha256(blob).hexdigest()))
+        elif name not in names and name.endswith('.h') and parent != 'sys/dev' and parent not in owners:
+            candidates.append(path)
+    return [] if required else sorted(candidates)
+
+
+def selected_rows(rows, directories, private_headers=()):
+    selected = selected_directories(directories, private_headers)
     return [row for row in rows if selected_path(row[3], selected)]
 
 
-def selected_directories(directories):
-    """Return selected directories and their ancestors once per comparison."""
-    selected = set(directories)
+def selected_directories(directories, private_headers=()):
+    """Prepare the same path selector for full digests and commit deltas."""
+    parents = set()
     for directory in directories:
         while directory:
             directory = os.path.dirname(directory)
-            selected.add(directory)
-    return selected
+            parents.add(directory)
+    return set(directories), parents, set(private_headers)
 
 
 def selected_path(path, selected):
     """Whether a path contributes to the stage input digest."""
+    used, parents, private_headers = selected
     parent, name = os.path.split(path)
     top = path.split('/', 1)[0]
-    # The bootstrap stages do not install Markdown documentation. Keep
-    # Makefile fragments even when their last suffix is .md.
-    if name.endswith('.md') and not shared_makefile(name):
+    if shared_makefile(name):
+        return True
+    if name.endswith('.md'):
         return False
-    return (parent in selected or path in FIXED_FILES or
-            any(path.startswith(tree + '/') for tree in FIXED_TREES) or shared_makefile(name) or
-            (top in HEADER_ROOTS and (name.endswith('.h') or name.startswith('Makefile'))))
+    return (parent in used or path in FIXED_FILES or
+            any(path.startswith(tree + '/') for tree in FIXED_TREES) or
+            (name.startswith('Makefile') and (parent in parents or top in HEADER_ROOTS)) or
+            (top in HEADER_ROOTS and name.endswith('.h') and path not in private_headers))
 
 
-def selected_inputs_changed(git, root, built, current, directories):
+def selected_inputs_changed(git, root, built, current, directories, private_headers=()):
     """Return whether selected source paths differ between two commit trees."""
     if built == current:
         return False
-    selected = selected_directories(directories)
+    selected = selected_directories(directories, private_headers)
     output = git(root, 'diff-tree', '--no-commit-id', '--no-ext-diff', '--no-renames', '-r',
                  '--name-only', '-z', built, current, '--')
     return any(selected_path(path, selected) for path in output.split('\0') if path)
 
 
-def inputs_digest(rows, directories):
+def inputs_digest(rows, directories, private_headers=()):
     lines = ''.join(f'{mode} {kind} {oid}\t{path}\n'
-                    for mode, kind, oid, path in selected_rows(rows, directories))
+                    for mode, kind, oid, path in selected_rows(rows, directories, private_headers))
     return hashlib.sha256(lines.encode('utf-8', 'surrogateescape')).hexdigest()
 
 
@@ -299,9 +353,11 @@ def make_record(receipts, git, target):
         phases[phase] = found
     directories = sorted(directories)
     base = receipts['base']['signature']
-    digest = inputs_digest(tree_rows(git, root, commit), directories)
+    rows = tree_rows(git, root, commit)
+    private = private_driver_headers(rows, receipts, root)
+    digest = inputs_digest(rows, directories, private)
     return dict(format=FORMAT, version=VERSION, target=target, os_commit=commit,
-                directories=directories, phases=phases, inputs=digest,
+                directories=directories, phases=phases, inputs=digest, private_headers=private,
                 key=stage_key(target, base['llvm_source'], base['compiler'], digest))
 
 
@@ -312,6 +368,9 @@ def read_record(path):
             not isinstance(record.get('directories'), list) or
             not all(isinstance(value, str) and value and not value.startswith('/') and
                     '..' not in value.split('/') for value in record['directories']) or
+            not isinstance(record.get('private_headers', []), list) or
+            not all(isinstance(value, str) and value.startswith('sys/dev/') and value.endswith('.h') and
+                    '..' not in value.split('/') for value in record.get('private_headers', [])) or
             not isinstance(record.get('key'), str) or re.fullmatch('[0-9a-f]{64}', record['key']) is None or
             not isinstance(record.get('inputs'), str) or
             re.fullmatch('[0-9a-f]{64}', record['inputs']) is None or

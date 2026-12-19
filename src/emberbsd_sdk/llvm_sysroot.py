@@ -171,7 +171,8 @@ class LLVMPhaseBuilder(SysrootBuilder):
             return
         directories = self.stage_inputs['directories']
         if (self.stage_inputs['os_commit'] != built or
-                llvm_stage_inputs.selected_inputs_changed(self.git, root, built, current, directories)):
+                llvm_stage_inputs.selected_inputs_changed(
+                    self.git, root, built, current, directories, self.stage_inputs.get('private_headers', ()))):
             raise SDKError('LLVM stage OS inputs changed; build a new stage with compatible objects')
 
 
@@ -339,7 +340,8 @@ class LLVMCoordinator:
             if record['target'] != self.options['target']:
                 continue
             if llvm_stage_inputs.selected_inputs_changed(
-                    selected.git, source['path'], record['os_commit'], source['commit'], record['directories']):
+                    selected.git, source['path'], record['os_commit'], source['commit'],
+                    record['directories'], record.get('private_headers', ())):
                 continue
             if llvm_stage_inputs.stage_key(self.options['target'], selected.llvm_source_record,
                                            selected.compiler_record, record['inputs']) == record['key']:

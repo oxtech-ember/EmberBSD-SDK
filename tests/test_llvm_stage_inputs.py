@@ -125,6 +125,61 @@ class StageInputTests(TemporaryCase):
                 self.change(name)
                 self.assertNotEqual(self.digest(record), before)
 
+    def test_parent_rules_and_observed_scripts_without_sibling_programs(self):
+        self.log_lines.extend([f'cc -B{self.os}/ember/tools/driver/',
+                               f'python {self.os}/build/check.py'])
+        write(self.os / 'ember/tools/driver/as', 'wrapper')
+        commit(self.os)
+        self.write_log()
+        record = self.record()
+        self.change('ember/tools/test.py')
+        self.assertEqual(self.digest(record), record['inputs'])
+        for path in ('ember/tools/Makefile', 'ember/tools/driver/as', 'build/check.py'):
+            before = self.digest(record)
+            self.change(path)
+            self.assertNotEqual(self.digest(record), before)
+
+    def test_driver_selection_uses_both_installs_and_compiler_dependencies(self):
+        import hashlib
+        for name in ('public/Makefile', 'public/other.h', 'bus/io.h', 'renamed/io.h',
+                     'hidden/private.h', 'read/kernel.h'):
+            write(self.os / 'sys/dev' / name, name)
+        commit(self.os)
+        write(self.objects / 'lib/libc/gen/header.d', f'a.o: {self.os}/sys/dev/read/kernel.h\\n')
+        receipts = self.receipts()
+        for phase in inputs.PHASES:
+            receipts[phase]['outputs'] = {'usr/include/dev/other/io.h': dict(
+                kind='file', sha256=hashlib.sha256(b'bus/io.h').hexdigest())}
+        record = inputs.make_record(receipts, git, 'aarch64')
+        self.assertEqual(inputs.read_record(self.write_record(record)), record)
+        private = record['private_headers']
+        directories = record['directories']
+        self.assertIn('sys/dev/hidden/private.h', private)
+        self.assertNotIn('sys/dev/renamed/io.h', private)
+        self.assertNotIn('sys/dev/bus/io.h', private)
+        self.change('sys/dev/hidden/private.h')
+        changed = git(self.os, 'rev-parse', 'HEAD')
+        self.assertFalse(inputs.selected_inputs_changed(
+            git, str(self.os), record['os_commit'], changed, directories, private))
+        self.assertTrue(inputs.selected_inputs_changed(
+            git, str(self.os), record['os_commit'], changed, directories))
+        rows = inputs.tree_rows(git, str(self.os), changed)
+        self.assertEqual(inputs.inputs_digest(rows, directories, private), record['inputs'])
+        for path in ('read/kernel.h', 'public/other.h', 'bus/io.h', 'hidden/new.h', 'hidden/Makefile'):
+            before = git(self.os, 'rev-parse', 'HEAD')
+            self.change('sys/dev/' + path)
+            self.assertTrue(inputs.selected_inputs_changed(
+                git, str(self.os), before, git(self.os, 'rev-parse', 'HEAD'), directories, private))
+        write(self.os / 'sys/dev/bus/io.h', 'bus/io.h')
+        write(self.os / 'sys/dev/renamed/io.h', 'bus/io.h')
+        self.assertFalse(inputs.private_driver_headers(rows, receipts, str(self.os)))
+        write(self.os / 'sys/dev/renamed/io.h', 'renamed/io.h')
+        self.assertTrue(inputs.private_driver_headers(rows, receipts, str(self.os)))
+        receipts['base']['outputs']['usr/include/dev/other/io.h']['sha256'] = '0' * 64
+        self.assertFalse(inputs.private_driver_headers(rows, receipts, str(self.os)))
+        receipts['base'].pop('outputs')
+        self.assertFalse(inputs.private_driver_headers(rows, receipts, str(self.os)))
+
     def test_selected_inputs_changed_skips_git_for_same_commit(self):
         commit_id = git(self.os, 'rev-parse', 'HEAD')
         with patch.object(inputs, 'selected_path', side_effect=AssertionError('unexpected filter')):
