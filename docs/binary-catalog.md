@@ -103,6 +103,10 @@ these checks. A package that fails one of them is not signed:
 - The first 64 bytes of each regular file are read. An ELF header must have
   the host CPU, the host class (64 bit for `amd64`), little-endian byte order
   and OS/ABI 0 (SYSV) or 2 (NetBSD); NetBSD amd64 binaries use both values.
+  Linkers set OS/ABI 3 (GNU) for GNU section and symbol kinds, also on NetBSD.
+  The publisher reads such a file whole. It must have the NetBSD identification
+  note in a `PT_NOTE` segment, and an interpreter, if it names one, must be the
+  NetBSD `ld.elf_so`.
   Mach-O and PE headers are rejected. Static archives and files of other
   formats are not opened further, so an object inside `lib*.a` is not
   checked.

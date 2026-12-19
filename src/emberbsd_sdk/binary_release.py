@@ -13,6 +13,7 @@ import posixpath
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -20,7 +21,7 @@ import tempfile
 
 from .binary_catalog import (CATALOG_SCHEMA, EXACT_PREFIX_FIELD, REUSE_FIELD, load_release_catalogs, node_root,
                              parse_catalog, parse_exact_prefix, parse_summary, runtime_projection, scalar)
-from .elf import parse_elf_header
+from .elf import MAX_HEADERS, parse_elf_header
 from .cpu_capacity import resolve_jobs
 from .errors import SDKError
 from .jsonio import json_bytes, read_json
@@ -37,6 +38,12 @@ from .client_config import _arch
 
 _MACHINES = {'aarch64': 183, 'x86_64': 62, 'i386': 3, 'earmv7hf': 40, 'riscv64': 243, 'riscv32': 243}
 _NETBSD_OSABI = (0, 2)  # SYSV, as in NetBSD amd64 binaries, and ELFOSABI_NETBSD
+# lld and GNU ld set this byte for GNU section and symbol kinds, such as a
+# SHF_GNU_RETAIN section, also in a NetBSD link.
+_GNU_OSABI = 3
+_NETBSD_LOADERS = (b'/libexec/ld.elf_so', b'/usr/libexec/ld.elf_so')
+# The start of the NetBSD identification note: name size, value size, type, name.
+_NETBSD_IDENT = struct.pack('<III', 7, 4, 1) + b'NetBSD\0\0'
 _MACHO = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xfe\xed\xfa\xce'}
 
 
@@ -279,6 +286,50 @@ def _never_loaded(name, header):
     return False
 
 
+def _has_netbsd_note(data, start, end):
+    """Say whether a NetBSD identification note is a record of the segment."""
+    while start + 12 <= end:
+        name_size, value_size = struct.unpack_from('<II', data, start)
+        following = start + 12 + (name_size + 3 & ~3) + (value_size + 3 & ~3)
+        if following > end:
+            return False
+        if data[start:start + len(_NETBSD_IDENT)] == _NETBSD_IDENT:
+            return True
+        start = following
+    return False
+
+
+def _netbsd_gnu_elf(data):
+    """Say why an ELF file with the GNU OS/ABI byte is not a NetBSD file.
+
+    Return None for a NetBSD file. The byte does not tell the system then.
+    The file must have the NetBSD identification note, which the startup
+    objects add to each program and shared library. A program interpreter
+    must be the NetBSD ld.elf_so.
+    """
+    wide = data[4] == 2
+    offset = struct.unpack_from('<Q' if wide else '<I', data, 32 if wide else 28)[0]
+    size, count = struct.unpack_from('<HH', data, 54 if wide else 42)
+    if not count or count > MAX_HEADERS or size < (56 if wide else 32) or offset + size * count > len(data):
+        return 'no complete program header table'
+    identified, interpreters = False, 0
+    for start in range(offset, offset + size * count, size):
+        kind = struct.unpack_from('<I', data, start)[0]
+        if kind not in (3, 4):  # PT_INTERP, PT_NOTE
+            continue
+        begin = struct.unpack_from('<Q' if wide else '<I', data, start + (8 if wide else 4))[0]
+        length = struct.unpack_from('<Q' if wide else '<I', data, start + (32 if wide else 16))[0]
+        if begin + length > len(data):
+            return 'a segment is outside the file'
+        if kind == 3:
+            interpreters += 1
+            if interpreters > 1 or length > 64 or bytes(data[begin:begin + length]).rstrip(b'\0') not in _NETBSD_LOADERS:
+                return 'the program interpreter is not the NetBSD ld.elf_so'
+        elif _has_netbsd_note(data, begin, begin + length):
+            identified = True
+    return None if identified else 'no NetBSD identification note'
+
+
 def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=(),
                     exact_prefix=None, host=None, hooks=None):
     """Inspect producer tar payloads without extracting or executing them.
@@ -290,7 +341,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     With exact_prefix it must instead be built for that prefix and for the
     host ABI, and carry no relocation declaration. The first 64 bytes of each
     regular file must be a valid header of the host: an ELF file needs the host
-    CPU, class, byte order and a SYSV or NetBSD OS/ABI byte. Mach-O and PE files
+    CPU, class, byte order and a SYSV or NetBSD OS/ABI byte. A file with the GNU
+    byte is read whole and needs the NetBSD note. Mach-O and PE files
     are refused. Object files, Go test data and Windows .exe files are not
     checked, and no other member may link to them. Static archives are not opened. Installation
     commands and scripts are appended to hooks, if it is a list.
@@ -376,7 +428,14 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                                 raise SDKError('binary inspection does not support this architecture yet')
                             parse_elf_header(header, label=name, machine=machine)
                             if exact_prefix is not None and header[7] not in _NETBSD_OSABI:
-                                raise SDKError(f'ELF file is not for SYSV or NetBSD: {name}')
+                                reason = f'OS/ABI {header[7]}'
+                                if header[7] == _GNU_OSABI:
+                                    # The note can be far from the start.
+                                    initial = bytearray(header)
+                                    initial += stream.read()
+                                    reason = _netbsd_gnu_elf(initial)
+                                if reason:
+                                    raise SDKError(f'ELF file is not for SYSV or NetBSD ({reason}): {name}')
                 if scanner.stream(stream, initial):
                     raise SDKError(f'package member contains a producer path: {name}')
     except (tarfile.TarError, UnicodeError) as exc:

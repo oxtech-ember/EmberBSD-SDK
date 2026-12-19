@@ -699,6 +699,26 @@ class BinaryReleaseTests(BinaryReleaseFixture):
         self.assertEqual(__import__('json').loads(result.stdout), {'arm64': {'app': ['net/app']}})
 
 
+NETBSD_NOTE = struct.pack('<III', 7, 4, 1) + b'NetBSD\0\0' + struct.pack('<I', 1199000000)
+
+
+def elf_gnu(interpreter=None, *, note=True, osabi=3, note_offset=4096, elf_class=2, content=None):
+    """An x86 ELF file with a PT_NOTE and, on request, a PT_INTERP header."""
+    wide = elf_class == 2
+    header = bytearray(elf_header(62 if wide else 3, osabi=osabi, elf_class=elf_class))[:64 if wide else 52]
+    name = (interpreter.encode() + b'\0') if interpreter else b''
+    content = content or NETBSD_NOTE if note else struct.pack('<III', 4, 4, 1) + b'GNU\0' + bytes(4)
+    size = 56 if wide else 32
+    parts = [(4, note_offset, len(content))] + ([(3, note_offset + len(content), len(name))] if name else [])
+    struct.pack_into('<Q' if wide else '<I', header, 32 if wide else 28, len(header))
+    struct.pack_into('<HH', header, 54 if wide else 42, size, len(parts))
+    table = b''.join(
+        struct.pack('<IIQQQQQQ', kind, 4, begin, 0, 0, length, length, 4) if wide else
+        struct.pack('<IIIIIIII', kind, begin, 0, 0, length, length, 4, 4) for kind, begin, length in parts)
+    body = bytes(header) + table
+    return body + bytes(note_offset - len(body)) + content + name
+
+
 def elf_header(machine=62, *, osabi=0, elf_class=2, data=1):
     header = bytearray(64)
     header[:8] = b'\x7fELF' + bytes([elf_class, data, 1, osabi])
@@ -741,11 +761,46 @@ class ExactPrefixInspectionTests(unittest.TestCase):
     def test_accepts_a_package_built_for_the_prefix_and_the_host_abi(self):
         self.assertEqual(self.inspect(self.build()), 64)
 
+    def test_a_gnu_os_abi_file_needs_the_netbsd_note_and_loader(self):
+        for label, data in (('program', elf_gnu('/libexec/ld.elf_so')),
+                            ('program with /usr loader', elf_gnu('/usr/libexec/ld.elf_so')),
+                            ('shared library or static program', elf_gnu()),
+                            ('note far from the start', elf_gnu(note_offset=200000))):
+            with self.subTest(label):
+                self.inspect(self.build(files={'bin/tool': data + bytes(100000)}))
+        for label, reason, data in (
+                ('Linux program', 'interpreter', elf_gnu('/lib64/ld-linux-x86-64.so.2', note=False)),
+                ('Linux loader', 'interpreter', elf_gnu('/lib64/ld-linux-x86-64.so.2')),
+                ('Linux library or static program', 'identification note', elf_gnu(note=False)),
+                ('FreeBSD byte', 'OS/ABI 9', elf_gnu('/libexec/ld.elf_so', osabi=9)),
+                ('bytes inside another note', 'identification note',
+                 elf_gnu(content=struct.pack('<III', 4, 28, 3) + b'GNU\0' + bytes(4) + NETBSD_NOTE[:20] + bytes(4))),
+                ('note without a value', 'identification note', elf_gnu(content=NETBSD_NOTE[:20])),
+                ('cut note', 'outside the file', elf_gnu()[:4100]),
+                ('cut interpreter', 'outside the file', elf_gnu('/libexec/ld.elf_so')[:-4]),
+                ('cut program headers', 'program header table', elf_gnu()[:80])):
+            with self.subTest(label), self.assertRaisesRegex(SDKError, reason):
+                self.inspect(self.build(files={'bin/tool': data}))
+
+    def test_a_32_bit_gnu_os_abi_file_uses_the_same_rules(self):
+        from emberbsd_sdk.binary_release import _netbsd_gnu_elf
+        self.assertIsNone(_netbsd_gnu_elf(elf_gnu('/libexec/ld.elf_so', elf_class=1)))
+        self.assertIn('interpreter', _netbsd_gnu_elf(elf_gnu('/lib/ld-linux.so.2', elf_class=1)))
+        self.assertIn('note', _netbsd_gnu_elf(elf_gnu(note=False, elf_class=1)))
+
+    def test_a_gnu_os_abi_file_is_still_scanned_for_build_paths(self):
+        data = elf_gnu() + bytes(3 << 20) + b'/home/builder/private/work'
+        with self.assertRaisesRegex(SDKError, 'producer path'):
+            self.inspect(self.build(files={'bin/tool': data}),
+                         forbidden_prefixes=['/home/builder/private'])
+
     def test_elf_files_need_the_host_cpu_class_byte_order_and_os_abi(self):
         for osabi in (0, 2):
             with self.subTest(osabi=osabi):
                 self.inspect(self.build(files={'bin/tool': elf_header(osabi=osabi)}))
-        for label, header in (('Linux', elf_header(osabi=3)), ('FreeBSD', elf_header(osabi=9)),
+        # A header without program headers cannot show which system it is for.
+        for label, header in (('GNU without program headers', elf_header(osabi=3)),
+                              ('FreeBSD', elf_header(osabi=9)),
                               ('ARM', elf_header(183)), ('32 bit', elf_header(3, elf_class=1)),
                               ('big endian', elf_header(data=2)), ('Mach-O', b'\xcf\xfa\xed\xfe' + bytes(60)),
                               ('PE', b'MZ' + bytes(62))):
