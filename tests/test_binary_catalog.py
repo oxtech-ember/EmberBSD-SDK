@@ -752,6 +752,39 @@ class ExactPrefixInspectionTests(unittest.TestCase):
             with self.subTest(label), self.assertRaises(SDKError):
                 self.inspect(self.build(files={'bin/tool': header}))
 
+    def test_objects_and_go_test_data_for_other_systems_are_not_host_programs(self):
+        def typed(kind, *, data=1):
+            header = bytearray(elf_header(183, osabi=3, data=data))
+            header[16:18] = kind.to_bytes(2, 'little' if data == 1 else 'big')
+            return bytes(header)
+        macho_object = b'\xcf\xfa\xed\xfe' + bytes(8) + (1).to_bytes(4, 'little') + bytes(48)
+        macho_program = b'\xcf\xfa\xed\xfe' + bytes(8) + (2).to_bytes(4, 'little') + bytes(48)
+        self.inspect(self.build(files={'go/race_linux.syso': typed(1), 'go/race_big.syso': typed(1, data=2),
+                                       'go/race_darwin.syso': macho_object, 'go/obj.o': typed(1),
+                                       'go/src/testdata/exec': typed(2),
+                                       'go/src/debug/testdata/sub/pe': b'MZ' + bytes(62)}))
+        for name, header in (('lib/race.so', typed(3)), ('bin/exec', typed(2)), ('stand/mod.kmod', typed(1)),
+                             ('go/src/testdata', typed(2)), ('go/src/nottestdata/exec', typed(2)),
+                             ('bin/testdata/exec', typed(2)), ('go/src/testdata/../exec', typed(2)),
+                             ('go/darwin.syso', macho_program), ('go/short.syso', typed(1)[:17])):
+            with self.subTest(name), self.assertRaises(SDKError):
+                self.inspect(self.build(files={name: header}))
+
+    def test_a_host_member_may_not_link_to_an_unchecked_file(self):
+        foreign = elf_header(183)
+        for kind, target in ((tarfile.LNKTYPE, 'go/src/testdata/exec'),
+                             (tarfile.SYMTYPE, '../go/src/testdata/exec')):
+            path = self.build(files={'go/src/testdata/exec': foreign})
+            linked = path.with_name('linked-' + path.name)
+            with tarfile.open(path) as source, tarfile.open(linked, 'w:gz') as archive:
+                for member in source:
+                    archive.addfile(member, source.extractfile(member))
+                link = tarfile.TarInfo('bin/tool')
+                link.type, link.linkname = kind, target
+                archive.addfile(link)
+            with self.subTest(kind), self.assertRaisesRegex(SDKError, 'not checked'):
+                self.inspect(linked)
+
     def test_only_the_first_64_bytes_of_regular_files_are_checked(self):
         # A static archive is not opened, and a script is not an executable format.
         self.inspect(self.build(files={'lib/libx.a': b'!<arch>\n' + elf_header(183), 'bin/run': b'#!/bin/sh\n'}))

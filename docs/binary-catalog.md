@@ -106,6 +106,13 @@ these checks. A package that fails one of them is not signed:
   Mach-O and PE headers are rejected. Static archives and files of other
   formats are not opened further, so an object inside `lib*.a` is not
   checked.
+- A relocatable object (ELF `ET_REL` or Mach-O `MH_OBJECT`) with a `.o` or
+  `.syso` name is not checked. It is linker input, like a member of a static
+  archive. Other names are checked, so a kernel module needs the host CPU.
+- A file in a `testdata` directory below a `src` directory is not checked. The
+  Go package keeps programs for other systems there as test data.
+- A symbolic or hard link to a file that was not checked is refused, unless the
+  link itself is such a file.
 - The usual producer path scan still runs. `--forbid-prefix` cannot name the
   exact prefix or one of its parents.
 

@@ -9,6 +9,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import stat
@@ -252,6 +253,30 @@ def _require_exact_build_info(data, prefix, abi):
         raise SDKError('package build info OS_VERSION does not give the host ABI ' + abi)
 
 
+def _never_loaded(name, header):
+    """Say whether a host package file is only linker input or test data.
+
+    A linker reads a relocatable object file, as it reads a member of a static
+    archive. A kernel module is also relocatable, so only object file names
+    qualify. Go keeps programs for other systems in testdata directories below
+    its src directory.
+    """
+    parts = name.split('/')
+    if '..' in parts:
+        return False
+    if 'src' in parts and 'testdata' in parts[parts.index('src') + 1:-1]:
+        return True
+    if not name.endswith(('.o', '.syso')):
+        return False
+    if header.startswith(b'\x7fELF') and len(header) >= 18:
+        order = {1: 'little', 2: 'big'}.get(header[5])
+        return order is not None and int.from_bytes(header[16:18], order) == 1  # ET_REL
+    if header[:4] in _MACHO and len(header) >= 16:
+        order = 'little' if header[3] == 0xfe else 'big'
+        return int.from_bytes(header[12:16], order) == 1  # MH_OBJECT
+    return False
+
+
 def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=(),
                     exact_prefix=None, host=None, hooks=None):
     """Inspect producer tar payloads without extracting or executing them.
@@ -264,13 +289,15 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     host ABI, and carry no relocation declaration. The first 64 bytes of each
     regular file must be a valid header of the host: an ELF file needs the host
     CPU, class, byte order and a SYSV or NetBSD OS/ABI byte. Mach-O and PE files
-    are refused. Static archives are not opened. Installation commands and
-    scripts are appended to hooks, if it is a list.
+    are refused. Object files and Go test data are not checked, and no other
+    member may link to them. Static archives are not opened. Installation
+    commands and scripts are appended to hooks, if it is a list.
     """
     platform = target or (host if exact_prefix is not None else None)
     require_native_relocation = require_native_relocation or exact_prefix is not None
     hooks = [] if hooks is None else hooks
     info_seen = False
+    unchecked, links = set(), []
     prefixes = local_producer_prefixes(forbidden_prefixes, [path])
     scanner = _ProducerPathScanner(prefixes)
     handle, before = open_regular(path)
@@ -302,6 +329,10 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     if independent + markers != 1 or (markers == 1 and declaration is None):
                         raise SDKError('native package requires one qualified relocation declaration')
                     continue
+                if member.issym() or member.islnk():
+                    links.append((name, posixpath.normpath(
+                        posixpath.join(posixpath.dirname(name), member.linkname) if member.issym()
+                        else member.linkname.removeprefix('./'))))
                 if not member.isfile():
                     continue
                 stream = archive.extractfile(member)
@@ -333,9 +364,11 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     if platform:
                         header = stream.read(64)
                         initial = header
-                        if header[:4] in _MACHO or header.startswith(b'MZ'):
+                        if exact_prefix is not None and _never_loaded(name, header):
+                            unchecked.add(name)
+                        elif header[:4] in _MACHO or header.startswith(b'MZ'):
                             raise SDKError(f'foreign host binary in target package: {name}')
-                        if header.startswith(b'\x7fELF'):
+                        elif header.startswith(b'\x7fELF'):
                             machine = _MACHINES.get(_arch(platform['arch']))
                             if machine is None:
                                 raise SDKError('binary inspection does not support this architecture yet')
@@ -346,6 +379,9 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     raise SDKError(f'package member contains a producer path: {name}')
     except (tarfile.TarError, UnicodeError) as exc:
         raise SDKError(f'expected a pkg_tools producer archive: {path}: {exc}') from exc
+    for name, destination in links:
+        if destination in unchecked and name not in unchecked:
+            raise SDKError(f'link to a file that is not checked for the host: {name}')
     if require_native_relocation and not contents_seen:
         raise SDKError('native package missing packing list')
     if exact_prefix is not None and not info_seen:
