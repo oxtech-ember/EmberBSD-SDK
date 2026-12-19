@@ -246,6 +246,33 @@ class BuildProfileTests(ProfileFixture):
         with self.assertRaisesRegex(SDKError, 'no Clang target toolchain'):
             self.plan()
 
+    def test_status_keeps_staged_changes_and_respects_an_existing_index_lock(self):
+        change = 'scripts/source-inputs/heimdal/source.py'
+        self.write('ports/' + change, '# local change\n')
+        git(self.ports, 'add', change)
+        tree = build_profile._git(str(self.ports), 'write-tree')
+        lock = self.ports / '.git/index.lock'
+        lock.write_text('in use')
+        try:
+            self.assertIn(change, build_profile.checkout(self.ports)['dirty'])
+            self.assertEqual(lock.read_text(), 'in use')
+        finally:
+            lock.unlink()
+        self.assertIn(change, build_profile.checkout(self.ports)['dirty'])
+        self.assertEqual(build_profile._git(str(self.ports), 'write-tree'), tree)
+
+    def test_common_producer_objects_are_queried_once_per_plan(self):
+        with patch.object(build_profile, '_git', wraps=build_profile._git) as git:
+            self.plan()
+        groups = [call.args[2:] for call in git.call_args_list
+                  if call.args[1] == 'rev-parse' and call.args[0] == str(self.ports)
+                  and not call.args[2].startswith('-')]
+        paths = [spec.split(':', 1)[1] for group in groups for spec in group]
+        self.assertIn('scripts/source-inputs/byacc', paths)
+        self.assertIn('scripts/source-inputs/heimdal', paths)
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertTrue(any(len(group) >= 2 for group in groups))
+
     def test_same_inputs_give_the_same_plan(self):
         self.assertEqual(self.plan(), self.plan())
 

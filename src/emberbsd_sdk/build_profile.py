@@ -211,7 +211,12 @@ def validate_profile(value):
 
 def _git(root, *arguments):
     try:
-        data = process.capture(['git', '-C', root, *arguments], env=process.git_environment()).stdout
+        env = process.git_environment()
+        if arguments[0] == 'status':
+            # Let Git refresh the stat and fsmonitor caches when the index
+            # is writable. An existing lock only prevents this optional write.
+            env['GIT_OPTIONAL_LOCKS'] = '1'
+        data = process.capture(['git', '-C', root, *arguments], env=env).stdout
         return data.decode('utf-8').rstrip('\n')
     except CommandError as exc:
         raise SDKError(f'cannot read Git state of {root}') from exc
@@ -243,11 +248,18 @@ def checkout(root):
     return dict(root=root, commit=commit, tree=tree, time=int(timestamp), dirty=sorted(dirty))
 
 
-def _tree(identity, path, repository):
-    """Git object of PATH at HEAD, and whether PATH has local changes."""
-    dirty = any(name == path or name.startswith(path.rstrip('/') + '/') for name in identity['dirty'])
-    return dict(repository=repository, path=path, object=_git(identity['root'], 'rev-parse', 'HEAD:' + path),
-                dirty=dirty)
+def _producer_objects(checkouts, wanted, known):
+    """Read each producer object once, at the commit selected by the plan."""
+    missing = set(wanted).difference(known)
+    for repository in sorted({repo for repo, _ in missing}):
+        owner = checkouts(repository)
+        names = sorted(path for repo, path in missing if repo == repository)
+        specs = [owner['commit'] + ':' + path for path in names]
+        objects = _git(owner['root'], 'rev-parse', *specs).splitlines()
+        _require(len(objects) == len(names), f'{repository}: missing source producer at the selected commit')
+        for path, digest in zip(names, objects):
+            dirty = any(name == path or name.startswith(path.rstrip('/') + '/') for name in owner['dirty'])
+            known[repository, path] = dict(repository=repository, path=path, object=digest, dirty=dirty)
 
 
 def _git_paths(checkout, repository, paths):
@@ -306,7 +318,7 @@ def kernel_sources(document, config):
     return sorted(document['kernel']['configs'].get(config, document['kernel']['default']))
 
 
-def _producer(entry, checkouts):
+def _producer_paths(entry, checkouts):
     """Return the Git objects that identify a source producer."""
     repository, path = entry['producer'].split(':', 1)
     owner = checkouts(repository)
@@ -318,11 +330,11 @@ def _producer(entry, checkouts):
                  for match in pattern.finditer(script.read_text(encoding='utf-8'))]
         if named and entry['package'] not in named:
             raise SDKError(f'{entry["producer"]} prepares {named[0]}, not {entry["package"]}')
-    objects = [_tree(owner, path, repository)]
+    objects = [(repository, path)]
     if entry['producer'] == LIBEDIT:
-        objects.append(_tree(owner, LIBEDIT_MODULE, repository))
+        objects.append((repository, LIBEDIT_MODULE))
     if repository == 'ports':
-        objects += [_tree(ports, helper, 'ports') for helper in PORTS_PRODUCER_HELPERS
+        objects += [('ports', helper) for helper in PORTS_PRODUCER_HELPERS
                     if Path(ports['root'], helper).exists()]
     return objects
 
@@ -458,6 +470,7 @@ class _Planner:
         self.prefix = os.path.realpath(native.bundle_root)
         self.required = required_sources or self.walk
         self.nodes, self.recipes, self.export = {}, {}, []
+        self.producers = {}
         self.source_helpers = None
 
     def checkouts(self, name):
@@ -559,7 +572,7 @@ class _Planner:
             node['dependencies'].sort()
         return node_id
 
-    def source(self, variable, reason):
+    def source(self, variable, reason, producer):
         entry = self.shared['sources'][variable]
         identity = dict(variable=variable, package=entry['package'], producer=entry['producer'])
         if variable in self.selected_sources:
@@ -570,7 +583,7 @@ class _Planner:
         recipe = self.recipes[entry['package']]
         if self.source_helpers is None:
             self.source_helpers = _sdk_files(self.checkouts('sdk'), SOURCE_MODULES)
-        git_inputs = [*_producer(entry, self.checkouts), *self.source_helpers]
+        git_inputs = [self.producers[item] for item in producer] + self.source_helpers
         # The producer selects its archives in the distfiles directory and
         # names a missing one; the plan does not.
         node = self.add('source:' + variable, 'source', dict(identity, distfiles=recipe['distfiles']),
@@ -583,7 +596,10 @@ class _Planner:
                  'OS needs a source that ember/shared-sources.json does not name: ' +
                  ' '.join(sorted(set(names) - set(self.shared['sources']))))
         self.describe(names)
-        return [self.source(name, reason(name)) for name in sorted(names)]
+        producers = {name: _producer_paths(self.shared['sources'][name], self.checkouts)
+                     for name in sorted(names) if name not in self.selected_sources}
+        _producer_objects(self.checkouts, (item for group in producers.values() for item in group), self.producers)
+        return [self.source(name, reason(name), producers.get(name, ())) for name in sorted(names)]
 
     def document(self, profile):
         nodes = self.nodes

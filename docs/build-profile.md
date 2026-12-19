@@ -125,6 +125,9 @@ the reason.
 `profile-build` prints elapsed time for planning and for each executed
 node. Parallel node times overlap. Compare elapsed time on the same profile,
 workspace and inputs. On a large checkout, also measure `git status`.
+The planner groups source producers by repository and looks up each Git
+object once per plan. Git can refresh its index metadata during status.
+A busy or read-only index still permits the check.
 Git's built-in file system monitor and untracked cache can speed up status
 on supported hosts. A multi-pack index speeds up Git object lookup in a
 partial clone with many small pack files.
