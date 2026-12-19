@@ -5,6 +5,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -36,7 +37,8 @@ class InstalledInventory(unittest.TestCase):
 
     def test_capability_and_unchanged_strict_payload_rows(self):
         self.assertIs(type(inventory.INSTALLED_TREE_INVENTORY_API), int)
-        self.assertEqual((API_VERSION, inventory.INSTALLED_TREE_INVENTORY_API), (1, 1))
+        self.assertEqual((API_VERSION, inventory.INSTALLED_TREE_INVENTORY_API,
+                          inventory.INSTALLED_TREE_INVENTORY_CACHE_API), (1, 1, 1))
         path = self.file('dir/z', b'\0\xff')
         self.file('dir/a', b'')
         (path.parent / 'link').symlink_to('z')
@@ -202,6 +204,43 @@ class InstalledInventory(unittest.TestCase):
             inventory.snapshot_tree(self.root, digest_provider=lambda *_: 'not-a-sha256')
         with self.assertRaisesRegex(SDKError, 'mutually exclusive'):
             inventory.snapshot_tree(self.root, digests={}, digest_provider=lambda *_: '0' * 64)
+
+    def test_cached_installed_inventory_reuses_only_matching_stable_files(self):
+        path = self.file('nested/data', b'payload')
+        cache = self.parent / 'inventory.json'
+        first = inventory.snapshot_installed_tree_cached(self.root, cache)
+        with patch.object(inventory, 'sha256_file', side_effect=AssertionError('cache miss')):
+            second = inventory.snapshot_installed_tree_cached(self.root, cache)
+        self.assertEqual(second, first)
+        path.write_bytes(b'changed')
+        with patch.object(inventory, 'sha256_file', wraps=inventory.sha256_file) as digest:
+            third = inventory.snapshot_installed_tree_cached(self.root, cache)
+        self.assertEqual(digest.call_count, 1)
+        self.assertNotEqual(third, first)
+
+    def test_cached_installed_inventory_rehashes_after_cache_corruption(self):
+        self.file()
+        cache = self.parent / 'inventory.json'
+        inventory.snapshot_installed_tree_cached(self.root, cache)
+        record = json.loads(cache.read_bytes())
+        next(iter(record['payload']['files'].values()))['sha256'] = '0' * 64
+        cache.write_text(json.dumps(record))
+        with patch.object(inventory, 'sha256_file', wraps=inventory.sha256_file) as digest:
+            self.assertEqual(inventory.snapshot_installed_tree_cached(self.root, cache),
+                             inventory.snapshot_installed_tree(self.root))
+        self.assertEqual(digest.call_count, 2)
+        cache.write_text('{ damaged', encoding='utf-8')
+        with patch.object(inventory, 'sha256_file', wraps=inventory.sha256_file) as digest:
+            rows = inventory.snapshot_installed_tree_cached(self.root, cache)
+        self.assertEqual(digest.call_count, 1)
+        self.assertEqual(rows, inventory.snapshot_installed_tree(self.root))
+
+    def test_unusable_cache_storage_does_not_change_inventory_result(self):
+        self.file()
+        cache = self.parent / 'inventory.json'
+        cache.mkdir()
+        self.assertEqual(inventory.snapshot_installed_tree_cached(self.root, cache),
+                         inventory.snapshot_installed_tree(self.root))
 
 
 if __name__ == '__main__':

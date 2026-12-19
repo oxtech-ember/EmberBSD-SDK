@@ -3,9 +3,11 @@
 """Stable streaming hashes and deterministic lstat payload inventory."""
 
 import hashlib
+import json
 import os
 import re
 import stat
+import tempfile
 from .errors import SDKError
 from .paths import canonical_existing, inside, open_regular, path_string, real_directory, regular_file, stable_identity, verify_stable
 from .elf import read_elf_header, read_archive
@@ -31,6 +33,7 @@ def sha256_file(path):
 
 
 INSTALLED_TREE_INVENTORY_API = 1
+INSTALLED_TREE_INVENTORY_CACHE_API = 1
 
 
 def snapshot_tree(root, machine=None, exclude=(), digests=None, digest_provider=None):
@@ -51,6 +54,72 @@ def snapshot_tree(root, machine=None, exclude=(), digests=None, digest_provider=
 def snapshot_installed_tree(root, exclude=()):
     """Inspect existing files. Preserve link text without reading its destination."""
     return _snapshot_tree(root, None, exclude, installed_links=True)
+
+
+def snapshot_installed_tree_cached(root, cache_path, exclude=()):
+    """Inventory an installed tree, reusing hashes for files with the same inode metadata.
+
+    The cache is an optimization only. Invalid, stale, or damaged cache data is
+    ignored and the affected files are hashed normally. Directory entries and
+    symlink text are always inspected on every call.
+    """
+    root = path_string(root)
+    cache_path = path_string(cache_path)
+    cache = None
+    try:
+        with open_regular(cache_path)[0] as stream:
+            record = json.load(stream)
+        payload = record.get('payload') if isinstance(record, dict) else None
+        encoded = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+        if (isinstance(payload, dict) and
+                record.get('format') == 'emberbsd-installed-inventory-cache' and
+                record.get('version') == 1 and
+                record.get('sha256') == hashlib.sha256(encoded).hexdigest() and
+                payload.get('root') == root and
+                isinstance(payload.get('files'), dict)):
+            cache = payload['files']
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SDKError):
+        pass
+    identities = {}
+
+    def cached_digest(path, relative, info):
+        identity = list(stable_identity(info))
+        identities[relative] = identity
+        item = cache.get(relative) if cache is not None else None
+        if (isinstance(item, dict) and item.get('identity') == identity and
+                isinstance(item.get('sha256'), str) and
+                re.fullmatch('[0-9a-f]{64}', item['sha256'])):
+            return item['sha256']
+        return None
+
+    rows = _snapshot_tree(root, None, exclude, installed_links=True, digest_provider=cached_digest)
+    files = {name: {'identity': identity, 'sha256': rows[name]['sha256']}
+             for name, identity in identities.items()}
+    if cache == files:
+        return rows
+    payload = {'root': root, 'files': files}
+    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+    record = {'format': 'emberbsd-installed-inventory-cache', 'version': 1,
+              'payload': payload, 'sha256': hashlib.sha256(encoded).hexdigest()}
+    parent = os.path.dirname(cache_path)
+    temporary = None
+    try:
+        os.makedirs(parent, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix='.inventory-', dir=parent)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(record, stream, sort_keys=True, separators=(',', ':'))
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, cache_path)
+    except OSError:
+        # Cache persistence is optional; an inventory already computed remains valid.
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+    return rows
 
 
 def _snapshot_tree(root, machine, exclude, *, installed_links, digests=None,
