@@ -44,6 +44,7 @@ LIBEDIT_MODULE = 'src/emberbsd_sdk/libedit.py'
 RECIPE_TOOL = 'scripts/prepared-source-current.py'
 EXPORT_TOOL = 'scripts/pkgsrc-export-stage.py'
 EXPORT_NODE = 'ports:pkgsrc-export'
+LIBTOOL_PACKAGES = ('cross/cross-libtool-base', 'devel/libtool-base', 'devel/libtool')
 # The make flags of the tools build in ember/build-kernel.sh, which builds them
 # with the target compiler of the host prefix.
 KERNEL_TOOLS_FLAGS = ('TOOLCHAIN_MISSING=yes', 'MKCROSSGDB=no')
@@ -544,10 +545,13 @@ class _Planner:
                               decision=decision, outputs=outputs)
         return node_id
 
-    def describe(self, names):
-        # One Ports call reads the current recipes of a stage.
-        packages = sorted({self.shared['sources'][name]['package'] for name in names
-                           if name not in self.selected_sources} - set(self.recipes))
+    def describe(self, names, extra=()):
+        # A single query can share the export configuration and patch parsing.
+        _require(set(names) <= set(self.shared['sources']),
+                 'OS needs a source that ember/shared-sources.json does not name: ' +
+                 ' '.join(sorted(set(names) - set(self.shared['sources']))))
+        wanted = {self.shared['sources'][name]['package'] for name in names if name not in self.selected_sources}
+        packages = sorted((wanted | set(extra)) - self.recipes.keys())
         if packages:
             self.recipes.update(self.ports_tool(RECIPE_TOOL, *[word for package in packages
                                                                for word in ('--describe', package)]))
@@ -592,9 +596,6 @@ class _Planner:
 
     def sources(self, names, reason):
         """Add the source nodes of NAMES; return their node ids."""
-        _require(set(names) <= set(self.shared['sources']),
-                 'OS needs a source that ember/shared-sources.json does not name: ' +
-                 ' '.join(sorted(set(names) - set(self.shared['sources']))))
         self.describe(names)
         producers = {name: _producer_paths(self.shared['sources'][name], self.checkouts)
                      for name in sorted(names) if name not in self.selected_sources}
@@ -753,8 +754,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
                      target=dict(name=profile['platform']['target'], **target),
                      mk=profile['os']['mk'], repro_timestamp=os_identity['time'])
 
-    def stage(node_id, identity, traversals, flags, extra, outputs, reason, inputs):
-        needed = planner.required(traversals, flags) if traversals else {}
+    def stage(node_id, identity, needed, flags, extra, outputs, reason, inputs):
         dependencies = [host, toolchain] + planner.sources(
             set(needed) | set(extra),
             lambda name: f'needed by {node_id}' + (f' ({needed[name]})' if name in needed else ''))
@@ -770,13 +770,12 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         # recipe inputs are independent of the selected prepared gettext tree.
         libtool = node_id == 'os:sets' and 'source:EMBER_GETTEXT_SOURCE' in dependencies
         if libtool:
-            inputs = dict(inputs, libtool=planner.ports_tool(RECIPE_TOOL, '--describe', 'cross/cross-libtool-base',
-                          '--describe', 'devel/libtool-base', '--describe', 'devel/libtool'))
+            inputs = dict(inputs, libtool={name: planner.recipes[name] for name in LIBTOOL_PACKAGES})
         node = add(node_id, 'os-stage', identity, dict(inputs, flags=list(flags)), dependencies, outputs, reason)
         return planner.require_export(node) if libtool else node
 
-    tools_stage = stage('os:tools', dict(stage='tools'), prepared_sources.TOOLS_TRAVERSALS,
-                        [*KERNEL_TOOLS_FLAGS, *mk], [], ['tools'], None, os_inputs)
+    tools_flags = [*KERNEL_TOOLS_FLAGS, *mk]
+    tools_needed = planner.required(prepared_sources.TOOLS_TRAVERSALS, tools_flags)
     if profile['os']['sets']:
         from .os_release_builder import KERNEL_CONFIGS, flags_for, release_sets
         names = sorted(name.removesuffix('.tar.xz') for name in release_sets())
@@ -799,7 +798,13 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         sets_inputs = dict(os_inputs, os_commit=os_identity['commit'], git=[*os_inputs['git'],
             *_sdk_files(sdk, SETS_MODULES),
             *_git_paths(ports_identity, 'ports', PORTS_RELEASE_PATHS)])
-        stage('os:sets', dict(stage='sets', sets=profile['os']['sets']), prepared_sources.RELEASE_TRAVERSALS,
+        sets_needed = planner.required(prepared_sources.RELEASE_TRAVERSALS, flags)
+        sources = set(sets_needed) | set(shared['release']['select'])
+        planner.describe(sources | set(tools_needed), LIBTOOL_PACKAGES if 'EMBER_GETTEXT_SOURCE' in sources else ())
+
+    tools_stage = stage('os:tools', dict(stage='tools'), tools_needed, tools_flags, [], ['tools'], None, os_inputs)
+    if profile['os']['sets']:
+        stage('os:sets', dict(stage='sets', sets=profile['os']['sets']), sets_needed,
               flags, shared['release']['select'], [name + '.tar.xz' for name in profile['os']['sets']],
               'profile os.sets', sets_inputs)
 
@@ -817,7 +822,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
             # and modules still need the OS kernel producer.
             identity['provider'] = 'os:sets'
             flags = nodes['os:sets']['inputs']['flags']
-        node = stage('os:kernel:' + config, identity, (), flags, kernel_sources(shared, config),
+        node = stage('os:kernel:' + config, identity, {}, flags, kernel_sources(shared, config),
                      outputs, 'profile os.kernels', inputs)
         if (identity.get('provider') == 'os:sets' and nodes[node]['decision']['action'] == 'build'
                 and nodes['os:sets']['decision']['action'] == 'ready'):

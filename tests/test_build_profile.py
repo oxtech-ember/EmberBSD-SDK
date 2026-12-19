@@ -666,7 +666,12 @@ class BuildProfileTests(ProfileFixture):
         def node():
             return self.nodes(self.plan(profile, selected_sources=selected))['os:sets']
 
-        before = node()
+        with patch.object(build_profile, 'ports_tool', wraps=build_profile.ports_tool) as tool:
+            before = node()
+        descriptions = [call.args for call in tool.call_args_list if call.args[3] == build_profile.RECIPE_TOOL]
+        self.assertEqual(len(descriptions), 1)
+        self.assertIn('devel/byacc', descriptions[0])
+        self.assertIn('cross/cross-libtool-base', descriptions[0])
         self.assertIn(build_profile.EXPORT_NODE, before['dependencies'])
         self.write('ports/pkgsrc/export.conf', 'another export')
         git(self.ports, 'commit', '-qam', 'export')
