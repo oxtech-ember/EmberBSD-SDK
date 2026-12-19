@@ -165,55 +165,62 @@ class LLVMBuilderTests(TemporaryCase):
         builder = SysrootBuilder({})
         builder.paths = {'os': str(self.root / 'os'), 'gettext-source': '/prepared/gettext',
                          'libxml2-source': '/prepared/xml', 'tree-sitter-source': '/prepared/tree-sitter',
-                         'tools': '/build/tools'}
+                         'tools': '/build/tools', 'native-routing': '/build/native-tools',
+                         'destination': '/build/sysroot'}
         builder.target = {'machine': 'evbarm', 'arch': 'aarch64'}
-        builder.environment = {}
+        builder.environment = {'MAKEOBJDIR': '/external/makeobj',
+                              'MAKEOBJDIRPREFIX': '/external/prefix'}
         builder.native = SimpleNamespace(tool=lambda name: '/host/' + name,
                                          compiler={'triplet': 'host-triplet'})
 
         def result(data):
             return SimpleNamespace(stdout=data.encode() if isinstance(data, str) else data)
 
-        queries = [result('/prepared/xml\n'), result('/prepared/tree-sitter\n')]
-        gettext = result('/prepared/gettext\n'
-                         'PKG_CONFIG=/host/pkg-config EMBER_GETTEXT_PLAIN_STYLE=yes\n'
-                         '/obj/gnu-build/.libs/libxml2.a /obj/libtree-sitter.a '
-                         '/obj/tree-sitter-uninstalled.pc\n')
+        lines = ['/prepared/gettext',
+                 'PKG_CONFIG=/host/pkg-config MSGFMT=/host/msgfmt XGETTEXT=/host/xgettext '
+                 'MSGMERGE=/host/msgmerge EMBER_GETTEXT_PLAIN_STYLE=yes '
+                 'PKG_CONFIG_SYSROOT_DIR=/build/sysroot '
+                 'PKG_CONFIG_LIBDIR=/external/tree:/build/sysroot/usr/lib/pkgconfig:'
+                 '/build/sysroot/usr/share/pkgconfig EMBER_SELECTED_OD=/host/od '
+                 'PATH=/build/tools/gettext-libtool/current/target-tools/bin:/build/native-tools',
+                 '/external/xml/gnu-build/.libs/libxml2.a /external/tree/libtree-sitter.a '
+                 '/external/tree/tree-sitter-uninstalled.pc',
+                 '/external/xml', '/prepared/xml', '/external/tree', '/prepared/tree-sitter']
+        gettext = result('\n'.join(lines) + '\n')
         with patch('emberbsd_sdk.sysroot_builder.process.capture',
-                   side_effect=[*queries, gettext]) as run:
+                   return_value=gettext) as run:
             builder.require_gettext_source_support()
-        tree_query = run.call_args_list[1].args[0]
-        self.assertIn('-C', tree_query)
-        self.assertEqual(tree_query[tree_query.index('-C') + 1],
-                         str(self.root / 'os/external/mit/tree-sitter/lib'))
-        self.assertEqual(tree_query[-2:], ['-V', '${EMBER_TREE_SITTER_SOURCE}'])
-        gettext_query = run.call_args_list[2].args[0]
-        self.assertEqual(gettext_query[-6:], ['-V', '${GNU_SOURCE}', '-V', '${GNU_CONFIGURE_ENV}',
-                                              '-V', '${GNU_CONFIGURE_DEPENDENCY}'])
+        self.assertEqual(run.call_count, 1)
+        gettext_query = run.call_args.args[0]
+        self.assertIn('MAKEOBJDIR=/external/makeobj', gettext_query)
+        self.assertIn('MAKEOBJDIRPREFIX=/external/prefix', gettext_query)
+        self.assertEqual(gettext_query[-14:], ['-V', '${GNU_SOURCE}', '-V', '${GNU_CONFIGURE_ENV}',
+                                               '-V', '${GNU_CONFIGURE_DEPENDENCY}',
+                                               '-V', '${GETTEXT_XML_OBJDIR}', '-V', '${GETTEXT_XML_SOURCE}',
+                                               '-V', '${GETTEXT_TREE_SITTER_OBJDIR}',
+                                               '-V', '${GETTEXT_TREE_SITTER_SOURCE}'])
 
-        invalid_responses = {
-            'missing tree-sitter producer': [result('/prepared/xml\n'), result('/other/tree-sitter\n'), gettext],
-            'missing libxml2 dependency': [*queries, result('/prepared/gettext\n'
-                'PKG_CONFIG=/host/pkg-config EMBER_GETTEXT_PLAIN_STYLE=yes\n'
-                '/obj/libtree-sitter.a /obj/tree-sitter-uninstalled.pc\n')],
-            'missing tree-sitter archive': [*queries, result('/prepared/gettext\n'
-                'PKG_CONFIG=/host/pkg-config EMBER_GETTEXT_PLAIN_STYLE=yes\n'
-                '/obj/gnu-build/.libs/libxml2.a /obj/tree-sitter-uninstalled.pc\n')],
-            'missing tree-sitter pkg-config metadata': [*queries, result('/prepared/gettext\n'
-                'PKG_CONFIG=/host/pkg-config EMBER_GETTEXT_PLAIN_STYLE=yes\n'
-                '/obj/gnu-build/.libs/libxml2.a /obj/libtree-sitter.a\n')],
-            'missing selected pkg-config': [*queries, result('/prepared/gettext\n'
-                'EMBER_GETTEXT_PLAIN_STYLE=yes\n'
-                '/obj/gnu-build/.libs/libxml2.a /obj/libtree-sitter.a '
-                '/obj/tree-sitter-uninstalled.pc\n')],
-            'plain-style mismatch': [*queries, result('/prepared/gettext\n'
-                'PKG_CONFIG=/host/pkg-config\n'
-                '/obj/gnu-build/.libs/libxml2.a /obj/libtree-sitter.a '
-                '/obj/tree-sitter-uninstalled.pc\n')],
+        invalid = {
+            'missing libxml2 source': (4, '/other/xml'),
+            'missing tree-sitter source': (6, '/other/tree-sitter'),
+            'missing libxml2 dependency': (2, '/external/tree/libtree-sitter.a '
+                '/external/tree/tree-sitter-uninstalled.pc'),
+            'missing tree-sitter archive': (2, '/external/xml/gnu-build/.libs/libxml2.a '
+                '/external/tree/tree-sitter-uninstalled.pc'),
+            'wrong object directory': (2, '/stale/gnu-build/.libs/libxml2.a '
+                '/external/tree/libtree-sitter.a /external/tree/tree-sitter-uninstalled.pc'),
+            'missing tree-sitter pkg-config metadata': (2, '/external/xml/gnu-build/.libs/libxml2.a '
+                '/external/tree/libtree-sitter.a'),
+            'missing selected pkg-config': (1, lines[1].replace('PKG_CONFIG=/host/pkg-config ', '')),
+            'plain-style mismatch': (1, lines[1].replace('EMBER_GETTEXT_PLAIN_STYLE=yes ', '')),
+            'wrong selected target tools': (1, lines[1].replace('MSGFMT=/host/msgfmt', 'MSGFMT=/other/msgfmt')),
         }
-        for name, responses in invalid_responses.items():
+        for name, (index, value) in invalid.items():
+            bad = lines.copy()
+            bad[index] = value
+            response = result('\n'.join(bad) + '\n')
             with self.subTest(failure=name), \
-                 patch('emberbsd_sdk.sysroot_builder.process.capture', side_effect=responses):
+                 patch('emberbsd_sdk.sysroot_builder.process.capture', return_value=response):
                 with self.assertRaisesRegex(SDKError, 'does not support'):
                     builder.require_gettext_source_support()
 

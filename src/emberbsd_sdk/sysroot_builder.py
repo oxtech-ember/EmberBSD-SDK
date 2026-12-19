@@ -1441,6 +1441,7 @@ class SysrootBuilder:
         root = self.paths['os']
         env = dict(self.environment)
         env.pop('EMBER_NATIVE_TOOLS', None)
+        target_tools = os.path.join(self.paths['tools'], 'gettext-libtool/current/target-tools')
         # Recursive producer queries must use the same selected OS make rules.
         env['MAKESYSPATH'] = os.path.join(root, 'share/mk')
         common = [self.native.tool('make'), '-r', '-m', os.path.join(root, 'share/mk'),
@@ -1453,26 +1454,48 @@ class SysrootBuilder:
                   'HOST_GMAKE=' + self.native.tool('gmake'), 'HOST_SH=' + self.native.tool('sh'),
                   'HOST_OD=' + self.native.tool('od'),
                   'HOST_PKG_CONFIG=' + self.native.tool('pkg-config'),
+                  'HOST_MSGFMT=' + self.native.tool('msgfmt'),
+                  'HOST_XGETTEXT=' + self.native.tool('xgettext'),
+                  'HOST_MSGMERGE=' + self.native.tool('msgmerge'),
+                  'EMBER_TARGET_TOOL_DIR=' + target_tools,
+                  'EMBER_NATIVE_TOOLS=' + self.paths['native-routing'],
+                  'DESTDIR=' + self.paths['destination'],
                   'EMBER_HOST_GNU_TRIPLE=' + self.native.compiler['triplet']]
+        for name in ('MAKEOBJDIR', 'MAKEOBJDIRPREFIX'):
+            if name in env:
+                common.append(name + '=' + env[name])
         try:
-            xml = process.capture([*common, '-C', os.path.join(root, 'external/bsd/libxml2/gnu'),
-                                   '-V', '${GNU_SOURCE}'], env=env).stdout.decode('utf-8').strip()
-            tree_sitter = process.capture([*common, '-C', os.path.join(root, 'external/mit/tree-sitter/lib'),
-                                          '-V', '${EMBER_TREE_SITTER_SOURCE}'], env=env).stdout.decode('utf-8').strip()
             output = process.capture([*common, '-C', os.path.join(root, 'external/gpl2/gettext/gnu'),
                                       '-V', '${GNU_SOURCE}', '-V', '${GNU_CONFIGURE_ENV}',
-                                      '-V', '${GNU_CONFIGURE_DEPENDENCY}'], env=env).stdout.decode('utf-8').splitlines()
+                                      '-V', '${GNU_CONFIGURE_DEPENDENCY}',
+                                      '-V', '${GETTEXT_XML_OBJDIR}', '-V', '${GETTEXT_XML_SOURCE}',
+                                      '-V', '${GETTEXT_TREE_SITTER_OBJDIR}',
+                                      '-V', '${GETTEXT_TREE_SITTER_SOURCE}'], env=env).stdout.decode('utf-8').splitlines()
         except (SDKError, UnicodeError) as exc:
             raise SDKError('selected OS cannot resolve the common gettext, libxml2, and tree-sitter producers') from exc
-        dependencies = output[2].split() if len(output) == 3 else []
-        if (xml != self.paths['libxml2-source'] or
-                tree_sitter != self.paths['tree-sitter-source'] or len(output) != 3 or
-                output[0] != self.paths['gettext-source'] or
-                'EMBER_GETTEXT_PLAIN_STYLE=yes' not in output[1] or
-                not dependencies or not dependencies[0].endswith('/gnu-build/.libs/libxml2.a') or
-                not any(item.endswith('/libtree-sitter.a') for item in dependencies) or
-                not any(item.endswith('/tree-sitter-uninstalled.pc') for item in dependencies) or
-                'PKG_CONFIG=' + self.native.tool('pkg-config') not in output[1]):
+        if len(output) != 7:
+            raise SDKError('selected OS does not support the common gettext, libxml2, and tree-sitter producers')
+        gettext, config, archives, xml_obj, xml, tree_obj, tree = output
+        expected = [os.path.join(xml_obj, 'gnu-build/.libs/libxml2.a'),
+                    os.path.join(tree_obj, 'libtree-sitter.a'),
+                    os.path.join(tree_obj, 'tree-sitter-uninstalled.pc')]
+        dest = self.paths['destination']
+        metadata = ':'.join((tree_obj, dest + '/usr/lib/pkgconfig', dest + '/usr/share/pkgconfig'))
+        try:
+            flags = shlex.split(config)
+        except ValueError as exc:
+            raise SDKError('invalid gettext configure environment') from exc
+        if (not os.path.isabs(xml_obj) or not os.path.isabs(tree_obj) or
+                gettext != self.paths['gettext-source'] or xml != self.paths['libxml2-source'] or
+                tree != self.paths['tree-sitter-source'] or archives.split() != expected or
+                'EMBER_GETTEXT_PLAIN_STYLE=yes' not in flags or
+                'PKG_CONFIG_SYSROOT_DIR=' + dest not in flags or
+                'PKG_CONFIG_LIBDIR=' + metadata not in flags or
+                any(name + '=' + self.native.tool(role) not in flags
+                    for name, role in (('PKG_CONFIG', 'pkg-config'), ('MSGFMT', 'msgfmt'),
+                                       ('XGETTEXT', 'xgettext'), ('MSGMERGE', 'msgmerge'),
+                                       ('EMBER_SELECTED_OD', 'od'))) or
+                target_tools + '/bin:' + self.paths['native-routing'] not in config):
             raise SDKError('selected OS does not support the common gettext, libxml2, and tree-sitter producers')
 
     def require_ntp_source_support(self):
