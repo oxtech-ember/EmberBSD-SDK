@@ -124,6 +124,18 @@ def bootstrap_update(before, after):
         return None
 
 
+def full_payload(manifest):
+    """Compare verified runtime outputs independently of the producing OS tree."""
+    return {key: (dict(files=value['files']) if key in ('recipe', 'bootstrap') else value)
+            for key, value in manifest.items() if key != 'base'}
+
+
+def same_compiler_inputs(old, new):
+    """Retain a completed compiler only if the target headers also match."""
+    return (full_payload(old) == full_payload(new) and
+            not _changed_base_headers(old['base'], new['base']))
+
+
 def unchanged_full_update(before, after):
     """Rebind identical full runtime outputs after rebuilding their foundation.
 
@@ -148,10 +160,7 @@ def unchanged_full_update(before, after):
             expected = (manifest['artifacts']['builtins'], manifest['artifacts']['libunwind']['static'])
             if set(bootstrap) != set(expected):
                 return None
-        def comparable(manifest):
-            return {key: (dict(files=value['files']) if key in ('recipe', 'bootstrap') else value)
-                    for key, value in manifest.items() if key != 'base'}
-        if comparable(old) != comparable(new):
+        if full_payload(old) != full_payload(new):
             return None
         if ({key: value for key, value in before['runtime'].items() if key != 'manifest'} !=
                 {key: value for key, value in after['runtime'].items() if key != 'manifest'}):

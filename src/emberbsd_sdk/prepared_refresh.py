@@ -190,6 +190,11 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
         # A source with no installed headers or linked libraries affects only
         # its declared producers and consumers; no global object scan is needed.
         walk = os.walk(obj, followlinks=False, onerror=walk_error) if scan_consumers and (headers or linked) else ()
+        # Match all header prefixes in one search per dependency file. A
+        # bootstrap change can affect hundreds of headers in the same tree.
+        header_pattern = (re.compile(b'|'.join(re.escape(('/' + h).encode()) for h in sorted(headers)))
+                          if headers and scan_consumers else None)
+        library_names = tuple(name.encode() for name in linked)
         for directory, subdirs, files in walk:
             base = Path(directory)
             subdirs[:] = [name for name in subdirs if base / name not in nested_prune]
@@ -233,19 +238,19 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
                         members = archive_members(path)
                         if any('/' in member or not (base / member).is_file() for member in members):
                             dirs.add(base.relative_to(obj).as_posix())
-                elif not path.is_symlink() and path.is_file():
+                elif library_names and not path.is_symlink() and path.is_file():
                     with path.open('rb') as stream:
                         magic = stream.read(4)
                         if magic == b'\x7fELF':
                             data = magic + stream.read()
-                            if any(name.encode() in data for name in linked):
+                            if any(library in data for library in library_names):
                                 dirs.add(base.relative_to(obj).as_posix())
                 if name.endswith('.d'):
 
                     if path.is_symlink():
                         raise ValueError('symlink dependency file')
                     data = path.read_bytes()
-                    if b':' not in data or any(('/' + prefix).encode() in data for prefix in headers):
+                    if b':' not in data or (header_pattern and header_pattern.search(data)):
                         dirs.add(base.relative_to(obj).as_posix())
                 elif path.suffix in ('.o', '.pico', '.po', '.go', '.ln') and not path.with_suffix('.d').exists() and not Path(str(path) + '.d').exists():
                     relpath = PurePosixPath(rel)

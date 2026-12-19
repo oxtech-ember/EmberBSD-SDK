@@ -366,6 +366,23 @@ class PreparedRefreshTests(unittest.TestCase):
         self.assertEqual(prepared_refresh.plan(self.os, self.obj, {'libcbor'}, lambda p: []),
                          ['external/cbor', 'external/fido', 'other/consumer', 'unknown/generated'])
 
+    def test_header_only_refresh_reads_dependencies_without_opening_objects(self):
+        from unittest.mock import patch
+        root = self.obj / 'other/consumer'
+        obj = root / 'test.o'
+        obj.write_bytes(b'\x7fELFpayload')
+        original = Path.open
+        def checked(path, *args, **kwargs):
+            self.assertNotEqual(path, obj)
+            return original(path, *args, **kwargs)
+        headers = ('usr/include/a.h', 'usr/include/c++/')
+        with patch.object(Path, 'open', checked):
+            for dep, expect in (('axh', []), ('a.h', ['other/consumer']),
+                                ('c++/v1/string', ['other/consumer'])):
+                (root / 'test.d').write_text('test.o: /old/usr/include/' + dep + '\n')
+                self.assertEqual(prepared_refresh.plan(self.os, self.obj, set(),
+                                                       extra_headers=headers), expect)
+
     def test_linked_and_uncovered_archive_are_cleaned(self):
         (self.obj / 'other/consumer/libx.so.1').write_bytes(b'\x7fELF....libcbor.so.1\0')
         (self.obj / 'unknown/generated/libx.a').write_bytes(b'archive')

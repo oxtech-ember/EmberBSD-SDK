@@ -5,9 +5,13 @@
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
 import stat
+import sys
+import time
 
-from . import inventory, jsonio, llvm_runtime, llvm_stage_inputs, paths, prepared_sources, process, workspace
+from . import inventory, jsonio, llvm_runtime, llvm_stage_inputs, paths, prepared_sources, process, runtime_refresh, workspace
 from .errors import SDKError
 from .elf import read_archive, read_elf_header
 from .sysroot_builder import SysrootBuilder, apply_os_make_options
@@ -86,6 +90,8 @@ class LLVMPhaseBuilder(SysrootBuilder):
     def prepared_source_traversals(self):
         if self.llvm_phase == 'headers':
             return prepared_sources.TOOLS_TRAVERSALS + prepared_sources.BOOTSTRAP_HEADERS_TRAVERSALS
+        if self.options.get('llvm-link-base'):
+            return prepared_sources.TOOLS_TRAVERSALS + prepared_sources.LLVM_LINK_TRAVERSALS
         if self.options.get('c-foundation'):
             return prepared_sources.TOOLS_TRAVERSALS + prepared_sources.C_FOUNDATION_TRAVERSALS
         return super().prepared_source_traversals()
@@ -96,12 +102,15 @@ class LLVMPhaseBuilder(SysrootBuilder):
                       scope='llvm-' + self.llvm_phase)
         result.pop('copy', None)
         operations = list(self.os_build_operations)
-        if self.llvm_phase == 'headers':
-            operations = (['tools'] if not self.coordinator_tools_ready else []) + ['bootstrap-headers']
-            self.build_command = self.build_command[:-len(self.os_build_operations)] + operations
-            self.phase_commands = [self.build_command]
+        target = None
+        if self.options.get('llvm-link-base'):
+            target = 'bootstrap-llvm-headers' if self.llvm_phase == 'headers' else 'bootstrap-llvm'
+        elif self.llvm_phase == 'headers':
+            target = 'bootstrap-headers'
         elif self.options.get('c-foundation'):
-            operations = (['tools'] if not self.coordinator_tools_ready else []) + ['bootstrap-c']
+            target = 'bootstrap-c'
+        if target:
+            operations = (['tools'] if not self.coordinator_tools_ready else []) + [target]
             self.build_command = self.build_command[:-len(self.os_build_operations)] + operations
             self.phase_commands = [self.build_command]
         else:
@@ -119,7 +128,13 @@ class LLVMPhaseBuilder(SysrootBuilder):
         if self.llvm_phase == 'base':
             if self.verify_runtime(base=self.paths['destination']) != self.runtime_record:
                 raise SDKError('bootstrap LLVM runtime changed during OS base build')
-            if not self.options.get('c-foundation'):
+            if self.options.get('llvm-link-base'):
+                for name in ('libc', 'libm', 'libpthread', 'librt'):
+                    for suffix in ('.so', '.a'):
+                        name_in_base = os.path.join(self.paths['destination'], 'usr/lib', name + suffix)
+                        if not os.path.isfile(name_in_base):
+                            raise SDKError('missing LLVM link input: ' + name + suffix)
+            elif not self.options.get('c-foundation'):
                 return super().inspect_payload()
             root = self.paths['destination']
             abi = dict(riscv32_soft_float=self.options.get('target') == 'riscv32',
@@ -172,7 +187,8 @@ class LLVMPhaseBuilder(SysrootBuilder):
         directories = self.stage_inputs['directories']
         if (self.stage_inputs['os_commit'] != built or
                 llvm_stage_inputs.selected_inputs_changed(
-                    self.git, root, built, current, directories, self.stage_inputs.get('private_headers', ()))):
+                    self.git, root, built, current, directories, self.stage_inputs.get('private_headers', ()),
+                    link_base=self.stage_inputs.get('link_base', False))):
             raise SDKError('LLVM stage OS inputs changed; build a new stage with compatible objects')
 
 
@@ -200,6 +216,10 @@ class LLVMCoordinator:
         # inputs, so an OS change selects a new stage instead of refusing the old one.
         self.keyed = 'llvm-stages' not in self.options
         cohort = 'llvm-c-foundation' if self.options.get('c-foundation') else 'llvm-bootstrap'
+        self.link_base = (self.keyed and not self.options.get('c-foundation') and
+                          getattr(builder_type, 'LLVM_LINK_BASE', False) is True)
+        if self.link_base:
+            cohort = 'llvm-link'
         if self.options.get('no-jemalloc'):
             cohort += '-phkmalloc'
             self.work = os.path.join(self.work, 'phkmalloc')
@@ -224,6 +244,9 @@ class LLVMCoordinator:
                                   'tools': self.tools}
         options.pop('llvm-runtime-stage', None)
         if phase != 'final':
+            if self.link_base:
+                options['llvm-link-base'] = True
+                options['objects'] = os.path.join(self.object_root, 'link-' + phase)
             options.pop('update-stage', None)
             options['base-cxx'] = False
         if phase == 'base':
@@ -291,7 +314,9 @@ class LLVMCoordinator:
             headers.require_prepared_sources(headers.flags, prepared_sources.TOOLS_TRAVERSALS +
                                              prepared_sources.C_FOUNDATION_TRAVERSALS)
             return
-        headers.require_prepared_sources(headers.flags, SysrootBuilder.prepared_source_profile(self.options)[1])
+        base = (prepared_sources.TOOLS_TRAVERSALS + prepared_sources.LLVM_LINK_TRAVERSALS
+                if self.link_base else SysrootBuilder.prepared_source_profile(self.options)[1])
+        headers.require_prepared_sources(headers.flags, base)
         flags, traversals = self.builder_type.prepared_source_profile(self.options)
         final_cxx = ['MKCXX=yes', 'MKLIBCXX=' + ('yes' if self.options.get('base-cxx', False) else 'no')]
         replaced = {flag.split('=', 1)[0] for flag in [*SysrootBuilder.FLAGS, *flags, *final_cxx]}
@@ -312,6 +337,8 @@ class LLVMCoordinator:
                         libedit=selected.libedit_record, libedit_source=selected.paths['libedit-source'],
                         os_tree=selected.git(source['path'], 'rev-parse', source['commit'] + '^{tree}'),
                         llvm_source=selected.llvm_source_record, compiler=selected.compiler_record)
+        if self.link_base:
+            material['scope'] = 'llvm-link'
         encoded = json.dumps(material, sort_keys=True, separators=(',', ':')).encode('utf-8')
         return 'os-' + hashlib.sha256(encoded).hexdigest()[:20]
 
@@ -340,11 +367,11 @@ class LLVMCoordinator:
             if paths.entry(record) is None:
                 continue
             record = llvm_stage_inputs.read_record(record)
-            if record['target'] != self.options['target']:
+            if record['target'] != self.options['target'] or record.get('link_base', False) != self.link_base:
                 continue
             if llvm_stage_inputs.selected_inputs_changed(
                     selected.git, source['path'], record['os_commit'], source['commit'],
-                    record['directories'], record.get('private_headers', ())):
+                    record['directories'], record.get('private_headers', ()), link_base=self.link_base):
                 continue
             if llvm_stage_inputs.stage_key(
                     self.options['target'], selected.llvm_source_record, selected.compiler_record,
@@ -357,7 +384,8 @@ class LLVMCoordinator:
         """Write the stage set's input record once both OS phases completed."""
         if self.stage_inputs is not None:
             return
-        record = llvm_stage_inputs.make_record(receipts, self.headers.git, self.options['target'])
+        record = llvm_stage_inputs.make_record(receipts, self.headers.git, self.options['target'],
+                                                link_base=self.link_base)
         llvm_stage_inputs.write_record(os.path.join(self.stage_root, llvm_stage_inputs.RECORD), record)
         self.stage_inputs = record
 
@@ -411,6 +439,64 @@ class LLVMCoordinator:
             base=base, content=False, **recipe_check)
         if record != expected:
             raise SDKError('LLVM runtime producer and shared validator disagree')
+        return record
+
+    def compiler_inputs(self, full):
+        # GNU Makefiles and libtool contain real compiler paths. When a rebuilt
+        # C library leaves the runtime and all headers unchanged, use the
+        # previous complete, measured pair. Never rewrite a stage manifest.
+        current = self.runtime_root, self.stage_root
+        if not self.link_base:
+            return current
+        context = Path(self.options['objects'], SysrootBuilder.CONTEXT)
+        if not context.is_file() or context.is_symlink():
+            return current
+        try:
+            signature = jsonio.read_json(str(context))['signature']
+            prefix = Path(signature['runtime_prefix'])
+            selected = Path(self.runtime_root, 'full-stage', full['prefix'])
+            if prefix == selected:
+                return current
+            key = prefix.relative_to(self.work).parts[0]
+            if not re.fullmatch(r'os-[0-9a-f]{20}', key):
+                return current
+            root = Path(self.work, key)
+            foundation = Path(self.stage_root).parent / key
+            stage = root / 'full-stage'
+            if (prefix != stage / full['prefix'] or
+                    any(p.resolve(strict=True) != p for p in
+                        (stage, root / 'bootstrap-stage', foundation / 'base'))):
+                return current
+            old = signature['runtime']['manifest']
+            if not runtime_refresh.same_compiler_inputs(old, full):
+                return current
+            target = self.options['target']
+            measured = llvm_runtime.validate_stage(str(stage), target=target,
+                required_components=llvm_runtime.FULL_COMPONENTS)
+            if old != measured:
+                return current
+            llvm_runtime.validate_bootstrap_pair(str(root / 'bootstrap-stage'), measured, target=target)
+            # The final builder checks the selected base, source history,
+            # compiler and recipe again under the usual context locks.
+            return str(root), str(foundation)
+        except (SDKError, KeyError, IndexError, ValueError, TypeError, OSError, RuntimeError):
+            return current
+
+    def timed_stage(self, name, function, *args):
+        if not self.link_base:
+            return function(*args)
+        if name in ('headers', 'base'):
+            marker = os.path.join(self.stage_root, name, SysrootBuilder.RECEIPT)
+        else:
+            marker = os.path.join(self.runtime_root, name + '-stage', llvm_runtime.MANIFEST)
+        before = paths.entry(marker)
+        started = time.monotonic()
+        result = function(*args)
+        after = paths.entry(marker)
+        reused = (before and after and paths.stable_identity(before) == paths.stable_identity(after))
+        action = 'reuse' if reused else 'build'
+        print(f'LLVM {name} ({action}) {time.monotonic() - started:.2f}s', file=sys.stderr, flush=True)
+        return result
 
     def run(self):
         self.prepare()
@@ -432,13 +518,13 @@ class LLVMCoordinator:
             headers_builder = LLVMPhaseBuilder(self.stage_options('headers'), 'headers', receipts=self.receipts,
                                                resume=self.resume, stage_inputs=self.stage_inputs)
             headers_builder.coordinator_tools_ready = tools_ready
-            headers = headers_builder.run()
+            headers = self.timed_stage('headers', headers_builder.run)
             tools_ready = tools_ready or headers_builder.tools_built_this_run
-            self.runtime('bootstrap', os.path.join(self.stage_root, 'headers'))
+            self.timed_stage('bootstrap', self.runtime, 'bootstrap', os.path.join(self.stage_root, 'headers'))
             base_builder = LLVMPhaseBuilder(self.stage_options('base'), 'base', receipts=self.receipts,
                                             resume=self.resume, stage_inputs=self.stage_inputs)
             base_builder.coordinator_tools_ready = tools_ready
-            base = base_builder.run()
+            base = self.timed_stage('base', base_builder.run)
             tools_ready = tools_ready or base_builder.tools_built_this_run
             self.record_inputs(dict(headers=headers, base=base))
             if self.options.get('c-foundation'):
@@ -446,10 +532,11 @@ class LLVMCoordinator:
                             scope='c-foundation', target=self.options['target'],
                             target_execution='not-run', headers=headers, base=base,
                             bootstrap_runtime=os.path.join(self.runtime_root, 'bootstrap-stage'))
-            self.runtime('full', os.path.join(self.stage_root, 'base'))
-            final_options = self.options | {'llvm-runtime-stage': os.path.join(self.runtime_root, 'full-stage'),
-                                            'llvm-runtime-base': os.path.join(self.stage_root, 'base'),
-                                            'llvm-bootstrap-stage': os.path.join(self.runtime_root, 'bootstrap-stage'),
+            full = self.timed_stage('full', self.runtime, 'full', os.path.join(self.stage_root, 'base'))
+            runtime, foundation = self.compiler_inputs(full)
+            final_options = self.options | {'llvm-runtime-stage': os.path.join(runtime, 'full-stage'),
+                                            'llvm-runtime-base': os.path.join(foundation, 'base'),
+                                            'llvm-bootstrap-stage': os.path.join(runtime, 'bootstrap-stage'),
                                             'tools': self.tools}
             final = self.builder_type(final_options, receipts=self.receipts)
             final.coordinator_tools_ready = tools_ready

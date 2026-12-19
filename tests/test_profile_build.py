@@ -319,6 +319,10 @@ class NinjaClientTests(ProfileFixture):
 class ProfileBuildTests(ProfileFixture):
     def setUp(self):
         super().setUp()
+        # The synthetic producers must not wait for a real OS build to finish.
+        directory = mock.patch('emberbsd_sdk.link_slots.directory', return_value=str(self.root))
+        directory.start()
+        self.addCleanup(directory.stop)
         for path, text in (('scripts/source-inputs/byacc/source.py', "PACKAGE = 'devel/byacc'\n" + PRODUCER),
                            ('scripts/source-inputs/heimdal/source.py', "PACKAGE = 'security/heimdal'\n" + PRODUCER)):
             self.write('ports/' + path, text)

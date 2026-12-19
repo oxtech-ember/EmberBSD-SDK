@@ -41,6 +41,8 @@ BOOTSTRAP_HEADERS_TRAVERSALS = (('etc/mtree', frozenset(('obj',))),) + tuple(
     for part in ('include', 'sys', 'lib/libpthread', 'lib/libedit', 'lib/libossaudio'))
 C_FOUNDATION_TRAVERSALS = BOOTSTRAP_HEADERS_TRAVERSALS + (
     ('lib/csu', BUILD_TARGETS | {'obj'}), ('lib/libc', BUILD_TARGETS | {'obj'}))
+LLVM_LINK_TRAVERSALS = C_FOUNDATION_TRAVERSALS + tuple(
+    (part, BUILD_TARGETS | {'obj'}) for part in ('lib/libm', 'lib/libpthread', 'lib/librt'))
 # build.sh libs: "make includes" from the top, then "make do-lib", which is
 # "build_install" (dependall, install) in lib.
 LIBS_TRAVERSALS = (('.', frozenset(('includes',))), ('lib', BUILD_TARGETS))

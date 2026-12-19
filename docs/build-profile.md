@@ -123,7 +123,10 @@ the node count of each decision and one line for each node to build, with
 the reason.
 
 `profile-build` prints elapsed time for planning and for each executed
-node. Parallel node times overlap. Compare elapsed time on the same profile,
+node. For Clang sets it also reports [LLVM stages](llvm-runtime-build.md)
+and OS commands. A reused stage still takes time to check. Each command
+receipt includes `elapsed_seconds`. Parallel node times overlap.
+Compare elapsed time on the same profile,
 workspace and inputs. On a large checkout, also measure `git status`.
 The planner groups source producers by repository and looks up each Git
 object once per plan. Git can refresh its index metadata during status.

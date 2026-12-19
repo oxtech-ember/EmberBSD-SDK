@@ -787,6 +787,66 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         self.assertEqual(result['scope'], 'c-foundation')
         self.assertEqual(result['target_execution'], 'not-run')
 
+    def test_profile_preserves_compiler_paths_only_for_a_verified_pair(self):
+        class Release(OSReleaseBuilder):
+            LLVM_LINK_BASE = True
+        import shutil
+        work = self.root / 'runtime'
+        objects = self.root / 'objects'
+        options = {'sdk': str(self.root), 'runtime-work': str(work), 'objects': str(objects),
+                   'target': 'aarch64'}
+        coordinator = LLVMCoordinator(options, Release)
+        stages = Path(coordinator.stage_root)
+        key = 'os-' + '1' * 20
+        old = work / key
+        current = 'os-' + '2' * 20
+        coordinator.runtime_root = str(work / current)
+        coordinator.stage_root = str(stages / current)
+        fresh = coordinator.runtime_root, coordinator.stage_root
+        (stages / key / 'base').mkdir(parents=True)
+        fixture = runtime_tests.LLVMRuntimeTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.static_unwind()
+        bootstrap = old / 'bootstrap-stage'
+        shutil.copytree(fixture.stage, bootstrap)
+        fixture.record['bootstrap'] = dict(
+            manifest_sha256=inventory.sha256_file(bootstrap / 'runtime.json'),
+            files=dict(fixture.record['files']))
+        fixture.full()
+        stage = old / 'full-stage'
+        shutil.copytree(fixture.stage, stage, symlinks=True)
+        signature = dict(runtime_prefix=str(stage / fixture.record['prefix']),
+                         runtime=dict(manifest=fixture.record))
+        write(objects / SysrootBuilder.CONTEXT, json.dumps(dict(signature=signature)))
+        full = copy.deepcopy(fixture.record)
+        full['base']['os_revision'] = 'a' * 40
+        full['base']['files']['usr/lib/libc.a'] = 'c' * 64
+        self.assertEqual(coordinator.compiler_inputs(full), (str(old), str(stages / key)))
+        full['base']['files']['usr/include/stdint.h'] = '1' * 64
+        self.assertEqual(coordinator.compiler_inputs(full), fresh)
+        full = copy.deepcopy(fixture.record)
+        (bootstrap / fixture.builtins).write_bytes(b'corrupt')
+        self.assertEqual(coordinator.compiler_inputs(full), fresh)
+
+    def test_profile_base_builds_only_the_runtime_link_inputs(self):
+        class Release(OSReleaseBuilder):
+            LLVM_LINK_BASE = True
+        opts = {'sdk': '/sdk', 'runtime-work': '/sdk/obj/runtime', 'target': 'aarch64'}
+        slim = LLVMCoordinator(opts, Release)
+        normal = LLVMCoordinator(opts, OSReleaseBuilder)
+        for phase in ('headers', 'base'):
+            self.assertTrue(slim.stage_options(phase)['llvm-link-base'])
+            self.assertNotEqual(slim.stage_options(phase)['objects'], normal.stage_options(phase)['objects'])
+        self.assertNotIn('llvm-link-base', slim.stage_options('final'))
+        self.assertNotEqual(slim.stage_root, normal.stage_root)
+        builder, _, _ = self.bootstrap_base()
+        builder.options['llvm-link-base'] = True
+        plan = builder.preflight()['plan']
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0][-2:], ['tools', 'bootstrap-llvm'])
+        self.assertNotIn('MKPIC=no', plan[0])
+
     def test_c_foundation_base_uses_native_static_operation(self):
         builder, _, _ = self.bootstrap_base()
         builder.options['c-foundation'] = True
@@ -1120,9 +1180,9 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         write(stages / 'a-match' / llvm_stage_inputs.RECORD, json.dumps(good))
         write(stages / 'z-other' / llvm_stage_inputs.RECORD, json.dumps(bad))
         write(stages / '.DS_Store', 'Finder metadata')
-        coordinator = LLVMCoordinator.__new__(LLVMCoordinator)
+        options = {'sdk': str(self.root), 'runtime-work': str(self.root / 'runtime'), 'target': 'aarch64'}
+        coordinator = LLVMCoordinator(options, SysrootBuilder)
         coordinator.stage_root = str(stages)
-        coordinator.options = {'target': 'aarch64'}
         selected = type('Selected', (), {
             'sources': {'os': {'path': str(source), 'commit': commit_id}}, 'git': git,
             'llvm_source_record': llvm_source, 'compiler_record': compiler,
@@ -1152,9 +1212,9 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         stages = self.root / 'stages-symlink'
         write(stages / 'outside' / llvm_stage_inputs.RECORD, json.dumps(record))
         (stages / 'a-escape').symlink_to(stages / 'outside', target_is_directory=True)
-        coordinator = LLVMCoordinator.__new__(LLVMCoordinator)
+        options = {'sdk': str(self.root), 'runtime-work': str(self.root / 'runtime'), 'target': 'aarch64'}
+        coordinator = LLVMCoordinator(options, SysrootBuilder)
         coordinator.stage_root = str(stages)
-        coordinator.options = {'target': 'aarch64'}
         selected = type('Selected', (), {
             'sources': {'os': {'path': str(source), 'commit': commit_id}}, 'git': git,
             'llvm_source_record': llvm_source, 'compiler_record': compiler,
@@ -1171,9 +1231,9 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         commit_id = git(source, 'rev-parse', 'HEAD')
         stages = self.root / 'stages-malformed'
         write(stages / 'real-stage' / llvm_stage_inputs.RECORD, '{}')
-        coordinator = LLVMCoordinator.__new__(LLVMCoordinator)
+        options = {'sdk': str(self.root), 'runtime-work': str(self.root / 'runtime'), 'target': 'aarch64'}
+        coordinator = LLVMCoordinator(options, SysrootBuilder)
         coordinator.stage_root = str(stages)
-        coordinator.options = {'target': 'aarch64'}
         selected = type('Selected', (), {
             'sources': {'os': {'path': str(source), 'commit': commit_id}}, 'git': git,
             'llvm_source_record': {'tree': 'a' * 64}, 'compiler_record': {'version': '1'},

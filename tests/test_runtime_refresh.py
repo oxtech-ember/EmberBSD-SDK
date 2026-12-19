@@ -274,6 +274,16 @@ class RuntimeRefreshTests(unittest.TestCase):
         manifest['bootstrap']['manifest_sha256'] = '1' * 64
         return old, new, root / 'new' / 'bootstrap'
 
+    def test_compiler_reuse_requires_identical_headers_and_runtime(self):
+        old, new, _ = self.full_contexts()
+        a, b = (item['runtime']['manifest'] for item in (old, new))
+        self.assertFalse(runtime_refresh.same_compiler_inputs(a, b))
+        b['base']['files'] = dict(a['base']['files'])
+        b['base']['files']['usr/lib/libc.a'] = 'e' * 64
+        self.assertTrue(runtime_refresh.same_compiler_inputs(a, b))
+        b['files'][b['artifacts']['builtins']] = 'f' * 64
+        self.assertFalse(runtime_refresh.same_compiler_inputs(a, b))
+
     def test_identical_full_runtime_accepts_new_foundation_and_refreshes_moved_consumers(self):
         old, new, _ = self.full_contexts()
         with patch('emberbsd_sdk.inventory.snapshot_tree', side_effect=AssertionError('unexpected hash')):

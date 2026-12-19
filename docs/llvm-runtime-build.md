@@ -8,6 +8,18 @@ headers, asks Ports for builtins and PIC static libunwind, builds the OS C
 libraries and CRT, asks Ports for the full C++ runtime, and then builds the
 final sysroot. This path does not require a previous application SDK.
 
+For a development distribution, `profile-build` uses `bootstrap-llvm-headers`
+and `bootstrap-llvm`. The second step builds the CRT, libc, libm, libpthread
+and librt. Only the final OS build traverses all libraries. The full sysroot
+and the C foundation keep their own configurations.
+
+The LLVM link stages omit driver headers and modules. Directly read sources,
+shared rules and exported ABI headers still invalidate the stages. If new
+libraries yield the same verified runtime and headers, the SDK can keep the
+previous complete compiler pair. This preserves the paths in GNU Makefiles
+and libtool. Changes to runtime files, links, recipes or headers select the
+new pair. The SDK reports elapsed seconds for each phase on standard error.
+
 The headers, C base and final target objects have separate configurations.
 They share the selected native tools tree. The first phase that actually runs
 in a coordinator invocation builds native tools; later phases omit that

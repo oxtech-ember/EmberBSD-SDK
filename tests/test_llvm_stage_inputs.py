@@ -107,6 +107,35 @@ class StageInputTests(TemporaryCase):
         inputs.write_record(str(path), record)
         return str(path)
 
+    def test_link_base_excludes_only_unread_driver_and_module_inputs(self):
+        self.change('sys/arch/other/pci/local.h')
+        self.change('sys/arch/other/pci/api.h')
+        self.change('sys/arch/other/include/md.h')
+        receipts = self.receipts()
+        receipts['headers'].update(plan=[['bootstrap-llvm-headers']], outputs={'usr/include/machine/api.h': {}})
+        receipts['base'].update(plan=[['bootstrap-llvm']], outputs={})
+        record = inputs.make_record(receipts, git, 'aarch64', link_base=True)
+        dirs = record['directories']
+        self.assertTrue(record['link_base'])
+        self.assertEqual(record['private_headers'], ['sys/arch/other/pci/local.h'])
+        self.assertEqual(inputs.read_record(self.write_record(record)), record)
+        self.change('sys/arch/other/pci/local.h', '/* update */')
+        for path in ('sys/dev/pci/pcidevs.h', 'sys/modules/new/Makefile'):
+            self.change(path)
+        head = git(self.os, 'rev-parse', 'HEAD')
+        args = git, str(self.os), record['os_commit'], head, dirs, record['private_headers']
+        self.assertFalse(inputs.selected_inputs_changed(*args, link_base=True))
+        self.assertTrue(inputs.selected_inputs_changed(*args))
+        rows = inputs.tree_rows(git, str(self.os), head)
+        self.assertEqual(inputs.inputs_digest(rows, dirs, record['private_headers'], link_base=True), record['inputs'])
+        selected = inputs.selected_directories(dirs + ['sys/dev/pci'], link_base=True)
+        for path in ('sys/dev/pci/pcidevs.h', 'sys/dev/new.mk', 'sys/Makefile',
+                     'sys/sys/types.h', 'lib/libc/Makefile'):
+            self.assertTrue(inputs.selected_path(path, selected), path)
+        receipts['base']['outputs']['usr/include/dev/pci/pcidevs.h'] = {}
+        with self.assertRaisesRegex(SDKError, 'unexpected header'):
+            inputs.make_record(receipts, git, 'aarch64', link_base=True)
+
     def test_unrelated_os_change_keeps_the_key(self):
         record = self.record()
         for name in ('usr.bin/config/main.c', 'usr.bin/config/Makefile', 'sys/arch/evbarm/conf/GENERIC',

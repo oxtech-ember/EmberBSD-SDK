@@ -14,6 +14,7 @@ import shlex
 import shutil
 import signal
 import stat
+import sys
 import sysconfig
 import time
 from . import API_VERSION, inventory, jsonio, libedit, native_os_routing, native_toolset, paths, prepared_sources, prepared_refresh, process, provenance, runtime_refresh, llvm_source_refresh, sourceprep, workspace
@@ -2019,6 +2020,7 @@ class SysrootBuilder:
             raise ProcessOwnershipError(group.pid, f'object contexts are quarantined: {exc}') from exc
 
     def dispatch(self, argv):
+        started = time.monotonic()
         row = dict(argv=argv, status='running')
         self.commands.append(row)
         self.save_receipt()
@@ -2033,6 +2035,11 @@ class SysrootBuilder:
                 if status is not None:
                     break
                 time.sleep(0.05)
+            row['elapsed_seconds'] = round(time.monotonic() - started, 3)
+            if getattr(self, 'LLVM_LINK_BASE', False) and argv[-1] != 'cleandir':
+                phase = ('libtool' if any(arg.endswith('/prepare-libtool.py') for arg in argv)
+                         else os.path.basename(argv[-1]))
+                print(f"OS {phase} {row['elapsed_seconds']:.2f}s", file=sys.stderr, flush=True)
             row['exit_status'] = status if status >= 0 else None
             if group.alive():
                 row.update(status='failed', error='producer left live descendants in its owned session')

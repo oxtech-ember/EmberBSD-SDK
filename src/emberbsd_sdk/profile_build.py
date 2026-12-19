@@ -392,6 +392,9 @@ def _release(work, node, nodes, plan, config, prefix):
         # A development build restarts the SDK-named LLVM stages that an
         # interrupted run left, as build-sysroot.py does.
         RESUMES_FAILED_STAGES = True
+        # Only this development profile builds the distribution immediately
+        # after the runtime. The distribution supplies the complete sysroot.
+        LLVM_LINK_BASE = True
 
     reason = runnable(node, plan['checkouts'])
     _require(reason is None, f'{node["id"]}: {reason}')

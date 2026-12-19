@@ -276,49 +276,55 @@ def private_driver_headers(rows, receipts, root):
     return [] if required else sorted(candidates)
 
 
-def selected_rows(rows, directories, private_headers=()):
-    selected = selected_directories(directories, private_headers)
+def selected_rows(rows, directories, private_headers=(), *, link_base=False):
+    selected = selected_directories(directories, private_headers, link_base=link_base)
     return [row for row in rows if selected_path(row[3], selected)]
 
 
-def selected_directories(directories, private_headers=()):
+def selected_directories(directories, private_headers=(), *, link_base=False):
     """Prepare the same path selector for full digests and commit deltas."""
     parents = set()
     for directory in directories:
         while directory:
             directory = os.path.dirname(directory)
             parents.add(directory)
-    return set(directories), parents, set(private_headers)
+    return set(directories), parents, set(private_headers), link_base
 
 
 def selected_path(path, selected):
     """Whether a path contributes to the stage input digest."""
-    used, parents, private_headers = selected
+    used, parents, private_headers, link_base = selected
     parent, name = os.path.split(path)
     top = path.split('/', 1)[0]
     if shared_makefile(name):
         return True
     if name.endswith('.md'):
         return False
-    return (parent in used or path in FIXED_FILES or
+    if parent in used or (parent in parents and name.startswith('Makefile')):
+        return True
+    # The two link targets do not install driver headers or build modules.
+    # A producer that reads a file directly still selects its directory above.
+    if link_base and path.startswith(('sys/dev/', 'sys/modules/')):
+        return False
+    return (path in FIXED_FILES or
             any(path.startswith(tree + '/') for tree in FIXED_TREES) or
-            (name.startswith('Makefile') and (parent in parents or top in HEADER_ROOTS)) or
+            (name.startswith('Makefile') and top in HEADER_ROOTS) or
             (top in HEADER_ROOTS and name.endswith('.h') and path not in private_headers))
 
 
-def selected_inputs_changed(git, root, built, current, directories, private_headers=()):
+def selected_inputs_changed(git, root, built, current, directories, private_headers=(), *, link_base=False):
     """Return whether selected source paths differ between two commit trees."""
     if built == current:
         return False
-    selected = selected_directories(directories, private_headers)
+    selected = selected_directories(directories, private_headers, link_base=link_base)
     output = git(root, 'diff-tree', '--no-commit-id', '--no-ext-diff', '--no-renames', '-r',
                  '--name-only', '-z', built, current, '--')
     return any(selected_path(path, selected) for path in output.split('\0') if path)
 
 
-def inputs_digest(rows, directories, private_headers=()):
+def inputs_digest(rows, directories, private_headers=(), *, link_base=False):
     lines = ''.join(f'{mode} {kind} {oid}\t{path}\n'
-                    for mode, kind, oid, path in selected_rows(rows, directories, private_headers))
+                    for mode, kind, oid, path in selected_rows(rows, directories, private_headers, link_base=link_base))
     return hashlib.sha256(lines.encode('utf-8', 'surrogateescape')).hexdigest()
 
 
@@ -330,7 +336,7 @@ def stage_key(target, llvm_source, compiler, digest, *, libedit=None, libedit_so
     return hashlib.sha256(encoded).hexdigest()
 
 
-def make_record(receipts, git, target):
+def make_record(receipts, git, target, *, link_base=False):
     """Record the inputs of a completed stage set from its phase receipts."""
     if set(receipts) != set(PHASES):
         raise SDKError('LLVM stage inputs need the headers and base receipts')
@@ -355,10 +361,29 @@ def make_record(receipts, git, target):
     directories = sorted(directories)
     base = receipts['base']['signature']
     rows = tree_rows(git, root, commit)
-    private = private_driver_headers(rows, receipts, root)
-    digest = inputs_digest(rows, directories, private)
+    if link_base:
+        for phase, receipt in receipts.items():
+            goal = 'bootstrap-llvm-headers' if phase == 'headers' else 'bootstrap-llvm'
+            if (receipt['plan'][-1][-1] != goal or
+                    any(p.startswith('usr/include/dev/') for p in receipt['outputs'])):
+                raise SDKError('LLVM link base includes an unexpected header tree or build goal')
+        # A machine-private header (for example, in a bus driver) is
+        # neither an installed API nor a direct compiler input. Keep all
+        # include trees, ambiguous installed names and local makefile owners.
+        installed = {os.path.basename(path) for receipt in receipts.values()
+                     for path in receipt['outputs'] if path.startswith('usr/include/')}
+        owners = {os.path.dirname(path) for _, _, _, path in rows
+                  if path.startswith('sys/arch/') and os.path.basename(path) == 'Makefile'}
+        private = sorted(path for mode, _, _, path in rows
+                         if mode in ('100644', '100755') and path.startswith('sys/arch/')
+                         and path.endswith('.h') and '/include/' not in path
+                         and os.path.dirname(path) not in owners
+                         and os.path.basename(path) not in installed)
+    else:
+        private = private_driver_headers(rows, receipts, root)
+    digest = inputs_digest(rows, directories, private, link_base=link_base)
     return dict(format=FORMAT, version=VERSION, target=target, os_commit=commit,
-                directories=directories, phases=phases, inputs=digest, private_headers=private,
+                directories=directories, phases=phases, inputs=digest, private_headers=private, link_base=link_base,
                 key=stage_key(target, base['llvm_source'], base['compiler'], digest,
                               libedit=base.get('libedit'), libedit_source=first['paths'].get('libedit-source')))
 
@@ -367,11 +392,12 @@ def read_record(path):
     record = jsonio.read_json(path)
     if (not isinstance(record, dict) or record.get('format') != FORMAT or
             type(record.get('version')) is not int or record['version'] != VERSION or
+            type(record.get('link_base', False)) is not bool or
             not isinstance(record.get('directories'), list) or
             not all(isinstance(value, str) and value and not value.startswith('/') and
                     '..' not in value.split('/') for value in record['directories']) or
             not isinstance(record.get('private_headers', []), list) or
-            not all(isinstance(value, str) and value.startswith('sys/dev/') and value.endswith('.h') and
+            not all(isinstance(value, str) and value.startswith(('sys/dev/', 'sys/arch/')) and value.endswith('.h') and
                     '..' not in value.split('/') for value in record.get('private_headers', [])) or
             not isinstance(record.get('key'), str) or re.fullmatch('[0-9a-f]{64}', record['key']) is None or
             not isinstance(record.get('inputs'), str) or
