@@ -45,6 +45,35 @@ The manifest keeps producer paths for local files; `artifact_key()` maps payload
 above. Repository IDs in metadata remain those selected by the producer.
 
 
+## Channel prefixes
+
+A channel is one `current.p7m` with the objects under its `current/` tree.
+`--prefix NAME` puts a second channel under `NAME/` with the same signer and bucket.
+The client setting is `"url_prefix": "NAME"`.
+
+Target object paths contain the CPU architecture, not the ABI.
+Two ABIs of one architecture therefore cannot share a channel.
+The publisher refuses them with `multiple artifacts have the same current path`.
+
+Select the channel from the target ABI:
+
+| Target ABI | Channel | Publisher option | Client setting |
+|---|---|---|---|
+| `netbsd-11.0` | root | none | none |
+| `netbsd-11.99.11` (trunk) | `trunk` | `--prefix trunk` | `"url_prefix": "trunk"` |
+
+The `trunk` channel is temporary. When the `netbsd-11.0` packages retire,
+publish trunk in the root channel and remove the prefix.
+
+Create a new channel with `binary-catalog.py compose` without `--current`.
+Publish that release with `s3-release.py publish --prefix NAME --expected-current absent`.
+After that, `publish-additions.py --prefix NAME` adds packages.
+
+A channel expires after its lifetime, seven days by default. Publish or refresh each channel.
+
+The base `ember-update` command reads only the root channel.
+Its origin is compiled in and has no path. Use the SDK client for the `trunk` channel.
+
 ## Publish
 
 Provide credentials only to the publishing process, outside Git:
