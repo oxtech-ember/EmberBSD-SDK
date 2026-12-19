@@ -487,9 +487,9 @@ class PreparedSourceTests(TemporaryCase):
         headers = SimpleNamespace(flags=['MKX11=no', 'MKCXX=no', 'MKLIBCXX=no', 'EMBER_COMPILER_FAMILY=clang',
                                          'EMBER_BYACC_SOURCE=/prepared/byacc'],
                                   require_prepared_sources=lambda flags, traversals: calls.append((flags, traversals)))
-        coordinator = LLVMCoordinator.__new__(LLVMCoordinator)
-        coordinator.options = {'target': 'aarch64', 'x11-source': '/x', 'base-cxx': True, 'plan': True}
-        coordinator.builder_type = OSReleaseBuilder
+        options = {'target': 'aarch64', 'x11-source': '/x', 'base-cxx': True, 'plan': True,
+                   'sdk': str(self.root), 'runtime-work': str(self.root / 'runtime')}
+        coordinator = LLVMCoordinator(options, OSReleaseBuilder)
         coordinator.headers = headers
         coordinator.require_prepared_sources()
         (base_flags, base_walk), (final_flags, final_walk) = calls
@@ -500,12 +500,24 @@ class PreparedSourceTests(TemporaryCase):
         self.assertNotIn('MKX11=no', final_flags)
         self.assertNotIn('MKCXX=no', final_flags)
 
+    def test_profile_checks_runtime_link_inputs_and_the_full_distribution(self):
+        class Profile(OSReleaseBuilder):
+            LLVM_LINK_BASE = True
+        options = {'target': 'aarch64', 'plan': True, 'sdk': str(self.root),
+                   'runtime-work': str(self.root / 'runtime')}
+        coordinator = LLVMCoordinator(options, Profile)
+        calls = []
+        coordinator.headers = SimpleNamespace(flags=[], require_prepared_sources=lambda _, walk: calls.append(walk))
+        coordinator.require_prepared_sources()
+        self.assertEqual(calls[0], prepared_sources.TOOLS_TRAVERSALS + prepared_sources.LLVM_LINK_TRAVERSALS)
+        self.assertEqual(calls[1], prepared_sources.RELEASE_TRAVERSALS)
+
     def test_normal_coordinator_skips_extra_graph_walk(self):
         headers = SimpleNamespace(flags=[], require_prepared_sources=lambda *_: self.fail(
             'normal build must leave prepared-source refusal to the OS make guards'))
-        coordinator = LLVMCoordinator.__new__(LLVMCoordinator)
-        coordinator.options = {'target': 'aarch64', 'plan': False}
-        coordinator.builder_type = OSReleaseBuilder
+        options = {'target': 'aarch64', 'plan': False,
+                   'sdk': str(self.root), 'runtime-work': str(self.root / 'runtime')}
+        coordinator = LLVMCoordinator(options, OSReleaseBuilder)
         coordinator.headers = headers
         coordinator.require_prepared_sources()
 
