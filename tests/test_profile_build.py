@@ -87,8 +87,10 @@ class ReleaseNodeTests(ProfileFixture):
 
     def run_sets(self):
         calls = self.calls
+        commit = self.plan_data['checkouts']['os']['commit']
 
         class Builder:
+            RECEIPT = '.prebuild-sdk-build.json'
             RESUMES_FAILED_STAGES = False
 
             def __init__(self, options):
@@ -100,6 +102,17 @@ class ReleaseNodeTests(ProfileFixture):
                 sets.mkdir(parents=True)
                 for name in ('base', 'comp', 'etc'):
                     (sets / f'{name}.tar.xz').write_text(name)
+                tools = Path(self.options['tools'])
+                kernel = Path(self.options['objects'], 'kernels/EMBER64')
+                routing = tools / 'native-routing'
+                for item in (kernel / 'netbsd', kernel / 'netbsd.img', tools / 'bin/nbmake-evbarm',
+                             routing / 'contract', routing / 'make', routing / 'sh'):
+                    item.parent.mkdir(parents=True, exist_ok=True)
+                    item.write_text(item.name)
+                receipt = dict(format='emberbsd-os-release-build', qualification='built-and-inspected',
+                               sources=dict(os=dict(commit=commit)), signature=dict(release_profile='aarch64'),
+                               paths=dict(self.options, **{'native-routing': str(routing)}))
+                write_json(Path(self.options['destination'], self.RECEIPT), receipt)
 
         with mock.patch('emberbsd_sdk.os_release_builder.OSReleaseBuilder', Builder):
             profile_build.run_node(self.work, 'os:sets', self.nodes['os:sets']['input_key'], self.config)
@@ -123,6 +136,30 @@ class ReleaseNodeTests(ProfileFixture):
         record = json.loads((self.work / profile_build.record_name('os:sets')).read_text())
         self.assertEqual(sorted(record['outputs']), ['base.tar.xz', 'comp.tar.xz', 'etc.tar.xz'])
         self.assertTrue(all(Path(path).is_file() for path in record['outputs'].values()))
+
+    def test_kernel_uses_the_inspected_sets_context_for_this_commit(self):
+        self.run_sets()
+        options = self.calls[-1][0]
+        tools = Path(options['tools'])
+        routing = tools / 'native-routing'
+        destination = Path(options['destination'])
+        path = destination / '.prebuild-sdk-build.json'
+        receipt = json.loads(path.read_text())
+
+        def context():
+            return profile_build._sets_kernel(self.work, self.plan_data, self.nodes['os:sets'], self.config)
+
+        self.assertEqual(context(), dict(EMBER_KERNEL_SETS_OBJECTS=options['objects'],
+                         EMBER_KERNEL_SETS_TOOLS=str(tools), EMBER_KERNEL_SETS_ROUTING=str(routing)))
+        (Path(options['objects']) / 'kernels/EMBER64/netbsd').write_text('other')
+        with self.assertRaisesRegex(SDKError, 'inputs changed'):
+            context()
+        current = self.plan(self.plan_data['profile'], state=self.work, selected_sources=self.config['selected_sources'])
+        self.assertEqual(next(n for n in current['nodes'] if n['id'] == 'os:sets')['decision']['action'], 'build')
+        receipt['sources']['os']['commit'] = '0' * 40
+        write_json(path, receipt, exclusive=False)
+        with self.assertRaisesRegex(SDKError, 'does not belong'):
+            context()
 
     def test_prepared_sources_use_the_existing_refresh_context(self):
         self.run_sets()

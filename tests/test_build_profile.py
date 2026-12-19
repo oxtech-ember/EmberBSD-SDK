@@ -333,6 +333,13 @@ class BuildProfileTests(ProfileFixture):
         self.assertEqual(sorted(nodes['os:tools']['reasons']),
                          ['needed by os:kernel:EMBER64', 'needed by os:sets'])
         self.assertIn(prepared_sources.RELEASE_TRAVERSALS, self.walks)
+        self.assertIn('os:sets', nodes['os:kernel:EMBER64']['dependencies'])
+        self.assertEqual(nodes['os:kernel:EMBER64']['identity']['provider'], 'os:sets')
+        profile['os']['kernels'] = ['TRIAL']
+        self.write('os/sys/arch/evbarm/conf/TRIAL', 'include "arch/evbarm/conf/std"')
+        other = self.nodes(self.plan(profile))['os:kernel:TRIAL']
+        self.assertNotIn('os:sets', other['dependencies'])
+        self.assertNotIn('provider', other['identity'])
 
     def test_sets_select_the_release_sources_that_the_os_names(self):
         profile = copy.deepcopy(PROFILE)
@@ -564,11 +571,14 @@ class BuildProfileTests(ProfileFixture):
         git(self.sdk, 'add', '-A')
         git(self.sdk, 'commit', '-q', '-m', 'unrelated files')
         self.assertEqual(keys(), before)
+        standalone = self.nodes(self.plan())['os:kernel:EMBER64']['input_key']
         self.write('sdk/src/emberbsd_sdk/os_release_builder.py', '# release-only SDK module\n')
         git(self.sdk, 'add', '-A')
         git(self.sdk, 'commit', '-q', '-m', 'sets')
         release = keys()
-        self.assertEqual(release[:2], before[:2])
+        self.assertEqual(release[0], before[0])
+        self.assertNotEqual(release[1], before[1])
+        self.assertEqual(self.nodes(self.plan())['os:kernel:EMBER64']['input_key'], standalone)
         self.assertNotEqual(release[2], before[2])
         self.write('sdk/src/emberbsd_sdk/host_prefix.py', '# common native tool selection\n')
         self.assertEqual(keys(), (None, None, None))

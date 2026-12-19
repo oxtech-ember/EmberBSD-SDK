@@ -114,10 +114,10 @@ def _run(argv, env=None):
         raise SDKError('producer failed: ' + ' '.join(argv[:3]))
 
 
-def _write_record(work, node, outputs):
+def _write_record(work, node, outputs, **details):
     path = Path(work, record_name(node['id']))
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, dict(id=node['id'], input_key=node['input_key'], outputs=outputs), exclusive=False)
+    write_json(path, dict(id=node['id'], input_key=node['input_key'], outputs=outputs, **details), exclusive=False)
 
 
 def _source_path(work, config, variable):
@@ -226,6 +226,38 @@ def builder_sources(options, builder, **plan_options):
     return None
 
 
+def _sets_kernel(work, plan, sets, config):
+    """Return the paths of the matching, inspected release kernel producer."""
+    from .os_release_builder import OSReleaseBuilder
+
+    record = _record(work, 'os:sets')
+    _require(record.get('input_key') == sets['input_key'] and sets['input_key'] is not None,
+             'the sets result changed, run profile-build again')
+    target = plan['profile']['platform']['target']
+    root = Path(work, WORKSPACE)
+    archive = Path(record['outputs']['base.tar.xz'])
+    destination = archive.parents[4]
+    _require(destination.parent == root / 'stages' and destination.name.startswith('os-sets-') and
+             archive.parent == destination / 'release' / ('evbarm-' + target) / 'binary/sets',
+             'unexpected sets output path')
+    receipt = read_json(destination / OSReleaseBuilder.RECEIPT)
+    paths = receipt['paths']
+    objects, tools = Path(paths['objects']), Path(paths['tools'])
+    routing = Path(paths['native-routing'])
+    _require(receipt['format'] == 'emberbsd-os-release-build' and
+             receipt['qualification'] == 'built-and-inspected' and
+             receipt['sources']['os']['commit'] == plan['checkouts']['os']['commit'] and
+             receipt['signature']['release_profile'] == target and paths['os'] == config['os_source'] and
+             paths['destination'] == str(destination) and
+             objects.parent == tools.parent == root / 'obj' and routing.parent == tools,
+             'the sets kernel does not belong to this OS build')
+    _require(record.get('kernel_files') and
+             record['kernel_files'] == build_profile.sets_kernel_files(record['outputs'], target),
+             'the sets kernel inputs changed, run profile-build again')
+    return dict(EMBER_KERNEL_SETS_OBJECTS=str(objects), EMBER_KERNEL_SETS_TOOLS=str(tools),
+                EMBER_KERNEL_SETS_ROUTING=str(routing))
+
+
 def run_node(work, node_id, key, config):
     """Run the producer of NODE_ID from the plan in WORK and write its record."""
     plan = read_json(Path(work, PLAN_FILE))
@@ -309,6 +341,8 @@ def run_node(work, node_id, key, config):
                    EMBER_KERNEL_TARGET=plan['profile']['platform']['target'],
                    EMBER_HOST_BFD_CONFIG=config['host_bfd_config'],
                    MKREPRO_TIMESTAMP=str(node['inputs']['repro_timestamp']))
+        if node['identity'].get('provider') == 'os:sets':
+            env.update(_sets_kernel(work, plan, nodes['os:sets'], config))
         sources = [item for item in nodes['os:tools']['dependencies'] + node['dependencies']
                    if item.startswith('source:')]
         for item in sorted(set(sources)):
@@ -322,7 +356,9 @@ def run_node(work, node_id, key, config):
                   str(out), node.get('kernel_config', config_name)], env=env)
         _write_record(work, node, {name: str(out / name) for name in node['outputs']})
     elif node['identity'].get('stage') == 'sets':
-        _write_record(work, node, _release(work, node, nodes, plan, config, prefix))
+        outputs = _release(work, node, nodes, plan, config, prefix)
+        kernel_files = build_profile.sets_kernel_files(outputs, plan['profile']['platform']['target'])
+        _write_record(work, node, outputs, kernel_files=kernel_files)
     else:
         raise SDKError(f'{node_id}: {runnable(node)}')
     return 0

@@ -20,7 +20,7 @@ import shutil
 import sys
 import tempfile
 
-from . import libedit, prepared_sources, process
+from . import libedit, paths, prepared_sources, process
 from .graph import dependency_waves
 from .errors import CommandError, SDKError
 from .jsonio import json_bytes, loads_json, read_json, write_json
@@ -378,6 +378,25 @@ def _record(state, node_id, key, outputs):
     return record
 
 
+def sets_kernel_files(outputs, target):
+    """Identify the products needed only when a sets kernel needs packaging."""
+    from .os_release_builder import KERNEL_CONFIGS, OSReleaseBuilder
+
+    try:
+        receipt = Path(outputs['base.tar.xz']).parents[4] / OSReleaseBuilder.RECEIPT
+        locations = read_json(receipt)['paths']
+        kernel = Path(locations['objects'], 'kernels', KERNEL_CONFIGS[target])
+        routing = Path(locations['native-routing'])
+        files = [receipt, kernel / 'netbsd', kernel / 'netbsd.img',
+                 Path(locations['tools'], 'bin/nbmake-evbarm'), routing / 'contract',
+                 routing / 'make', routing / 'sh']
+        if target == 'earmv7hf':
+            files.append(kernel / 'netbsd.ub')
+        return {str(file): list(paths.stable_identity(file.stat())) for file in files}
+    except (KeyError, IndexError, TypeError, OSError, SDKError):
+        return None
+
+
 def ports_tool(ports_root, sdk_root, prefix, script, *arguments):
     """Run a Ports tool that reads Git objects and prints one JSON document."""
     git = shutil.which('git')
@@ -728,6 +747,9 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         else:
             dependencies.append(tools_stage)
             nodes[tools_stage]['reasons'].append('needed by ' + node_id)
+        if identity.get('provider') == 'os:sets':
+            dependencies.append('os:sets')
+            nodes['os:sets']['reasons'].append('needed by ' + node_id)
         # The release builder uses the export for the gettext libtool. Its
         # recipe inputs are independent of the selected prepared gettext tree.
         libtool = node_id == 'os:sets' and 'source:EMBER_GETTEXT_SOURCE' in dependencies
@@ -739,20 +761,8 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
 
     tools_stage = stage('os:tools', dict(stage='tools'), prepared_sources.TOOLS_TRAVERSALS,
                         [*KERNEL_TOOLS_FLAGS, *mk], [], ['tools'], None, os_inputs)
-    for config in profile['os']['kernels']:
-        # The builder checks the target before the configuration file.
-        outputs = kernel_outputs(os_identity['root'], profile['platform']['target'], config)
-        path = kernel_config(os_identity['root'], target['machine'], kernel_configs, config)
-        # A configuration outside the OS is keyed by its bytes and the files that it includes.
-        inputs = os_inputs if path is None else dict(os_inputs,
-                                                     kernel_config=_config_digest(path, os_identity['root']))
-        node = stage('os:kernel:' + config, dict(stage='kernel', config=config), (), [*KERNEL_TOOLS_FLAGS, *mk],
-                     kernel_sources(shared, config), outputs, 'profile os.kernels', inputs)
-        if path is not None:
-            # The build uses the file that the key was computed from.
-            nodes[node]['kernel_config'] = str(path)
     if profile['os']['sets']:
-        from .os_release_builder import flags_for, release_sets
+        from .os_release_builder import KERNEL_CONFIGS, flags_for, release_sets
         names = sorted(name.removesuffix('.tar.xz') for name in release_sets())
         _require(profile['platform']['target'] in ('aarch64', 'earmv7hf') and compiler['target'] == 'clang',
                  'profile os.sets needs the aarch64 or earmv7hf target and Clang')
@@ -776,6 +786,35 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         stage('os:sets', dict(stage='sets', sets=profile['os']['sets']), prepared_sources.RELEASE_TRAVERSALS,
               flags, shared['release']['select'], [name + '.tar.xz' for name in profile['os']['sets']],
               'profile os.sets', sets_inputs)
+
+    for config in profile['os']['kernels']:
+        # The builder checks the target before the configuration file.
+        outputs = kernel_outputs(os_identity['root'], profile['platform']['target'], config)
+        path = kernel_config(os_identity['root'], target['machine'], kernel_configs, config)
+        # A configuration outside the OS is keyed by its bytes and the files that it includes.
+        inputs = os_inputs if path is None else dict(os_inputs,
+                                                     kernel_config=_config_digest(path, os_identity['root']))
+        identity = dict(stage='kernel', config=config)
+        flags = [*KERNEL_TOOLS_FLAGS, *mk]
+        if 'os:sets' in nodes and path is None and config == KERNEL_CONFIGS[profile['platform']['target']]:
+            # Use the release kernel and its own tools. Only the board files
+            # and modules still need the OS kernel producer.
+            identity['provider'] = 'os:sets'
+            flags = nodes['os:sets']['inputs']['flags']
+        node = stage('os:kernel:' + config, identity, (), flags, kernel_sources(shared, config),
+                     outputs, 'profile os.kernels', inputs)
+        if (identity.get('provider') == 'os:sets' and nodes[node]['decision']['action'] == 'build'
+                and nodes['os:sets']['decision']['action'] == 'ready'):
+            sets = nodes['os:sets']
+            result = _record(planner.state, 'os:sets', sets['input_key'], sets['outputs'])
+            if (not result or not result.get('kernel_files') or
+                    result['kernel_files'] != sets_kernel_files(result['outputs'], profile['platform']['target'])):
+                sets['decision'] = dict(action='build', why='the sets kernel inputs changed or are missing')
+                if 'source:EMBER_GETTEXT_SOURCE' in sets['dependencies']:
+                    planner.require_export('os:sets')
+        if path is not None:
+            # The build uses the file that the key was computed from.
+            nodes[node]['kernel_config'] = str(path)
 
     return planner.document(profile)
 

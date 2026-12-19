@@ -273,7 +273,12 @@ its incremental builder on each run.
   or reuses the tools.
 - `os:kernel:<config>` runs `ember/build-kernel.sh WORK/kernels CONFIG` with
   the selected host prefix, target toolchain, Binutils, prepared sources,
-  `MKREPRO_TIMESTAMP` of the plan. OS stages share one Ninja
+  `MKREPRO_TIMESTAMP` of the plan. If the profile includes sets and
+  their default kernel (`EMBER64` for AArch64 or `GENERIC` for earmv7hf),
+  the sets producer builds the kernel. The kernel edge uses the inspected
+  objects and tools of that build for modules and device trees. A kernel-only
+  profile or a different configuration runs the standalone builder.
+  OS stages share one Ninja
   pool of depth 1; `build.sh` runs the jobs that the stage took from the
   jobserver.
 - `os:sets` runs the OS release builder (`OSReleaseBuilder`, the code of
