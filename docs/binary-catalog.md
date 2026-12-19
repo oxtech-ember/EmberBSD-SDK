@@ -90,29 +90,60 @@ packages are built for:
 With `exact_prefix`, the publisher replaces the relocation requirement by
 these checks. A package that fails one of them is not signed:
 
-- Every `@cwd` line and the `LOCALBASE` of `+BUILD_INFO` equal the prefix.
+- The packing list has at least one `@cwd` line. Each one is exactly
+  `@cwd PREFIX` with one space. The publisher splits the list at newlines
+  only, as `pkg_install` does. A tab, a trailing space, a second prefix or a
+  Unicode line separator in a `@cwd` line is an error.
+- `+BUILD_INFO` is present once. It has one `LOCALBASE` equal to the prefix
+  and one `OS_VERSION` whose label (`netbsd-<major>`, or the exact trunk
+  version) equals `host.abi`. A missing, repeated or different line is an
+  error. Without this check a package from another trunk build could be
+  signed under the label of the host.
 - The packing list has no relocation or deferred-hook declaration.
-- ELF files match the host CPU. Mach-O and PE files are rejected.
+- The first 64 bytes of each regular file are read. An ELF header must have
+  the host CPU, the host class (64 bit for `amd64`), little-endian byte order
+  and OS/ABI 0 (SYSV) or 2 (NetBSD); NetBSD amd64 binaries use both values.
+  Mach-O and PE headers are rejected. Static archives and files of other
+  formats are not opened further, so an object inside `lib*.a` is not
+  checked.
 - The usual producer path scan still runs. `--forbid-prefix` cannot name the
   exact prefix or one of its parents.
 
 The publisher writes `EMBERBSD_EXACT_PREFIX=PREFIX` to the signed
 `pkg_summary` for each new package. An archive cannot supply this field.
-Later publications must keep the same value: the prefix of a published
-repository cannot change or be dropped.
+It also writes `"exact_prefix": "PREFIX"` into `catalog.json`. This key
+makes a client that does not know it refuse the catalog, because the strict
+catalog parser rejects unknown keys. Later publications must keep the same
+value: the prefix of a published repository cannot change or be dropped.
+
+A client that knows the key checks three things before it plans an
+installation. The configured repository `prefix` must equal the catalog
+prefix. Every `pkg_summary` record of the repository must carry the same
+`EMBERBSD_EXACT_PREFIX`. A catalog without the key must not have records that
+carry the field. On NetBSD the configured `host.abi` must also equal the
+label of the running OS. Other repositories are not checked against the
+running OS, so a NetBSD host repository without `exact_prefix` can keep any
+label.
 
 The installer needs no marker. Without a relocation declaration it already
 requires `@cwd` to equal the configured `prefix`, and it refuses the archive
-before `pkg_add` otherwise. Installation hooks (`+INSTALL`, `+DEINSTALL`,
-`@exec`) therefore run only in the prefix the package was built for.
-Prefix-independent packages keep their rule: hooks need the deferred-hook
-declaration. `exact_prefix` does not apply to target repositories or other
-host systems.
+before `pkg_add` otherwise. It reads `@cwd` as `pkg_install` does: the
+command ends at any C whitespace and the list ends lines at newlines only.
+
+Installation hooks (`+INSTALL`, `+DEINSTALL`, `@exec`, `@unexec`) are allowed
+in an exact-prefix package. Many ELF packages need them to create users,
+directories or configuration. The publisher lists them on standard error as
+`warning: PKGNAME runs installation hooks: ...` and does not refuse them.
+`pkg_add` runs hooks as the installing user, often root. Trust therefore
+rests on the release signature. The publisher is accountable for the hook
+text and must read the warning list before it publishes. The hook runs only in the prefix the
+package was built for. Prefix-independent packages keep their stricter rule:
+hooks need the deferred-hook declaration. `exact_prefix` does not apply to
+target repositories or other host systems.
 
 The host label follows the rule for a native target: `netbsd-<major>` on a
 release and the exact version, for example `netbsd-11.99.11`, on trunk.
-`ember-sdk` checks the configured label against the running OS on NetBSD, and
-the configured `host` must equal the signed one. The repository `id` must not
+The configured `host` must equal the signed one. The repository `id` must not
 be the target repository `id` for the same CPU, for example `netbsd-amd64`.
 Use `netbsd-amd64-host`. The
 [Ports guide](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/docs/netbsd-host-repository.md)
@@ -203,8 +234,10 @@ prove that binaries work after relocation; producers still run relocation-time
 runtime checks. Target packages are unaffected.
 A NetBSD host repository can use [`exact_prefix`](#exact-prefix-host-packages)
 instead.
-Nested static archives, universal Mach-O, foreign ELF OS ABI, linkage and
-runtime behavior remain package-producer checks, not catalog guarantees.
+Nested static archives, universal Mach-O, linkage and runtime behavior
+remain package-producer checks, not catalog guarantees. An exact-prefix
+package also gets an ELF OS/ABI check.
+
 
 ## Recover selections after a package withdrawal
 
@@ -293,7 +326,8 @@ package hashes and signatures. This command does not modify installed state.
 Each `<repository>/catalog.json` is a `package-index` release artifact with
 schema `emberbsd.packages.v1`. It contains `repository`, the `summary` artifact
 ID, `packages` entries (`root`, `pkgname`, `artifact`), and `sets` mapping names
-to versionless roots. Hashes, sizes, dependencies and platforms stay in the
+to versionless roots. An exact-prefix host catalog adds the key
+`exact_prefix`. Hashes, sizes, dependencies and platforms stay in the
 release inventory. One root/base name has one chosen package. Runtime edges
 must remain within its platform repository. Build graphs, source paths and
 producer receipts are not shipped to readers.

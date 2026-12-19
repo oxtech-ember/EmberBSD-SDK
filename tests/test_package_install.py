@@ -20,6 +20,44 @@ from emberbsd_sdk.binary_release import _arch, _package_payload
 from emberbsd_sdk import bootstrap_bundle, package_relocation
 
 
+class PackingListPrefixTests(unittest.TestCase):
+    """The client reads @cwd as pkg_install does. These tests need no pkg_tools."""
+
+    def build(self, contents):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = directory / 'tool-1.0.tgz'
+        with tarfile.open(path, 'w:gz') as archive:
+            for name, data in (('+CONTENTS', contents.encode()), ('bin/tool', b'data')):
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                archive.addfile(item, __import__('io').BytesIO(data))
+        return path
+
+    def inspect(self, contents):
+        config = dict(prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb',
+                      host=dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++'))
+        return inspect_install_paths(self.build(contents), config)
+
+    def test_a_package_for_the_configured_prefix_passes(self):
+        self.inspect('@name tool-1.0\n@cwd /usr/pkg\nbin/tool\n')
+        self.inspect('@name tool-1.0\n@cwd\t/usr/pkg\nbin/tool\n')
+
+    def test_any_whitespace_after_cwd_separates_the_prefix(self):
+        for separator in ('\t', '\x0b', '  '):
+            with self.subTest(separator=repr(separator)), self.assertRaisesRegex(SDKError, 'no qualified relocation'):
+                self.inspect(f'@name tool-1.0\n@cwd{separator}/opt/pkg\nbin/tool\n')
+
+    def test_a_second_cwd_for_another_prefix_is_refused(self):
+        with self.assertRaisesRegex(SDKError, 'outside its selected prefix'):
+            self.inspect('@name tool-1.0\n@cwd /usr/pkg\nbin/tool\n@cwd\t/opt/pkg\n')
+
+    def test_unicode_line_separators_stay_inside_one_line(self):
+        # splitlines would turn this comment into a second @cwd line.
+        self.inspect('@name tool-1.0\n@cwd /usr/pkg\n@comment a\x85@cwd /opt/pkg\nbin/tool\n')
+        with self.assertRaisesRegex(SDKError, 'no qualified relocation'):
+            self.inspect('@name tool-1.0\n@cwd /usr/pkg\x1c\nbin/tool\n')
+
+
 @unittest.skipUnless(os.environ.get('EMBERBSD_TEST_HOST_PREFIX'), 'select native Ports pkg_tools')
 class InstallTests(unittest.TestCase):
     @classmethod

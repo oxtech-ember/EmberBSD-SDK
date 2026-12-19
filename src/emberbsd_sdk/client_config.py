@@ -86,6 +86,25 @@ def install_paths(config):
     return prefix, database
 
 
+def require_exact_repository(catalog, cfg):
+    """Check a catalog with an exact prefix against its client configuration.
+
+    The configuration states the prefix to install into. The catalog states the
+    one prefix its packages are built for. On NetBSD the host label must also be
+    the label of the running OS, as for a native target. Other catalogs are
+    not checked here.
+    """
+    exact = catalog.get('exact_prefix')
+    if exact is None:
+        return
+    if cfg.get('prefix') != exact:
+        raise SDKError(f"repository {catalog['repository']} is built for the prefix {exact}, not {cfg.get('prefix')}")
+    if platform.system() == 'NetBSD':
+        from .package_install import native_abi
+        if (cfg.get('host') or {}).get('abi') != native_abi(platform.release()):
+            raise SDKError('exact-prefix host repository ABI differs from this running OS')
+
+
 def load_config(path):
     return validate_config(read_json(path))
 
@@ -108,12 +127,6 @@ def validate_config(value):
             host = cfg['host']
             if host['os'] != platform.system() or _arch(host['arch']) != _arch(native_cpu()):
                 raise SDKError('native repository differs from this host platform')
-            if host['os'] == 'NetBSD':
-                # Same label rule as a native target: netbsd-<major>, or the
-                # exact version of a trunk system.
-                from .package_install import native_abi
-                if host.get('abi') != native_abi(platform.release()):
-                    raise SDKError('native host repository ABI differs from this running OS')
         else:
             targets += 1
             if not isinstance(cfg.get('os_version'), str):

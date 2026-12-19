@@ -165,7 +165,7 @@ class BinaryReleaseFixture(unittest.TestCase):
         self.spec = dict(schema='emberbsd.package-build.v1', release_id='test', created_at=1,
             sources={name: 'a' * 40 for name in ('os', 'ports', 'sdk')}, repositories=[])
 
-    def package(self, root, *, version='1.0', pkgbase=None, opsys='NetBSD', arch='aarch64', depends=(), payload=b'fixture data\n', marker='', license_value='2-clause-bsd', restriction='', extra_build_info='', prefix='/usr/pkg'):
+    def package(self, root, *, version='1.0', pkgbase=None, opsys='NetBSD', arch='aarch64', depends=(), payload=b'fixture data\n', marker='', license_value='2-clause-bsd', restriction='', extra_build_info='', prefix='/usr/pkg', os_version='11.0'):
         name = (pkgbase or root.rsplit('/', 1)[-1]) + '-' + version
         work = self.work / (name + '-' + opsys + '-' + arch)
         while work.exists():
@@ -174,7 +174,7 @@ class BinaryReleaseFixture(unittest.TestCase):
         (work / 'payload').write_bytes(payload)
         (work / 'PLIST').write_text(f'@name {name}\n{marker}payload\n')
         (work / 'BUILD_INFO').write_text(f'PKGPATH={root}\nOPSYS={opsys}\nMACHINE_ARCH={arch}\n'
-                                       'OS_VERSION=11.0\n' + ('' if license_value is None else f'LICENSE={license_value}\n') + restriction + extra_build_info)
+                                       f'OS_VERSION={os_version}\n' + ('' if license_value is None else f'LICENSE={license_value}\n') + restriction + extra_build_info)
         (work / 'SIZE').write_text(str(len(payload)))
         output = work / (name + '.tgz')
         args = ['-c', '-fixture', '-d', '-fixture', '-f', work / 'PLIST', '-p', work, '-I', prefix,
@@ -699,16 +699,180 @@ class BinaryReleaseTests(BinaryReleaseFixture):
         self.assertEqual(__import__('json').loads(result.stdout), {'arm64': {'app': ['net/app']}})
 
 
+def elf_header(machine=62, *, osabi=0, elf_class=2, data=1):
+    header = bytearray(64)
+    header[:8] = b'\x7fELF' + bytes([elf_class, data, 1, osabi])
+    struct.pack_into('<HHIQQQIHH', header, 16, 3, machine, 1, 0, 0, 0, 0, 64, 0)
+    return bytes(header)
+
+
+class ExactPrefixInspectionTests(unittest.TestCase):
+    """The exact-prefix checks read plain tar files, so they need no pkg_tools."""
+
+    HOST = dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.count = 0
+
+    def build(self, *, contents='@name tool-1.0\n@cwd /usr/pkg\nbin/tool\n',
+              info='PKGPATH=devel/tool\nOPSYS=NetBSD\nMACHINE_ARCH=x86_64\nOS_VERSION=11.99.11\n'
+                   'LOCALBASE=/usr/pkg\n',
+              files=None, extra=(), infos=1):
+        files = {'bin/tool': elf_header()} if files is None else files
+        self.count += 1
+        path = Path(self.temp.name) / f'tool-{self.count}.tgz'
+        members = [('+CONTENTS', contents.encode())] + [('+BUILD_INFO', info.encode())] * infos
+        members += [(name, data if isinstance(data, bytes) else data.encode()) for name, data in extra]
+        members += [(name, data) for name, data in files.items()]
+        with tarfile.open(path, 'w:gz') as archive:
+            for name, data in members:
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                archive.addfile(item, __import__('io').BytesIO(data))
+        return path
+
+    def inspect(self, path, **kwargs):
+        from emberbsd_sdk.binary_release import inspect_package
+        return inspect_package(path, None, require_native_relocation=True, exact_prefix='/usr/pkg',
+                               host=self.HOST, **kwargs)
+
+    def test_accepts_a_package_built_for_the_prefix_and_the_host_abi(self):
+        self.assertEqual(self.inspect(self.build()), 64)
+
+    def test_elf_files_need_the_host_cpu_class_byte_order_and_os_abi(self):
+        for osabi in (0, 2):
+            with self.subTest(osabi=osabi):
+                self.inspect(self.build(files={'bin/tool': elf_header(osabi=osabi)}))
+        for label, header in (('Linux', elf_header(osabi=3)), ('FreeBSD', elf_header(osabi=9)),
+                              ('ARM', elf_header(183)), ('32 bit', elf_header(3, elf_class=1)),
+                              ('big endian', elf_header(data=2)), ('Mach-O', b'\xcf\xfa\xed\xfe' + bytes(60)),
+                              ('PE', b'MZ' + bytes(62))):
+            with self.subTest(label), self.assertRaises(SDKError):
+                self.inspect(self.build(files={'bin/tool': header}))
+
+    def test_only_the_first_64_bytes_of_regular_files_are_checked(self):
+        # A static archive is not opened, and a script is not an executable format.
+        self.inspect(self.build(files={'lib/libx.a': b'!<arch>\n' + elf_header(183), 'bin/run': b'#!/bin/sh\n'}))
+
+    def test_build_info_needs_one_os_version_that_gives_the_host_abi(self):
+        base = 'PKGPATH=devel/tool\nOPSYS=NetBSD\nMACHINE_ARCH=x86_64\nLOCALBASE=/usr/pkg\n'
+        for label, info in (('missing', base), ('older release', base + 'OS_VERSION=11.0\n'),
+                            ('other trunk', base + 'OS_VERSION=11.99.12\n'),
+                            ('duplicate', base + 'OS_VERSION=11.99.11\nOS_VERSION=11.99.11\n'),
+                            ('conflict', base + 'OS_VERSION=11.99.11\nOS_VERSION=11.0\n')):
+            with self.subTest(label), self.assertRaisesRegex(SDKError, 'OS_VERSION'):
+                self.inspect(self.build(info=info))
+        self.inspect(self.build(info=base + 'OS_VERSION=11.99.11\n'))
+
+    def test_build_info_needs_one_localbase_for_the_prefix(self):
+        base = 'PKGPATH=devel/tool\nOPSYS=NetBSD\nOS_VERSION=11.99.11\n'
+        for label, info in (('missing', base), ('other', base + 'LOCALBASE=/opt/pkg\n'),
+                            ('duplicate', base + 'LOCALBASE=/usr/pkg\nLOCALBASE=/usr/pkg\n'),
+                            ('conflict', base + 'LOCALBASE=/usr/pkg\nLOCALBASE=/opt/pkg\n')):
+            with self.subTest(label), self.assertRaisesRegex(SDKError, 'LOCALBASE'):
+                self.inspect(self.build(info=info))
+
+    def test_a_package_has_one_build_info(self):
+        with self.assertRaisesRegex(SDKError, 'more than one build info'):
+            self.inspect(self.build(infos=2))
+
+    def test_the_cwd_lines_are_read_as_pkg_install_reads_them(self):
+        for label, cwd in (('none', '@name tool-1.0\nbin/tool\n'),
+                           ('other prefix', '@cwd /opt/pkg\nbin/tool\n'),
+                           ('second prefix', '@cwd /usr/pkg\nbin/tool\n@cwd /opt/pkg\n'),
+                           ('tab', '@cwd\t/opt/pkg\nbin/tool\n'),
+                           ('tab for the prefix', '@cwd\t/usr/pkg\nbin/tool\n'),
+                           ('vertical tab', '@cwd\x0b/opt/pkg\nbin/tool\n'),
+                           ('trailing space', '@cwd /usr/pkg \nbin/tool\n'),
+                           ('leading space', ' @cwd /opt/pkg\nbin/tool\n'),
+                           ('file separator', '@cwd /usr/pkg\x1c\nbin/tool\n'),
+                           ('next line', '@cwd /opt/pkg\x85\nbin/tool\n'),
+                           ('cd alias', '@cwd /usr/pkg\n@cd /opt/pkg\nbin/tool\n')):
+            with self.subTest(label), self.assertRaisesRegex(SDKError, 'exact prefix'):
+                self.inspect(self.build(contents=cwd))
+
+    def test_the_package_may_repeat_the_one_canonical_cwd_line(self):
+        self.inspect(self.build(contents='@name tool-1.0\n@cwd /usr/pkg\nbin/tool\n@cwd /usr/pkg\n'))
+
+    def test_a_unicode_line_separator_does_not_hide_or_invent_a_cwd_line(self):
+        # splitlines would see a second @cwd line here. pkg_install sees one comment.
+        self.inspect(self.build(contents='@name tool-1.0\n@cwd /usr/pkg\n@comment a\x85@cwd /opt/pkg\nbin/tool\n'))
+
+    def test_installation_hooks_are_listed_and_not_refused(self):
+        hooks = []
+        self.inspect(self.build(contents='@name tool-1.0\n@cwd /usr/pkg\n@exec echo hi\n@unexec echo bye\nbin/tool\n',
+                                extra=[('+INSTALL', '#!/bin/sh\n'), ('+DEINSTALL', '#!/bin/sh\n')]), hooks=hooks)
+        self.assertEqual(hooks, ['@exec echo hi', '@unexec echo bye', '+INSTALL', '+DEINSTALL'])
+
+    def test_relocation_declarations_are_refused(self):
+        from emberbsd_sdk.package_relocation import INDEPENDENT
+        with self.assertRaisesRegex(SDKError, 'must not declare relocation'):
+            self.inspect(self.build(contents='@name tool-1.0\n@cwd /usr/pkg\n' + INDEPENDENT + '\nbin/tool\n'))
+
+
+class ExactPrefixCatalogTests(unittest.TestCase):
+    """A catalog and its summary agree on one prefix, and old clients refuse the catalog."""
+
+    def summary(self, *prefixes):
+        records = b''.join(b'PKGNAME=tool%d-1.0\n' % number + (b'' if prefix is None else
+                           b'%s=%s\n' % (catalog.EXACT_PREFIX_FIELD.encode(), prefix.encode())) + b'\n'
+                           for number, prefix in enumerate(prefixes))
+        return gzip.compress(records)
+
+    def test_every_record_needs_the_prefix_of_its_catalog(self):
+        names = {'tool0-1.0', 'tool1-1.0'}
+        data = self.summary('/usr/pkg', '/usr/pkg')
+        self.assertEqual(catalog.summary_conflicts(data, names, exact_prefix='/usr/pkg'),
+                         {'tool0-1.0': [], 'tool1-1.0': []})
+        for label, prefixes in (('mixed', ('/usr/pkg', '/opt/pkg')), ('missing', ('/usr/pkg', None)),
+                                ('none', (None, None))):
+            with self.subTest(label), self.assertRaisesRegex(SDKError, 'differs from the exact prefix'):
+                catalog.summary_conflicts(self.summary(*prefixes), names, exact_prefix='/usr/pkg')
+
+    def test_a_catalog_without_a_prefix_refuses_records_that_carry_one(self):
+        with self.assertRaisesRegex(SDKError, 'catalog has none'):
+            catalog.summary_conflicts(self.summary('/usr/pkg'), {'tool0-1.0'})
+        catalog.summary_conflicts(self.summary(None), {'tool0-1.0'})
+
+    def release(self, os_name='NetBSD'):
+        host = dict(os=os_name, arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+        return host, dict(artifacts=[dict(id='summary', kind='package-index', host=host, target=None)])
+
+    def test_the_catalog_key_is_optional_and_checked(self):
+        host, release = self.release()
+        value = dict(schema=catalog.CATALOG_SCHEMA, repository='netbsd-amd64-host', summary='summary',
+                     packages=[], sets={})
+        artifact = dict(host=host, target=None)
+        self.assertNotIn('exact_prefix', catalog.parse_catalog(json_bytes(value), release, artifact))
+        value['exact_prefix'] = '/usr/pkg'
+        self.assertEqual(catalog.parse_catalog(json_bytes(value), release, artifact)['exact_prefix'], '/usr/pkg')
+        for label, prefix in (('relative', 'usr/pkg'), ('parent', '/usr/../pkg'), ('number', 5)):
+            with self.subTest(label), self.assertRaises(SDKError):
+                catalog.parse_catalog(json_bytes(dict(value, exact_prefix=prefix)), release, artifact)
+        value['unknown'] = 1
+        with self.assertRaisesRegex(SDKError, 'invalid binary package catalog'):
+            catalog.parse_catalog(json_bytes(value), release, artifact)
+
+    def test_only_a_netbsd_host_catalog_can_have_a_prefix(self):
+        host, release = self.release('Darwin')
+        value = dict(schema=catalog.CATALOG_SCHEMA, repository='darwin-host', summary='summary',
+                     packages=[], sets={}, exact_prefix='/usr/pkg')
+        with self.assertRaisesRegex(SDKError, 'NetBSD host catalog'):
+            catalog.parse_catalog(json_bytes(value), release, dict(host=host, target=None))
+
+
 class ExactPrefixTests(BinaryReleaseFixture):
     """A NetBSD ELF host package is built for one prefix and says so."""
 
     HOST = dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
 
     def exact(self, *, prefix='/usr/pkg', localbase='/usr/pkg', marker='', payload=b'fixture data\n',
-              name='devel/generator', declared='/usr/pkg'):
-        info = '' if localbase is None else 'LOCALBASE=' + localbase + '\n'
+              name='devel/generator', declared='/usr/pkg', os_version='11.99.11', extra=''):
+        info = ('' if localbase is None else 'LOCALBASE=' + localbase + '\n') + extra
         path = self.package(name, opsys='NetBSD', arch='x86_64', marker=marker, payload=payload,
-                            prefix=prefix, extra_build_info=info)
+                            prefix=prefix, extra_build_info=info, os_version=os_version)
         repo = dict(id='netbsd-amd64-host', host=dict(self.HOST), target=None, graph=str(self.graph_path),
                     sets=['kernel'], packages={'host:' + name: path}, exact_prefix=declared)
         self.spec['repositories'].append(repo)
@@ -727,6 +891,26 @@ class ExactPrefixTests(BinaryReleaseFixture):
             records = catalog.parse_summary(stream.read())
         self.assertEqual(records[0][catalog.EXACT_PREFIX_FIELD], ['/usr/pkg'])
         self.assertEqual(summary['host'], self.HOST)
+        # An old client reads only the five known keys, so it refuses this catalog.
+        self.assertEqual(host['exact_prefix'], '/usr/pkg')
+
+    def test_requires_the_os_version_of_the_host_abi(self):
+        for label, kwargs, message in (('older release', dict(os_version='11.0'), 'OS_VERSION'),
+                                       ('other trunk', dict(os_version='11.99.12'), 'OS_VERSION'),
+                                       ('duplicate LOCALBASE', dict(extra='LOCALBASE=/usr/pkg\n'), 'LOCALBASE')):
+            with self.subTest(label), patch.object(self.crypto, 'sign_package') as sign:
+                self.spec['repositories'].clear()
+                self.exact(**kwargs)
+                with self.assertRaisesRegex(SDKError, message):
+                    self.compose()
+                sign.assert_not_called()
+
+    def test_lists_installation_hooks_without_refusing_them(self):
+        self.exact(marker='@exec echo installed\n')
+        log = StringIO()
+        with redirect_stderr(log):
+            self.compose()
+        self.assertIn('runs installation hooks: @exec echo installed', log.getvalue())
 
     def test_requires_a_package_built_for_the_prefix(self):
         for label, kwargs, message in (

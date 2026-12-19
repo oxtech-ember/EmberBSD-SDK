@@ -21,7 +21,7 @@ from . import client_entry, paths, package_automatic, prefix_lock
 from .binary_catalog import load_release_catalogs, select_packages
 from .desktop_apps import bind_installed_desktops
 from .binary_release import _arch, _matches
-from .client_config import load_config, validate_config
+from .client_config import load_config, require_exact_repository, validate_config
 from .errors import SDKError
 from .host_prefix import load_host_prefix
 from .host_identity import native_cpu
@@ -68,6 +68,7 @@ def catalog_index(release, catalogs, config, installer):
         if repository not in config['repositories']:
             continue
         cfg = config['repositories'][repository]
+        require_exact_repository(catalog, cfg)
         if repository not in installed_by_repo:
             installed_by_repo[repository] = installer.installed(cfg, recover=False)
         present = installed_by_repo[repository]
@@ -158,6 +159,7 @@ def installation_plan(release, catalogs, config, installer, cache, *, sets=(), r
     for catalog in catalogs:
         repository = catalog['repository']
         cfg = config['repositories'][repository]
+        require_exact_repository(catalog, cfg)
         if repository not in installed:
             installed[repository] = installer.installed(cfg, recover=False)
         for package in catalog['packages']:

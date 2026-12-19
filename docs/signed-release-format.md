@@ -105,9 +105,12 @@ versions.
 A NetBSD host repository (`host.os` is `NetBSD`) uses the same label as a
 native target. For a package with an
 [exact prefix](binary-catalog.md#exact-prefix-host-packages), the signed
-`pkg_summary` also carries `EMBERBSD_EXACT_PREFIX`. That field names the one
-install prefix the package is built for. The client installs it only into that
-prefix.
+`pkg_summary` carries `EMBERBSD_EXACT_PREFIX` on every record, and
+`catalog.json` has the key `exact_prefix`. Both name the one install prefix
+the packages are built for. A client that knows the key compares it with the
+configured prefix and refuses a different one. An older client refuses the
+catalog, because it accepts only the five original keys. The summary field
+alone would not stop an older client.
 
 IDs use lowercase letters, digits, `.`, `_`, `-`, starting with a letter/digit.
 Paths use nonempty ASCII segments of letters, digits, `.`, `_`, `+`, `-`.

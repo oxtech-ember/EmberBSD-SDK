@@ -95,7 +95,7 @@ def parse_exact_prefix(value):
     return value
 
 
-def summary_conflicts(data, pkgnames, *, reuse=None):
+def summary_conflicts(data, pkgnames, *, reuse=None, exact_prefix=None):
     """Map each catalog package to its explicit CONFLICTS patterns from the signed summary."""
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
@@ -113,8 +113,13 @@ def summary_conflicts(data, pkgnames, *, reuse=None):
                 raise SDKError('invalid package reuse key')
             if reuse is not None:
                 reuse[name] = key
-        if EXACT_PREFIX_FIELD in record:
-            parse_exact_prefix(scalar(record, EXACT_PREFIX_FIELD))
+        # An exact-prefix catalog needs the same prefix on every record. Any
+        # other catalog must not carry the field.
+        if exact_prefix is None:
+            if EXACT_PREFIX_FIELD in record:
+                raise SDKError('package summary has an exact prefix, but the catalog has none')
+        elif record.get(EXACT_PREFIX_FIELD) != [exact_prefix]:
+            raise SDKError('package summary differs from the exact prefix of its catalog: ' + name)
         conflicts[name] = list(record.get('CONFLICTS', []))
     if set(conflicts) != set(pkgnames):
         raise SDKError('binary summary and catalog packages differ')
@@ -131,7 +136,10 @@ def scalar(record, key):
 def parse_catalog(data, release, catalog_artifact):
     """Validate a catalog against an already authenticated release inventory."""
     value = loads_json(data)
-    if (not isinstance(value, dict) or set(value) != {'schema', 'repository', 'summary', 'packages', 'sets'} or
+    # The optional key exact_prefix makes a client that does not know it refuse
+    # the catalog, so such a client cannot install a package for another prefix.
+    keys = {'schema', 'repository', 'summary', 'packages', 'sets'}
+    if (not isinstance(value, dict) or set(value) not in (keys, keys | {'exact_prefix'}) or
             value['schema'] != CATALOG_SCHEMA or
             not isinstance(value['repository'], str) or
             not re.fullmatch('[a-z0-9][a-z0-9._-]*', value['repository'])):
@@ -139,6 +147,10 @@ def parse_catalog(data, release, catalog_artifact):
     artifacts = {item['id']: item for item in release['artifacts']}
     platform = (catalog_artifact['host'], catalog_artifact['target'])
     role = 'host' if platform[0] else 'target'
+    if 'exact_prefix' in value:
+        parse_exact_prefix(value['exact_prefix'])
+        if not platform[0] or platform[0]['os'] != 'NetBSD':
+            raise SDKError('only a NetBSD host catalog can have an exact prefix')
     summary = artifacts.get(value['summary']) if isinstance(value['summary'], str) else None
     if (summary is None or summary['kind'] != 'package-index' or
             (summary['host'], summary['target']) != platform):
@@ -205,7 +217,8 @@ def load_release_catalogs(release, directory, repositories=(), *, reuse_index=No
         # The signed summary can carry a build key without changing the catalog
         # wire format. Only selectable records can supply a target archive.
         keys = {}
-        catalog['conflicts'] = summary_conflicts(data, {p['pkgname'] for p in catalog['packages']}, reuse=keys)
+        catalog['conflicts'] = summary_conflicts(data, {p['pkgname'] for p in catalog['packages']}, reuse=keys,
+                                                 exact_prefix=catalog.get('exact_prefix'))
         if keys and not summary['target']:
             raise SDKError('native packages cannot carry a target reuse key')
         if reuse_index is not None:

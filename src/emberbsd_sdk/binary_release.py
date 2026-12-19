@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -34,6 +35,7 @@ from .release_signing import read_bytes, write_new
 from .client_config import _arch
 
 _MACHINES = {'aarch64': 183, 'x86_64': 62, 'i386': 3, 'earmv7hf': 40, 'riscv64': 243, 'riscv32': 243}
+_NETBSD_OSABI = (0, 2)  # SYSV, as in NetBSD amd64 binaries, and ELFOSABI_NETBSD
 _MACHO = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xfe\xed\xfa\xce'}
 
 
@@ -215,30 +217,60 @@ def scan_prefix_paths(root, forbidden_prefixes, *, jobs=None):
         return sorted(name for name in results if name is not None)
 
 
-def _require_exact_prefix(lines, prefix):
-    """Check that one packing list is built for exactly this prefix."""
-    from . import package_relocation
-    declared = (package_relocation.INDEPENDENT, package_relocation.MARKER, package_relocation.HOOKS)
-    if any(line in declared or line.startswith((package_relocation.SOURCE, package_relocation.TEXT))
-           for line in lines):
-        raise SDKError('exact-prefix package must not declare relocation')
-    if {line[5:] for line in lines if line.startswith('@cwd ')} != {prefix}:
+def _require_exact_prefix(lines, prefix, hooks):
+    """Check one packing list, read as pkg_install reads it, for this prefix.
+
+    Every cwd command must be the canonical line for the prefix, so no other
+    spelling of @cwd can move the installation. Installation commands are
+    allowed and are listed in hooks.
+    """
+    from . import package_relocation as relocation
+    cwd = []
+    for line in lines:
+        parsed = relocation.plist_command(line)
+        if parsed is None:
+            continue
+        command, argument = parsed
+        if command == 'comment' and argument.startswith('emberbsd-'):
+            raise SDKError('exact-prefix package must not declare relocation')
+        if command in relocation.CWD_COMMANDS:
+            cwd.append(line)
+        elif command in ('exec', 'unexec'):
+            hooks.append('@' + command + ' ' + argument[:80])
+    if not cwd or any(line != '@cwd ' + prefix for line in cwd):
         raise SDKError('package is not built for the exact prefix ' + prefix)
 
 
+def _require_exact_build_info(data, prefix, abi):
+    """Exactly one LOCALBASE for the prefix and one OS_VERSION for the host label."""
+    from .package_install import native_abi
+    fields = data.decode('utf-8').split('\n')
+    if [line[len('LOCALBASE='):] for line in fields if line.startswith('LOCALBASE=')] != [prefix]:
+        raise SDKError('package build info needs one LOCALBASE equal to the exact prefix ' + prefix)
+    versions = [line[len('OS_VERSION='):] for line in fields if line.startswith('OS_VERSION=')]
+    if len(versions) != 1 or native_abi(versions[0]) != abi:
+        raise SDKError('package build info OS_VERSION does not give the host ABI ' + abi)
+
+
 def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=(),
-                    exact_prefix=None, host=None):
+                    exact_prefix=None, host=None, hooks=None):
     """Inspect producer tar payloads without extracting or executing them.
 
     Header checks catch foreign dynamic payloads. They do not replace the recipe's
     target linkage/ABI checks or inspect objects nested in static archives.
 
     A native package normally declares prefix independence or text relocation.
-    With exact_prefix it must instead be built for that prefix and carry no
-    relocation declaration. Its ELF files must match the CPU of host.
+    With exact_prefix it must instead be built for that prefix and for the
+    host ABI, and carry no relocation declaration. The first 64 bytes of each
+    regular file must be a valid header of the host: an ELF file needs the host
+    CPU, class, byte order and a SYSV or NetBSD OS/ABI byte. Mach-O and PE files
+    are refused. Static archives are not opened. Installation commands and
+    scripts are appended to hooks, if it is a list.
     """
     platform = target or (host if exact_prefix is not None else None)
-    localbase = None
+    require_native_relocation = require_native_relocation or exact_prefix is not None
+    hooks = [] if hooks is None else hooks
+    info_seen = False
     prefixes = local_producer_prefixes(forbidden_prefixes, [path])
     scanner = _ProducerPathScanner(prefixes)
     handle, before = open_regular(path)
@@ -259,10 +291,11 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     data = stream.read()
                     if scanner.stream(stream, data):
                         raise SDKError(f'package member contains a producer path: {name}')
-                    lines = data.decode('utf-8').splitlines()
                     if exact_prefix is not None:
-                        _require_exact_prefix(lines, exact_prefix)
+                        from .package_relocation import packing_lines
+                        _require_exact_prefix(packing_lines(data.decode('utf-8')), exact_prefix, hooks)
                         continue
+                    lines = data.decode('utf-8').splitlines()
                     independent = lines.count(package_relocation.INDEPENDENT)
                     markers = lines.count(package_relocation.MARKER)
                     declaration = package_relocation.declaration(lines)
@@ -273,10 +306,17 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     continue
                 stream = archive.extractfile(member)
                 initial = b''
+                if exact_prefix is not None and name in ('+INSTALL', '+DEINSTALL'):
+                    hooks.append(name)
                 if name == '+BUILD_INFO':
                     if member.size > 1024 * 1024:
                         raise SDKError('package build info exceeds size limit')
+                    if exact_prefix is not None and info_seen:
+                        raise SDKError('package has more than one build info')
+                    info_seen = True
                     initial = stream.read()
+                    if exact_prefix is not None:
+                        _require_exact_build_info(initial, exact_prefix, host['abi'])
                     fields = initial.decode('utf-8').splitlines()
                     for line in fields:
                         key, separator, value = line.partition('=')
@@ -286,8 +326,6 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                         if (separator and key == 'BUILD_HOST' and
                                 not re.fullmatch(r'[A-Za-z0-9_-]+ [A-Za-z0-9_-]+', value)):
                             raise SDKError('public BUILD_HOST must contain only the host OS and architecture')
-                        if separator and key == 'LOCALBASE':
-                            localbase = value
                         if separator and key in ('NO_BIN_ON_FTP', 'RESTRICTED') and value.strip():
                             raise SDKError(f'package redistribution restriction: {path}: {key}')
                 elif not name.startswith('+'):
@@ -302,14 +340,16 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                             if machine is None:
                                 raise SDKError('binary inspection does not support this architecture yet')
                             parse_elf_header(header, label=name, machine=machine)
+                            if exact_prefix is not None and header[7] not in _NETBSD_OSABI:
+                                raise SDKError(f'ELF file is not for SYSV or NetBSD: {name}')
                 if scanner.stream(stream, initial):
                     raise SDKError(f'package member contains a producer path: {name}')
     except (tarfile.TarError, UnicodeError) as exc:
         raise SDKError(f'expected a pkg_tools producer archive: {path}: {exc}') from exc
     if require_native_relocation and not contents_seen:
         raise SDKError('native package missing packing list')
-    if exact_prefix is not None and localbase != exact_prefix:
-        raise SDKError('package build info LOCALBASE differs from the exact prefix ' + exact_prefix)
+    if exact_prefix is not None and not info_seen:
+        raise SDKError('package has no build info')
     verify_stable(path, before)
     return payload_size
 
@@ -509,13 +549,18 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
             signed = stream.read(8) == b'!<arch>\n'
         if signed:
             crypto.verify_package(path, trust)
+        hooks = []
         try:
             payload_size = inspect_package(path, spec['target'], require_native_relocation=role == 'host',
                                            forbidden_prefixes=forbidden_prefixes, exact_prefix=exact,
-                                           host=spec['host'])
+                                           host=spec['host'], hooks=hooks)
         except SDKError as exc:
             root = node['root'].removesuffix('@native')
             raise SDKError(f'{root} {name}: {exc}') from exc
+        if hooks:
+            # The signature makes the publisher accountable for these commands.
+            # They run as the installing user, often root, when pkg_add adds the package.
+            print(f'warning: {name} runs installation hooks: ' + '; '.join(hooks), file=sys.stderr)
         if payload_size > size:
             raise SDKError('package payload exceeds its declared unpacked size')
         verify_stable(path, before)
@@ -657,6 +702,8 @@ def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
         old = repositories.get(repo['id'])
         if old and (repo['host'], repo['target']) != (old['host'], old['target']):
             raise SDKError('current repository platform cannot change: ' + repo['id'])
+        if old and old['catalog'].get('exact_prefix') != repo.get('exact_prefix'):
+            raise SDKError('repository exact prefix cannot change: ' + repo['id'])
         prepared.append(_prepare_repository(crypto, repo, ports_root, spec['sources'], trust,
                                            old['entries'] if old else None, additions=additions,
                                            checksums=checksums, forbidden_prefixes=forbidden_prefixes))
@@ -754,6 +801,8 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
                                              'package-index', size=len(summary))
             catalog = dict(schema=CATALOG_SCHEMA, repository=repo['id'], summary=summary_id,
                            packages=[packages[root] for root in sorted(packages)], sets=groups)
+            if exact is not None:
+                catalog['exact_prefix'] = exact
             data = json_bytes(catalog)
             artifact = _artifact(repo, repo['id'] + '-catalog', repo['id'] + '/catalog.json',
                                  'package-index', size=len(data))

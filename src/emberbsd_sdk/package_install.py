@@ -88,7 +88,7 @@ def inspect_install_paths(package, config, *, visit=None):
                 if name == '+CONTENTS':
                     if member.size > 8 * 1024 * 1024:
                         raise SDKError('oversized package packing list')
-                    lines = archive.extractfile(member).read().decode('utf-8').splitlines()
+                    lines = package_relocation.packing_lines(archive.extractfile(member).read().decode('utf-8'))
                     relocation = package_relocation.declaration(lines)
                     deferred_hooks = package_relocation.HOOKS in lines
                     portable = (PORTABLE_PREFIX in lines or relocation is not None) and not config.get('target')
@@ -102,11 +102,12 @@ def inspect_install_paths(package, config, *, visit=None):
                             raise SDKError('text relocation is a distinct native package contract')
                         from .bootstrap_bundle import relocate_text
                         relocate_text(b'', relocation[0].encode(), config['prefix'].encode())
-                    if portable and any(line.startswith(('@exec ', '@unexec ')) for line in lines):
+                    if portable and package_relocation.plist_commands(lines, ('exec', 'unexec')):
                         raise SDKError('prefix-independent package contains installation commands')
                     for line in lines:
-                        if line.startswith('@cwd '):
-                            value = line[5:]
+                        parsed = package_relocation.plist_command(line)
+                        if parsed is not None and parsed[0] in package_relocation.CWD_COMMANDS:
+                            value = parsed[1]
                             if original_prefix is None:
                                 original_prefix = value
                                 if relocation is not None and relocation[0] != value:

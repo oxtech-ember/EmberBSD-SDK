@@ -94,21 +94,55 @@ class HostIdentityTests(unittest.TestCase):
                 with self.assertRaises(SDKError):
                     package_install.install_paths(config(rejected, release))
 
-    def test_netbsd_host_repository_must_match_the_running_abi_label(self):
+    def test_exact_prefix_repository_must_match_the_running_abi_label(self):
         self.run.return_value.stdout = b'amd64\n'
         for release, accepted, rejected in (('11.99.11', 'netbsd-11.99.11', 'netbsd-11'),
                                             ('11.1', 'netbsd-11', 'netbsd-11.99.11')):
-            def config(label):
+            def repository(label):
                 host = dict(os='NetBSD', arch='amd64', abi=label, runtime='libc++')
-                return dict(schema='emberbsd.sdk-client.v1', host_prefix='/usr', cache_dir='/cache',
-                            state_dir='/state', repositories={'netbsd-amd64-host': dict(
-                                prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb', host=host)})
+                return dict(prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb', host=host)
+            catalog = dict(repository='netbsd-amd64-host', exact_prefix='/usr/pkg')
             with self.subTest(release=release), \
-                 patch('emberbsd_sdk.package_install.platform.release', return_value=release):
-                value = config(accepted)
-                self.assertIs(sdk_client.validate_config(value), value)
+                 patch('emberbsd_sdk.client_config.platform.release', return_value=release), \
+                 patch('emberbsd_sdk.client_config.platform.system', return_value='NetBSD'):
+                sdk_client.require_exact_repository(catalog, repository(accepted))
                 with self.assertRaisesRegex(SDKError, 'ABI'):
-                    sdk_client.validate_config(config(rejected))
+                    sdk_client.require_exact_repository(catalog, repository(rejected))
+
+    def test_exact_prefix_catalog_needs_the_configured_prefix(self):
+        catalog = dict(repository='netbsd-amd64-host', exact_prefix='/usr/pkg')
+        host = dict(os='NetBSD', arch='amd64', abi='netbsd-11', runtime='libc++')
+        with patch('emberbsd_sdk.client_config.platform.system', return_value='Linux'):
+            sdk_client.require_exact_repository(catalog, dict(prefix='/usr/pkg', host=host))
+            with self.assertRaisesRegex(SDKError, 'built for the prefix /usr/pkg'):
+                sdk_client.require_exact_repository(catalog, dict(prefix='/opt/pkg', host=host))
+            with self.assertRaisesRegex(SDKError, 'built for the prefix /usr/pkg'):
+                sdk_client.require_exact_repository(catalog, dict(host=host))
+
+    def test_the_plan_and_the_index_refuse_an_exact_catalog_for_another_prefix(self):
+        host = dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+        catalogs = [dict(repository='netbsd-amd64-host', exact_prefix='/usr/pkg', packages=[], sets={})]
+        config = dict(repositories={'netbsd-amd64-host': dict(prefix='/opt/pkg', pkgdb='/opt/pkg/pkgdb', host=host)})
+        release = dict(artifacts=[])
+        with self.assertRaisesRegex(SDKError, 'built for the prefix /usr/pkg'):
+            sdk_client.catalog_index(release, catalogs, config, SimpleNamespace())
+        with self.assertRaisesRegex(SDKError, 'built for the prefix /usr/pkg'):
+            sdk_client.installation_plan(release, catalogs, config, SimpleNamespace(), None)
+
+    def test_netbsd_host_without_an_exact_prefix_is_not_checked_against_the_running_abi(self):
+        self.run.return_value.stdout = b'amd64\n'
+        for abi in (None, 'netbsd-9'):
+            host = dict(os='NetBSD', arch='amd64', runtime='libc++')
+            if abi:
+                host['abi'] = abi
+            value = dict(schema='emberbsd.sdk-client.v1', host_prefix='/usr', cache_dir='/cache',
+                         state_dir='/state', repositories={'netbsd-amd64-host': dict(
+                             prefix='/opt/pkg', pkgdb='/opt/pkg/pkgdb', host=host)})
+            with self.subTest(abi=abi), \
+                 patch('emberbsd_sdk.client_config.platform.release', return_value='11.99.11'):
+                self.assertIs(sdk_client.validate_config(value), value)
+        sdk_client.require_exact_repository(dict(repository='netbsd-amd64-host'),
+                                            dict(prefix='/opt/pkg', host=host))
 
     def test_default_prefix_requires_matching_actual_elf_cpu(self):
         with tempfile.TemporaryDirectory() as temp:

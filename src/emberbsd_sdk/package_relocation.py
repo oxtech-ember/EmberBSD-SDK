@@ -17,6 +17,37 @@ READY = '+EMBERBSD_RELOCATION_READY'
 HOOKS = '@comment emberbsd-deferred-hooks-v1'
 
 
+_C_SPACE = ' \t\n\v\f\r'
+CWD_COMMANDS = ('cwd', 'cd')
+
+
+def packing_lines(text):
+    """Split a packing list at newlines only, as pkg_install reads it.
+
+    str.splitlines also splits at \\x1c, \\x85 and other separators that
+    pkg_install keeps inside one line.
+    """
+    return text.split('\n')
+
+
+def plist_command(line):
+    """Return (command, argument) of an '@' line, split at C whitespace."""
+    if not line.startswith('@'):
+        return None
+    end = next((index for index, char in enumerate(line) if index and char in _C_SPACE), len(line))
+    return line[1:end], line[end:].strip(_C_SPACE)
+
+
+def plist_commands(lines, names):
+    """Arguments of the packing-list commands in names, as pkg_install sees them."""
+    result = []
+    for line in lines:
+        parsed = plist_command(line)
+        if parsed is not None and parsed[0] in names:
+            result.append(parsed[1])
+    return result
+
+
 def declaration(lines):
     if MARKER not in lines:
         if HOOKS in lines:
