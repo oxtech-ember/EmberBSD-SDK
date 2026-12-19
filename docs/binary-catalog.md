@@ -111,8 +111,10 @@ these checks. A package that fails one of them is not signed:
   archive. Other names are checked, so a kernel module needs the host CPU.
 - A file in a `testdata` directory below a `src` directory is not checked. The
   Go package keeps programs for other systems there as test data.
-- A symbolic or hard link to a file that was not checked is refused, unless the
-  link itself is such a file.
+- A PE file with an `.exe` name is not checked. The host cannot load it. Python
+  installer packages carry such Windows launcher templates. A PE file with
+  another name is refused.
+- A symbolic or hard link to a file that was not checked is refused.
 - The usual producer path scan still runs. `--forbid-prefix` cannot name the
   exact prefix or one of its parents.
 

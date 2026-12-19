@@ -762,11 +762,13 @@ class ExactPrefixInspectionTests(unittest.TestCase):
         self.inspect(self.build(files={'go/race_linux.syso': typed(1), 'go/race_big.syso': typed(1, data=2),
                                        'go/race_darwin.syso': macho_object, 'go/obj.o': typed(1),
                                        'go/src/testdata/exec': typed(2),
-                                       'go/src/debug/testdata/sub/pe': b'MZ' + bytes(62)}))
+                                       'go/src/debug/testdata/sub/pe': b'MZ' + bytes(62),
+                                       'lib/installer/_scripts/t32.exe': b'MZ' + bytes(62)}))
         for name, header in (('lib/race.so', typed(3)), ('bin/exec', typed(2)), ('stand/mod.kmod', typed(1)),
                              ('go/src/testdata', typed(2)), ('go/src/nottestdata/exec', typed(2)),
                              ('bin/testdata/exec', typed(2)), ('go/src/testdata/../exec', typed(2)),
-                             ('go/darwin.syso', macho_program), ('go/short.syso', typed(1)[:17])):
+                             ('go/darwin.syso', macho_program), ('go/short.syso', typed(1)[:17]),
+                             ('lib/module.dll', b'MZ' + bytes(62)), ('bin/tool.exe', elf_header(183))):
             with self.subTest(name), self.assertRaises(SDKError):
                 self.inspect(self.build(files={name: header}))
 

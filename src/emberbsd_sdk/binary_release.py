@@ -259,12 +259,14 @@ def _never_loaded(name, header):
     A linker reads a relocatable object file, as it reads a member of a static
     archive. A kernel module is also relocatable, so only object file names
     qualify. Go keeps programs for other systems in testdata directories below
-    its src directory.
+    its src directory. Python installers carry Windows .exe launchers.
     """
     parts = name.split('/')
     if '..' in parts:
         return False
     if 'src' in parts and 'testdata' in parts[parts.index('src') + 1:-1]:
+        return True
+    if header.startswith(b'MZ') and name.endswith('.exe'):
         return True
     if not name.endswith(('.o', '.syso')):
         return False
@@ -289,8 +291,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     host ABI, and carry no relocation declaration. The first 64 bytes of each
     regular file must be a valid header of the host: an ELF file needs the host
     CPU, class, byte order and a SYSV or NetBSD OS/ABI byte. Mach-O and PE files
-    are refused. Object files and Go test data are not checked, and no other
-    member may link to them. Static archives are not opened. Installation
+    are refused. Object files, Go test data and Windows .exe files are not
+    checked, and no other member may link to them. Static archives are not opened. Installation
     commands and scripts are appended to hooks, if it is a list.
     """
     platform = target or (host if exact_prefix is not None else None)
