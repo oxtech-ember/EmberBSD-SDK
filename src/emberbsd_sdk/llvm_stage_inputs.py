@@ -322,8 +322,9 @@ def inputs_digest(rows, directories, private_headers=()):
     return hashlib.sha256(lines.encode('utf-8', 'surrogateescape')).hexdigest()
 
 
-def stage_key(target, llvm_source, compiler, digest):
-    material = dict(format='emberbsd-llvm-stage-key', version=2, target=target,
+def stage_key(target, llvm_source, compiler, digest, *, libedit=None, libedit_source=None):
+    material = dict(format='emberbsd-llvm-stage-key', version=3, target=target,
+                    libedit=libedit, libedit_source=libedit_source,
                     inputs=digest, llvm_source=llvm_source, compiler=compiler)
     encoded = json.dumps(material, sort_keys=True, separators=(',', ':')).encode('utf-8')
     return hashlib.sha256(encoded).hexdigest()
@@ -358,7 +359,8 @@ def make_record(receipts, git, target):
     digest = inputs_digest(rows, directories, private)
     return dict(format=FORMAT, version=VERSION, target=target, os_commit=commit,
                 directories=directories, phases=phases, inputs=digest, private_headers=private,
-                key=stage_key(target, base['llvm_source'], base['compiler'], digest))
+                key=stage_key(target, base['llvm_source'], base['compiler'], digest,
+                              libedit=base.get('libedit'), libedit_source=first['paths'].get('libedit-source')))
 
 
 def read_record(path):

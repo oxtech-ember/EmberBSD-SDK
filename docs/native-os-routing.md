@@ -149,15 +149,13 @@ headers below `sys/dev`. Keep directories with a Makefile, all installed
 header names, observed dependencies and new headers. If either phase lacks
 evidence, keep all driver headers. Kernel builds use their own dependencies.
 
-The record's key is
-a hash of the Git blob ids and modes of those files, the LLVM source record
-and the compiler record. A later run selects the first recorded stage set
-whose key, computed at the new OS commit, is unchanged, so an OS change that
-the stage never reads, such as usr.bin/config, reuses the completed stages.
-Otherwise the run uses a stage set named by a hash of the whole OS source
-tree (not the commit), the LLVM source record and the compiler record, which
-builds new stages incrementally from the shared `obj/llvm-bootstrap`
-objects; a new commit with the same tree reuses them. Each stage is still
+The key binds Git blob IDs and modes, the LLVM source and compiler
+records, and the libedit source path and receipt. The coordinator uses
+the first recorded set with matching inputs. For example, an unrelated
+change to `usr.bin/config` can reuse a complete set. Otherwise, the OS
+tree and the same external inputs select a new stage directory. The
+builder reuses compatible objects in `obj/llvm-bootstrap`. A commit with
+the same tree can reuse the completed stages. Each stage is still
 checked against its receipt before reuse: its recorded inputs, or without a
 record its whole OS tree, must be identical at the built and the current
 commit. Older stage subdirectories are kept; remove unused ones when no

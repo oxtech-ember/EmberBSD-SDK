@@ -409,10 +409,6 @@ def _release(work, node, nodes, plan, config, prefix):
     # Do not switch every directory when one producer selects a new source.
     mk = [f'{name}={value}' for name, value in plan['profile']['os']['mk'].items()]
     material = [build_profile._key(platform), *(nodes[item]['input_key'] for item in RUNTIME_NODES)]
-    # libedit is outside the OS prepared-source refresh contract.
-    if 'EMBER_LIBEDIT_SOURCE' in sources:
-        libedit = sources['EMBER_LIBEDIT_SOURCE']
-        material.append(f'libedit={libedit}={build_profile.source_manifest_digest(libedit)}')
     # Other MK* options build other objects: make does not see a changed option.
     # Older contexts applied these options only to the final OS. Keep their
     # keys when the LLVM stage defaults already select the requested values.

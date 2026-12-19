@@ -1067,7 +1067,8 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         record = dict(format=llvm_stage_inputs.FORMAT, version=llvm_stage_inputs.VERSION, target='aarch64',
                       os_commit=receipt['sources']['os']['commit'], directories=directories, phases={},
                       inputs=digest, key=llvm_stage_inputs.stage_key(
-                          'aarch64', receipt['signature']['llvm_source'], receipt['signature']['compiler'], digest))
+                          'aarch64', receipt['signature']['llvm_source'], receipt['signature']['compiler'], digest,
+                          libedit=receipt['signature']['libedit'], libedit_source=receipt['paths']['libedit-source']))
         llvm_stage_inputs.write_record(str(Path(first.stage_root) / llvm_stage_inputs.RECORD), record)
         # config(1) is not read by the stage: the completed stage is returned.
         write(Path(source) / 'usr.bin/config/main.c', 'int config_changed;\n')
@@ -1118,8 +1119,14 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         selected = type('Selected', (), {
             'sources': {'os': {'path': str(source), 'commit': commit_id}}, 'git': git,
             'llvm_source_record': llvm_source, 'compiler_record': compiler,
+            'libedit_record': None, 'paths': {'libedit-source': None},
         })()
         self.assertEqual(coordinator.matching_stage(selected), 'a-match')
+        selected.libedit_record = {'tree_sha256': '1' * 64}
+        self.assertIsNone(coordinator.matching_stage(selected))
+        selected.libedit_record = None
+        selected.paths['libedit-source'] = '/prepared/new'
+        self.assertIsNone(coordinator.matching_stage(selected))
 
     def test_matching_stage_rejects_symlinked_stage_entry(self):
         source = self.root / 'matching-os-symlink'
@@ -1144,6 +1151,7 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         selected = type('Selected', (), {
             'sources': {'os': {'path': str(source), 'commit': commit_id}}, 'git': git,
             'llvm_source_record': llvm_source, 'compiler_record': compiler,
+            'libedit_record': None, 'paths': {'libedit-source': None},
         })()
         with self.assertRaisesRegex(SDKError, 'not a real LLVM stage directory'):
             coordinator.matching_stage(selected)

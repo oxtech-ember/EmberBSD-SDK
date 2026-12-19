@@ -744,10 +744,27 @@ class SysrootBuilder:
                         os.path.isabs(old_binding[0][len(prefix):])):
                     moved.add(name)
             changed.update(moved)
-            if not changed and runtime is None:
+            # Libedit has a dedicated receipt, not a common-source record.
+            # Its OS owners include generated headers and static consumers.
+            edit = 'EMBER_LIBEDIT_SOURCE='
+            previous = [f[len(edit):] for f in old_flags if f.startswith(edit)]
+            selected = [f[len(edit):] for f in new_flags if f.startswith(edit)]
+            edit_roots = set()
+            if old.get('libedit') != new.get('libedit') or previous != selected:
+                if (len(previous) != 1 or len(selected) != 1 or
+                        not os.path.isabs(previous[0]) or not os.path.isabs(selected[0]) or
+                        selected[0] != self.paths.get('libedit-source')):
+                    return False
+                libedit.validate_identity(old['libedit'])
+                libedit.validate_identity(new['libedit'])
+                old['libedit'] = copy.deepcopy(new['libedit'])
+                edit_roots.update((previous[0], selected[0]))
+            if not changed and not edit_roots and runtime is None:
                 return False
             prefixes = tuple('EMBER_' + name.upper().replace('-', '_') + '_SOURCE='
                              for name in changed if name in common_packages)
+            if edit_roots:
+                prefixes += (edit,)
             if runtime is not None:
                 prefixes += ('EMBER_EXTERNAL_LLVM_RUNTIME=', 'EMBER_LLVM_RESOURCE_DIR=', 'EMBER_LLVM_SOURCE=')
             if runtime_kind == 'bootstrap':
@@ -817,7 +834,9 @@ class SysrootBuilder:
             if getattr(self, 'llvm_phase', None) == 'headers' and self.compiler_family() == 'clang':
                 # Native producers have their own tools-context refresh.
                 extra['scan_consumers'] = False
-            source_roots = set()
+            source_roots = edit_roots.copy()
+            if edit_roots:
+                changed.add('libedit')
             for name in before.keys() | after.keys():
                 if name not in common_packages:
                     continue

@@ -181,6 +181,18 @@ class ReleaseNodeTests(ProfileFixture):
             self.assertEqual(after_move[name], before[name], name)
             self.assertEqual(after_edit[name], before[name], name)
 
+    def test_libedit_source_changes_keep_the_object_and_tool_directories(self):
+        self.run_sets()
+        before = self.calls[-1][0]
+        moved = self.write('updated/libedit-source.json', '{"tree_sha256": "%s"}' % ('1' * 64)).parent
+        profile_build._write_record(self.work, self.nodes['source:EMBER_LIBEDIT_SOURCE'],
+                                    {'EMBER_LIBEDIT_SOURCE': str(moved)})
+        self.run_sets()
+        after = self.calls[-1][0]
+        self.assertEqual(after['libedit-source'], str(moved))
+        for key in ('objects', 'tools', 'llvm-objects', 'runtime-work', 'llvm-stage-root', 'destination'):
+            self.assertEqual(after[key], before[key], key)
+
     def test_failed_replacement_preserves_the_last_complete_sets(self):
         self.run_sets()
         destination = Path(self.calls[-1][0]['destination'])

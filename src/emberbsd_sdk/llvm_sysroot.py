@@ -306,7 +306,10 @@ class LLVMCoordinator:
         The OS tree, not the commit, matches the completed-stage check; the
         other inputs are still checked against each stage's receipt."""
         source = selected.sources['os']
-        material = dict(format='emberbsd-llvm-stage-key', version=1, target=self.options['target'],
+        # The bootstrap installs libedit. Keep completed stages immutable
+        # while the shared build objects use the source refresh contract.
+        material = dict(format='emberbsd-llvm-stage-key', version=2, target=self.options['target'],
+                        libedit=selected.libedit_record, libedit_source=selected.paths['libedit-source'],
                         os_tree=selected.git(source['path'], 'rev-parse', source['commit'] + '^{tree}'),
                         llvm_source=selected.llvm_source_record, compiler=selected.compiler_record)
         encoded = json.dumps(material, sort_keys=True, separators=(',', ':')).encode('utf-8')
@@ -343,8 +346,10 @@ class LLVMCoordinator:
                     selected.git, source['path'], record['os_commit'], source['commit'],
                     record['directories'], record.get('private_headers', ())):
                 continue
-            if llvm_stage_inputs.stage_key(self.options['target'], selected.llvm_source_record,
-                                           selected.compiler_record, record['inputs']) == record['key']:
+            if llvm_stage_inputs.stage_key(
+                    self.options['target'], selected.llvm_source_record, selected.compiler_record,
+                    record['inputs'], libedit=selected.libedit_record,
+                    libedit_source=selected.paths['libedit-source']) == record['key']:
                 return name
         return None
 

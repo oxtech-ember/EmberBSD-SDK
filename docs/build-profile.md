@@ -289,11 +289,11 @@ its incremental builder on each run.
   `profile-build` makes for the profile target before Ninja runs. It gives
   the builder the prepared sources of the plan, the host prefix as compiler
   and native tools, the Binutils directory of `host_bfd_config` and
-  `build.distfiles`. The platform, toolchain, Binutils, make options and
-  libedit binding select the build context `<ctx>`. Libedit has a separate
-  contract and no consumer refresh map. The other prepared sources can
-  change without moving the whole build. The OS refresh map selects affected
-  objects and native tools, including references to a moved source.
+  `build.distfiles`. The platform, toolchain, Binutils and make options
+  select the build context `<ctx>`. The OS refresh map selects affected
+  objects and native tools, including references to a moved source. The
+  immutable LLVM stages also bind the libedit source and its receipt
+  because the bootstrap installs libedit headers.
   The builder rejects incompatible object records.
   Keep `work/sdk/obj/os-<ctx>`, `tools-<ctx>`, `llvm-<ctx>` and
   `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below

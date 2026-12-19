@@ -884,11 +884,38 @@ class BuilderTests(TemporaryCase):
         (Path(self.options['libedit-source']) / 'ports.distinfo').write_text('changed')
         self.refusal_unchanged('libedit distinfo changed')
 
-    def test_libedit_replacement_invalidates_object_reuse(self):
+    def test_libedit_replacement_requires_the_os_refresh_contract(self):
         self.run_builder()
         updated = self.root / 'libedit-replacement'
         prepare_source(self.options['ports'], self.root / 'libedit.tar.gz', updated)
-        self.refusal_unchanged('incompatible', **{'libedit-source': str(updated), 'destination': str(self.root / 'sdk/stages/next')})
+        self.refusal_unchanged('cannot safely plan prepared source refresh',
+                               **{'libedit-source': str(updated), 'destination': str(self.root / 'sdk/stages/next')})
+
+    def test_libedit_refresh_keeps_unrelated_objects_and_checks_flags(self):
+        import copy
+        osroot = Path(self.options['os'])
+        write(osroot / 'share/mk/prepared-source-refresh.json', json.dumps({
+            'version': 1, 'header_independent_object_patterns': [], 'header_independent_archive_patterns': [],
+            'sources': {'EMBER_LIBEDIT_SOURCE': {
+                'producer_dirs': ['lib/libedit'], 'consumer_dirs': ['bin/sh'],
+                'header_prefixes': ['usr/include/histedit.h'], 'linked_names': ['libedit.a', 'libedit.so']}}}))
+        for owner in ('lib/libedit', 'bin/sh', 'bin/other'):
+            write(osroot / owner / 'Makefile', '')
+        commit(osroot)
+        builder = B(self.options)
+        builder.preflight()
+        root = builder.paths['objects']
+        for owner in ('lib/libedit', 'bin/sh', 'bin/other'):
+            write(Path(root) / owner / 'marker', 'keep')
+        old = copy.deepcopy(builder.context_signature(root))
+        old['flags'] = ['EMBER_LIBEDIT_SOURCE=/prior/libedit' if flag.startswith('EMBER_LIBEDIT_SOURCE=')
+                        else flag for flag in old['flags']]
+        for content in (old['libedit']['tree_sha256'], '1' * 64):
+            old['libedit']['tree_sha256'] = content
+            self.assertTrue(builder.plan_prepared_refresh({'signature': old}, root))
+            self.assertEqual(builder.refresh_dirs, ['bin/sh', 'lib/libedit'])
+        old['flags'].append('CFLAGS=-unsafe')
+        self.assertFalse(builder.plan_prepared_refresh({'signature': old}, root))
 
     def test_missing_source_subtree(self):
         (Path(self.options['os']) / 'lib').rmdir(); self.refusal_unchanged('real directory')
