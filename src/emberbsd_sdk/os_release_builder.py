@@ -141,7 +141,7 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
         flags.append('HOST_PERL=' + native_selection['tools']['perl'])
     if 'openssh-source' in paths and native_selection is not None:
         flags.append('HOST_AUTOCONF=' + native_selection['tools']['autoconf'])
-    if any(name in paths for name in ('openssl-source', 'tdb-source', 'openssh-source')) and native_selection is not None:
+    if any(name in paths for name in ('openssl-source', 'tdb-source', 'openssh-source', 'gettext-source')) and native_selection is not None:
         flags.append('HOST_PYTHON=' + native_selection['tools']['python'])
     if 'openssl-source' in paths and not any(name in paths for name in ('texinfo-source', 'rcs-source', 'diffutils-source', 'grep-source', 'gettext-source', 'openssh-source')) and native_selection is not None:
         flags.append('HOST_GMAKE=' + native_selection['tools']['gmake'])
@@ -216,7 +216,7 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
         source_flags.append('HOST_PERL=' + native_selection['tools']['perl'])
     if 'openssh-source' in paths and native_selection is not None:
         source_flags.append('HOST_AUTOCONF=' + native_selection['tools']['autoconf'])
-    if any(name in paths for name in ('openssl-source', 'tdb-source', 'openssh-source')) and native_selection is not None:
+    if any(name in paths for name in ('openssl-source', 'tdb-source', 'openssh-source', 'gettext-source')) and native_selection is not None:
         source_flags.append('HOST_PYTHON=' + native_selection['tools']['python'])
     if 'openssl-source' in paths and not any(name in paths for name in ('texinfo-source', 'rcs-source', 'diffutils-source', 'grep-source', 'gettext-source', 'openssh-source')) and native_selection is not None:
         source_flags.append('HOST_GMAKE=' + native_selection['tools']['gmake'])

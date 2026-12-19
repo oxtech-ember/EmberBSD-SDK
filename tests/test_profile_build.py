@@ -124,9 +124,7 @@ class ReleaseNodeTests(ProfileFixture):
         self.assertEqual(sorted(record['outputs']), ['base.tar.xz', 'comp.tar.xz', 'etc.tar.xz'])
         self.assertTrue(all(Path(path).is_file() for path in record['outputs'].values()))
 
-    def test_other_sources_select_new_objects_and_stages(self):
-        # The builder compares source paths and manifests, so another path or
-        # another manifest needs new directories for every reused build state.
+    def test_prepared_sources_use_the_existing_refresh_context(self):
         self.run_sets()
         before = self.calls[-1][0]
         self.assertEqual(Path(before['llvm-stage-root']).name, 'llvm-' + Path(before['objects']).name.removeprefix('os-'))
@@ -143,8 +141,28 @@ class ReleaseNodeTests(ProfileFixture):
         self.run_sets()
         after_edit = self.calls[-1][0]
         for name in ('objects', 'tools', 'llvm-objects', 'runtime-work', 'llvm-stage-root', 'destination'):
-            self.assertNotIn(after_move[name], (before[name], after_edit[name]), name)
-            self.assertNotEqual(after_edit[name], before[name], name)
+            self.assertEqual(after_move[name], before[name], name)
+            self.assertEqual(after_edit[name], before[name], name)
+
+    def test_failed_replacement_preserves_the_last_complete_sets(self):
+        self.run_sets()
+        destination = Path(self.calls[-1][0]['destination'])
+        archive = next(destination.glob('release/*/binary/sets/base.tar.xz'))
+        archive.write_bytes(b'previous')
+
+        class Failure:
+            def __init__(self, options):
+                pass
+
+            def run(self):
+                destination.mkdir()
+                raise SDKError('stopped')
+
+        with mock.patch('emberbsd_sdk.os_release_builder.OSReleaseBuilder', Failure):
+            with self.assertRaisesRegex(SDKError, 'stopped'):
+                profile_build.run_node(self.work, 'os:sets', self.nodes['os:sets']['input_key'], self.config)
+        self.assertEqual(archive.read_bytes(), b'previous')
+        self.assertFalse(destination.with_suffix('.previous').exists())
 
     def test_profile_make_options_reach_the_builder_with_their_own_objects(self):
         self.run_sets()

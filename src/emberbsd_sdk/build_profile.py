@@ -11,6 +11,7 @@ results. The OS supplies the dependency facts: the makefile guards of its
 prepared sources, its native-tool contract and ember/shared-sources.json.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
@@ -73,7 +74,7 @@ SETS_MODULES = (
 PORTS_RELEASE_PATHS = (
     EXPORT_TOOL, RECIPE_TOOL, 'scripts/pkgsrc-source-identity.py',
     'scripts/source-inputs', 'scripts/prepared_receipt.py', 'scripts/source_distdir.py',
-    'profiles/common-build-tools/cross',
+    'profiles/common-build-tools/cross', 'pkgsrc/defaults.mk.conf',
     'profiles/common-build-tools/patches/cross-libtool-tool-paths.patch')
 # The external Clang toolchain programs that an OS build uses.
 TARGET_REQUIRED = ('bin/clang', 'bin/ld.lld')
@@ -238,8 +239,8 @@ def checkout(root):
         _require(state != '-', f'{root}: initialize submodule {path} at its recorded commit')
         if state in '+U':
             dirty.add(path)
-    return dict(root=root, commit=_git(root, 'rev-parse', 'HEAD'), tree=_git(root, 'rev-parse', 'HEAD^{tree}'),
-                time=int(_git(root, 'log', '-1', '--format=%ct', 'HEAD')), dirty=sorted(dirty))
+    commit, tree, timestamp = _git(root, 'log', '-1', '--format=%H %T %ct', 'HEAD').split()
+    return dict(root=root, commit=commit, tree=tree, time=int(timestamp), dirty=sorted(dirty))
 
 
 def _tree(identity, path, repository):
@@ -417,7 +418,9 @@ class _Planner:
         self.state, self.cache, self.target_name = state, cache, target_name
         self.target = target_definition(target_name, BUILD_TARGETS)
         self.selected_sources = dict(selected_sources or {})
-        self.found = {'os': checkout(os_root), 'ports': checkout(ports_root)}
+        # Inspect independent worktrees concurrently, also for a plan with no build edges.
+        with ThreadPoolExecutor(max_workers=min(2, jobs or 2)) as workers:
+            self.found = dict(zip(('os', 'ports'), workers.map(checkout, (os_root, ports_root))))
         self.sdk_root = sdk_root
         self.shared = read_shared_sources(self.found['os']['root'])
         _require(set(self.selected_sources) <= set(self.shared['sources']),
@@ -528,6 +531,15 @@ class _Planner:
         return self.add(EXPORT_NODE, 'export', dict(producer='ports:' + EXPORT_TOOL),
                         dict(fingerprint=self.export[0]), [], ['pkgsrc-export'], reason)
 
+    def require_export(self, node_id):
+        # A producer needs the export to run. Only the recipes it reads affect
+        # its result. Add the ordering edge after computing the input key.
+        node = self.nodes[node_id]
+        if node['decision']['action'] == 'build' and EXPORT_NODE not in node['dependencies']:
+            node['dependencies'].append(self.pkgsrc_export('needed by ' + node_id))
+            node['dependencies'].sort()
+        return node_id
+
     def source(self, variable, reason):
         entry = self.shared['sources'][variable]
         identity = dict(variable=variable, package=entry['package'], producer=entry['producer'])
@@ -537,16 +549,14 @@ class _Planner:
                             dict(manifest_sha256=digest), [],
                             [variable], reason, ready='selected in the configuration')
         recipe = self.recipes[entry['package']]
-        dependencies = ([self.pkgsrc_export('needed by source:' + variable)]
-                        if entry['producer'].startswith(COMMON_PRODUCERS) else [])
         if self.source_helpers is None:
             self.source_helpers = _sdk_files(self.checkouts('sdk'), SOURCE_MODULES)
         git_inputs = [*_producer(entry, self.checkouts), *self.source_helpers]
         # The producer selects its archives in the distfiles directory and
         # names a missing one; the plan does not.
-        return self.add('source:' + variable, 'source', dict(identity, distfiles=recipe['distfiles']),
-                        dict(recipe=recipe['effective'], git=git_inputs), dependencies,
-                        [variable], reason)
+        node = self.add('source:' + variable, 'source', dict(identity, distfiles=recipe['distfiles']),
+                        dict(recipe=recipe['effective'], git=git_inputs), [], [variable], reason)
+        return self.require_export(node) if entry['producer'].startswith(COMMON_PRODUCERS) else node
 
     def sources(self, names, reason):
         """Add the source nodes of NAMES; return their node ids."""
@@ -718,10 +728,14 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         else:
             dependencies.append(tools_stage)
             nodes[tools_stage]['reasons'].append('needed by ' + node_id)
-        if node_id == 'os:sets':
-            # The release verifies and uses the shared export even when all prepared sources were selected.
-            dependencies.append(planner.pkgsrc_export('needed by os:sets'))
-        return add(node_id, 'os-stage', identity, dict(inputs, flags=list(flags)), dependencies, outputs, reason)
+        # The release builder uses the export for the gettext libtool. Its
+        # recipe inputs are independent of the selected prepared gettext tree.
+        libtool = node_id == 'os:sets' and 'source:EMBER_GETTEXT_SOURCE' in dependencies
+        if libtool:
+            inputs = dict(inputs, libtool=planner.ports_tool(RECIPE_TOOL, '--describe', 'cross/cross-libtool-base',
+                          '--describe', 'devel/libtool-base', '--describe', 'devel/libtool'))
+        node = add(node_id, 'os-stage', identity, dict(inputs, flags=list(flags)), dependencies, outputs, reason)
+        return planner.require_export(node) if libtool else node
 
     tools_stage = stage('os:tools', dict(stage='tools'), prepared_sources.TOOLS_TRAVERSALS,
                         [*KERNEL_TOOLS_FLAGS, *mk], [], ['tools'], None, os_inputs)

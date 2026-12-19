@@ -369,13 +369,14 @@ def _release(work, node, nodes, plan, config, prefix):
             _require(_source_option(variable) in (*SOURCE_OPTIONS, 'llvm-source', 'libedit-source'),
                      f'{node["id"]}: the OS release builder does not read {variable}')
             sources[variable] = _source_path(work, config, variable)
-    # The builder reuses objects, tools, LLVM stages and the LLVM runtime only
-    # for the same host and target tools and the same prepared sources: it
-    # compares their paths and whole manifests. Other inputs get other
-    # directories.
+    # The object contexts own prepared-source validation and scoped refresh.
+    # Do not switch every directory when one producer selects a new source.
     mk = [f'{name}={value}' for name, value in plan['profile']['os']['mk'].items()]
-    material = [nodes[item]['input_key'] for item in RUNTIME_NODES]
-    material += [f'{variable}={path}={build_profile.source_manifest_digest(path)}' for variable, path in sorted(sources.items())]
+    material = [build_profile._key(platform), *(nodes[item]['input_key'] for item in RUNTIME_NODES)]
+    # libedit is outside the OS prepared-source refresh contract.
+    if 'EMBER_LIBEDIT_SOURCE' in sources:
+        libedit = sources['EMBER_LIBEDIT_SOURCE']
+        material.append(f'libedit={libedit}={build_profile.source_manifest_digest(libedit)}')
     # Other MK* options build other objects: make does not see a changed option.
     # Older contexts applied these options only to the final OS. Keep their
     # keys when the LLVM stage defaults already select the requested values.
@@ -386,8 +387,6 @@ def _release(work, node, nodes, plan, config, prefix):
     # flags would configure each GNU program of the OS again. A new release
     # replaces the release of an earlier run.
     destination = Path(root, 'stages', f'os-sets-{tools_key}')
-    if destination.exists():
-        shutil.rmtree(destination)
     # A new workspace has no stages directory yet.
     destination.parent.mkdir(exist_ok=True)
     options = {'sdk': root, 'os': config['os_source'], 'ports': config['ports_root'], 'compiler': prefix,
@@ -409,12 +408,42 @@ def _release(work, node, nodes, plan, config, prefix):
     for variable, path in sources.items():
         options[_source_option(variable)] = path
     # bmake has its own job pool: take the free jobserver tokens for it.
-    with jobserver.slots(os.environ.get('MAKEFLAGS'), config['jobs']) as jobs:
-        options['jobs'] = jobs
-        Release(options).run()
-    sets = sorted(destination.glob('release/*/binary/sets'))
-    _require(len(sets) == 1, f'{node["id"]}: the OS release has no binary/sets directory')
-    return {name: str(sets[0] / name) for name in node['outputs']}
+    with process.ContextLocks([str(destination)], str(work)):
+        return _replace_sets(destination, Release, options, config['jobs'], node)
+
+
+def _replace_sets(destination, builder, options, jobs, node):
+    # The builder requires an empty destination. Preserve the previous sets
+    # until all replacement archives exist. Recover an interrupted rotation.
+    previous = destination.with_suffix('.previous')
+    retired = destination.with_suffix('.retired')
+    if retired.exists():
+        shutil.rmtree(retired)
+    if previous.exists():
+        if destination.exists():
+            shutil.rmtree(destination)
+        previous.rename(destination)
+    if destination.exists():
+        destination.rename(previous)
+    try:
+        with jobserver.slots(os.environ.get('MAKEFLAGS'), jobs) as available:
+            options['jobs'] = available
+            builder(options).run()
+        sets = sorted(destination.glob('release/*/binary/sets'))
+        _require(len(sets) == 1, f'{node["id"]}: the OS release has no binary/sets directory')
+        outputs = {name: str(sets[0] / name) for name in node['outputs']}
+        _require(all(Path(path).is_file() for path in outputs.values()), f'{node["id"]}: incomplete OS sets')
+    except BaseException:
+        if previous.exists():
+            if destination.exists():
+                shutil.rmtree(destination)
+            previous.rename(destination)
+        raise
+    if previous.exists():
+        # Never use a partially removed backup during recovery.
+        previous.rename(retired)
+        shutil.rmtree(retired)
+    return outputs
 
 
 NINJA_MINIMUM = (1, 13)

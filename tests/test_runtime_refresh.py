@@ -959,8 +959,10 @@ class RuntimeRefreshTests(unittest.TestCase):
         path_only_new['flags'] = [flag.replace('/prepared/openssl-old', '/tmp/openssl-current')
                                   for flag in path_only_new['flags']]
         fake.context_signature = lambda path: path_only_new
-        self.assertFalse(SysrootBuilder.plan_prepared_refresh(
-            fake, {'signature': path_only_old}, '/obj'))
+        with patch.object(prepared_refresh, 'plan', return_value=['crypto/openssl']) as plan:
+            self.assertTrue(SysrootBuilder.plan_prepared_refresh(
+                fake, {'signature': path_only_old}, '/obj'))
+            self.assertEqual(plan.call_args.args[2], {'openssl'})
 
         no_refresh_old = copy.deepcopy(old)
         no_refresh_new = copy.deepcopy(old)

@@ -268,7 +268,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
             'compiler', 'runtime-prefix', 'llvm-source', 'llvm-unwind', 'llvm-resource',
             'libedit-source', 'gettext-source', 'libxml2-source', 'objects', 'tools', 'destination', 'os',
             'python', 'ports', 'sdk-source', 'host-prefix', 'git', 'llvm-runtime-stage', 'pkgsrc-export')}
-        roles = ('cc', 'cxx', 'gmake', 'pkg-config', 'od', 'msgfmt', 'msgmerge',
+        roles = ('cc', 'cxx', 'gmake', 'python', 'pkg-config', 'od', 'msgfmt', 'msgmerge',
                  'xgettext', 'msginit', 'msgconv', 'msgfilter', 'sed')
         selection = {'format': 'emberbsd-host-prefix', 'version': 2,
                      'bundle_root': '/host',
@@ -295,7 +295,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
             'compiler', 'runtime-prefix', 'llvm-source', 'llvm-unwind', 'llvm-resource',
             'libedit-source', 'gettext-source', 'libxml2-source', 'objects', 'tools', 'destination', 'os',
             'python', 'ports', 'sdk-source', 'host-prefix', 'git', 'llvm-runtime-stage', 'pkgsrc-export')}
-        roles = ('cc', 'cxx', 'gmake', 'pkg-config', 'od', 'msgfmt', 'msgmerge',
+        roles = ('cc', 'cxx', 'gmake', 'python', 'pkg-config', 'od', 'msgfmt', 'msgmerge',
                  'xgettext', 'msginit', 'msgconv', 'msgfilter', 'sed')
         selection = {'format': 'emberbsd-host-prefix', 'version': 2,
                      'bundle_root': '/host',
@@ -307,7 +307,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
                             install_base_cxx=True, native_selection=selection)
         for flag in ('EMBER_GETTEXT_SOURCE=/sdk/gettext-source',
                      'EMBER_LIBXML2_SOURCE=/sdk/libxml2-source',
-                     'HOST_OD=/host/od', 'HOST_PKG_CONFIG=/host/pkg-config',
+                     'HOST_OD=/host/od', 'HOST_PKG_CONFIG=/host/pkg-config', 'HOST_PYTHON=/host/python',
                      'HOST_MSGINIT=/host/msginit',
                      'GNU_TARGET_LIBTOOL=/sdk/tools/bin/target-libtool',
                      'EMBER_TARGET_TOOL_DIR=/sdk/tools/gettext-libtool/current/target-tools'):

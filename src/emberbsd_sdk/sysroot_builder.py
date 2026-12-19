@@ -727,26 +727,27 @@ class SysrootBuilder:
                     return None
                 return tuple(record[key] for key in ('format', 'version', 'package', 'tree_sha256'))
 
+            # Make dependencies and generated files can still name an old
+            # source directory when the selected tree has identical bytes.
+            moved = set()
+            for name in before.keys() & after.keys() & common_packages.keys():
+                package = common_packages[name]
+                identity = prepared_identity(before[name], package)
+                if identity is None or identity != prepared_identity(after[name], package):
+                    continue
+                prefix = 'EMBER_' + name.upper().replace('-', '_') + '_SOURCE='
+                old_binding = [flag for flag in old_flags if flag.startswith(prefix)]
+                new_binding = [flag for flag in new_flags if flag.startswith(prefix)]
+                selected_path = self.paths.get(name + '-source')
+                if (len(old_binding) == len(new_binding) == 1 and old_binding[0] != new_binding[0] and
+                        selected_path is not None and new_binding[0] == prefix + selected_path and
+                        os.path.isabs(old_binding[0][len(prefix):])):
+                    moved.add(name)
+            changed.update(moved)
             if not changed and runtime is None:
                 return False
-            moved = set()
-            if changed or runtime is not None:
-                for name in before.keys() & after.keys() & common_packages.keys():
-                    package = common_packages[name]
-                    identity = prepared_identity(before[name], package)
-                    if identity is None or identity != prepared_identity(after[name], package):
-                        continue
-                    prefix = 'EMBER_' + name.upper().replace('-', '_') + '_SOURCE='
-                    old_binding = [flag for flag in old_flags if flag.startswith(prefix)]
-                    new_binding = [flag for flag in new_flags if flag.startswith(prefix)]
-                    selected_path = self.paths.get(name + '-source')
-                    if (len(old_binding) == len(new_binding) == 1 and old_binding[0] != new_binding[0] and
-                            selected_path is not None and new_binding[0] == prefix + selected_path and
-                            os.path.isabs(old_binding[0][len(prefix):])):
-                        moved.add(name)
-
             prefixes = tuple('EMBER_' + name.upper().replace('-', '_') + '_SOURCE='
-                             for name in changed | moved if name in common_packages)
+                             for name in changed if name in common_packages)
             if runtime is not None:
                 prefixes += ('EMBER_EXTERNAL_LLVM_RUNTIME=', 'EMBER_LLVM_RESOURCE_DIR=', 'EMBER_LLVM_SOURCE=')
             if runtime_kind == 'bootstrap':
@@ -1697,7 +1698,7 @@ class SysrootBuilder:
             self.flags.append('HOST_PERL=' + self.native.tool('perl'))
         if 'openssh-source' in self.paths:
             self.flags.append('HOST_AUTOCONF=' + self.native.tool('autoconf'))
-        if any(name in self.paths for name in ('openssl-source', 'tdb-source', 'openssh-source')):
+        if any(name in self.paths for name in ('openssl-source', 'tdb-source', 'openssh-source', 'gettext-source')):
             self.flags.append('HOST_PYTHON=' + self.native.tool('python'))
         if 'openssl-source' in self.paths and not any(name + '-source' in self.paths for name in ('texinfo', 'rcs', 'diffutils', 'grep', 'gettext', 'openssh')):
             self.flags.append('HOST_GMAKE=' + self.native.tool('gmake'))

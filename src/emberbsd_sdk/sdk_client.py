@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from urllib.parse import urlsplit, urlunsplit
 
 from . import client_entry, paths, package_automatic, prefix_lock
@@ -1117,8 +1118,9 @@ def build_profile_command(config, config_path, profile_path, *, explain=False):
     from .cpu_capacity import resolve_jobs
     if config_path is None:
         raise SDKError('profile-build needs an explicit --config for its Ninja edges')
+    start = time.monotonic()
     options, plan = make_profile_plan(config, profile_path)
-    print('Plan: ' + build_profile.summary(plan), file=sys.stderr)
+    print(f'Plan: {build_profile.summary(plan)} ({time.monotonic() - start:.2f}s)', file=sys.stderr)
     command = [sys.executable, '-B', str(Path(__file__).resolve().parents[2] / 'scripts/packages.py'),
                '--config', str(Path(config_path).resolve()), 'profile-node', '--target',
                plan['profile']['platform']['target']]
@@ -1138,7 +1140,11 @@ def run_profile_node(config, node, key, target):
     work = Path(options['work']).resolve()
     if work != Path.cwd():
         raise SDKError('profile-node must run in the configured Ninja build directory')
-    return profile_build.run_node(str(work), node, key, dict(options, jobs=resolve_jobs()))
+    start = time.monotonic()
+    try:
+        return profile_build.run_node(str(work), node, key, dict(options, jobs=resolve_jobs()))
+    finally:
+        print(f'{node}: {time.monotonic() - start:.2f}s', file=sys.stderr)
 
 
 def execute(args, *, default_config=None):

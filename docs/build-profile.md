@@ -122,6 +122,13 @@ The command prints the plan on standard output. On standard error it prints
 the node count of each decision and one line for each node to build, with
 the reason.
 
+`profile-build` prints elapsed time for planning and for each executed
+node. Parallel node times overlap. Compare elapsed time on the same profile,
+workspace and inputs. On a large checkout, also measure `git status`.
+Git's built-in file system monitor and untracked cache can speed up status
+on supported hosts. A multi-pack index speeds up Git object lookup in a
+partial clone with many small pack files.
+
 The plan keeps the results of its slow queries in `CACHE_DIR/plan`: the walks
 of the OS make guards and the output of the Ports tools (recipe identities and
 the export fingerprint). The key of a result is all of its inputs: the Git
@@ -149,8 +156,8 @@ commit, tree and changed paths of each checkout (`os`, `ports`, `sdk`), the
 | --- | --- |
 | `id`, `kind`, `identity` | What the node is: `runtime`, `source`, `export` or `os-stage` |
 | `inputs` | The [input key](input-keys.md) parts: Git trees, target, compiler, `MK*` options, `MKREPRO_TIMESTAMP`, release metadata |
-| `input_key` | SHA256 of the node identity, its inputs and the keys of its dependencies |
-| `dependencies` | Node IDs that this node needs |
+| `input_key` | SHA256 of the node identity, its inputs and the keys of its content dependencies |
+| `dependencies` | Node IDs that must be ready first, including ordering dependencies |
 | `reasons` | A profile field, or `needed by` the consumer node |
 | `decision` | `ready` or `build`, with the reason |
 | `outputs` | Outputs that the next stage reads |
@@ -181,13 +188,12 @@ The plan has these nodes:
   the producer, the shared Ports producer helpers and the SDK modules used
   to prepare and validate source trees. The libedit key also
   binds `src/emberbsd_sdk/libedit.py`, which prepares it. A source of a
-  producer under `scripts/source-inputs/` also needs `ports:pkgsrc-export`.
-- `ports:pkgsrc-export`: one shared pkgsrc export for the Ports producers,
-  keyed by the Git fingerprint that `scripts/pkgsrc-export-stage.py
-  fingerprint` prints. The stage refuses uncommitted, untracked and ignored
-  files in its inputs, and so does the plan: a local edit below `pkgsrc/`
-  stops the plan, also for a source that does not use the edited recipe.
-  Commit such edits first.
+  producer under `scripts/source-inputs/` needs the export only when it runs.
+- `ports:pkgsrc-export` prepares one shared export. Its Git fingerprint
+  selects the export directory. The export is an ordering dependency.
+  Its key does not enter the keys of the source trees, tools, kernels or sets.
+  When all consumers are ready, the planner omits the export. When a producer
+  needs it, Ports checks its inputs and refuses a dirty export.
 - `os:tools`, `os:kernel:<config>` and `os:sets` bind the OS Git tree,
   target, make flags, `MK*` options and `MKREPRO_TIMESTAMP` (the commit
   time). The plan lists the Git
@@ -275,30 +281,30 @@ its incremental builder on each run.
   `profile-build` makes for the profile target before Ninja runs. It gives
   the builder the prepared sources of the plan, the host prefix as compiler
   and native tools, the Binutils directory of `host_bfd_config` and
-  `build.distfiles`. The builder reuses its build state only for the same
-  tools and prepared sources, so the state directories are named by one
-  context key `<ctx>`: the keys of the host prefix, target toolchain and
-  Binutils, and the path and manifest of each prepared source, which the
-  builder compares. These are the objects and
-  tools of `build.sh -u` (`work/sdk/obj/os-<ctx>`, `tools-<ctx>`), the LLVM
-  phase objects (`llvm-<ctx>`), the LLVM runtime (`llvm-runtime-<ctx>`) and
-  the keyed LLVM stages (`work/sdk/stages/llvm-<ctx>`). A changed source tree
-  builds the OS again in new directories. A development
-  build continues the LLVM stages that an interrupted run left. The release
-  goes to `work/sdk/stages/os-sets-<ctx>`, and the record names its set files.
-  The compiler flags name this install directory (`--sysroot` and the prefix
-  maps), so a release with the kept objects uses the same directory, and make
-  does not configure the GNU programs of the OS again. A new release replaces
-  the release of an earlier run with the same `<ctx>`.
+  `build.distfiles`. The platform, toolchain, Binutils, make options and
+  libedit binding select the build context `<ctx>`. Libedit has a separate
+  contract and no consumer refresh map. The other prepared sources can
+  change without moving the whole build. The OS refresh map selects affected
+  objects and native tools, including references to a moved source.
+  The builder rejects incompatible object records.
+  Keep `work/sdk/obj/os-<ctx>`, `tools-<ctx>`, `llvm-<ctx>` and
+  `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below
+  `work/sdk/stages/llvm-<ctx>` select compatible inputs. Changes to Markdown
+  documentation alone leave those bootstrap stages usable.
+  Each sets run installs into a fresh `work/sdk/stages/os-sets-<ctx>` at
+  the same path. This keeps the compiler flags stable and excludes obsolete
+  files. The previous sets stay available for recovery until all new
+  archives exist.
   The builder needs clean OS, Ports and SDK checkouts, so `profile-build`
   refuses a sets node with local changes. The kept objects are used for an
   earlier OS commit too, if it removes no file of the kept objects other
   than documents (see [source history](source-history.md)). The build states of other contexts stay in `obj` and
   `stages`.
 
-  The key of `os:sets` also binds the shared Ports export, the prepared-source
-  validators, the common cross-libtool producer and its patch. The release
-  consumes that export even with all sources selected. It binds the OS commit
+  The key of `os:sets` also binds the prepared-source validators and
+  release producers. With gettext, the planner includes the effective
+  cross-libtool and libtool recipes and orders the export before the
+  release, even for a selected gettext tree. The key binds the OS commit
   because the builder writes it into `BUILDINFO`. The plan walks the release tree with the final `MKCXX=yes` and
   `MKLIBCXX=yes` of the Clang release. It also selects the sources that
   `release.select` of `ember/shared-sources.json` names although no make guard

@@ -2254,6 +2254,26 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         builder.signature['compiler']['binaries']['objcopy']['path'] = '/changed/objcopy'
         self.assertFalse(builder.compatible_context(before, objects))
 
+    def test_move_of_identical_prepared_source_refreshes_its_consumers(self):
+        builder, _ = self.builder()
+        builder.preflight()
+        builder.llvm_phase = 'base'
+        objects = builder.paths['objects']
+        builder.signature['common_sources']['expat'] = {
+            'format': 'emberbsd-prepared-source', 'version': 1,
+            'package': 'textproc/expat', 'tree_sha256': 'e' * 64}
+        builder.signature['flags'].append('EMBER_EXPAT_SOURCE=/prepared/original')
+        before = {'signature': copy.deepcopy(builder.context_signature(objects)),
+                  'sources': copy.deepcopy(builder.sources)}
+        builder.paths['expat-source'] = '/prepared/new'
+        builder.signature['flags'][-1] = 'EMBER_EXPAT_SOURCE=/prepared/new'
+        self.assertFalse(builder.compatible_context(before, objects))
+        with patch('emberbsd_sdk.sysroot_builder.prepared_refresh.plan', return_value=['external/expat']) as plan:
+            self.assertTrue(builder.plan_prepared_refresh(before, objects))
+            self.assertEqual(plan.call_args.args[2], {'expat'})
+            builder.signature['flags'].append('CFLAGS=-fno-builtin')
+            self.assertFalse(builder.plan_prepared_refresh(before, objects))
+
     def test_tool_transition_preserves_prepared_source_refresh(self):
         builder, _ = self.builder()
         builder.preflight()

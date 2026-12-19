@@ -17,7 +17,7 @@ own build, not from a list of consumers:
   below the trees that install headers.
 
 The direct files of each selected directory and of its parent directories
-are included, so a new file in a used directory changes the key.
+are included except for Markdown documentation.
 """
 
 import hashlib
@@ -243,6 +243,10 @@ def selected_path(path, selected):
     """Whether a path contributes to the stage input digest."""
     parent, name = os.path.split(path)
     top = path.split('/', 1)[0]
+    # The bootstrap stages do not install Markdown documentation. Keep
+    # Makefile fragments even when their last suffix is .md.
+    if name.endswith('.md') and not shared_makefile(name):
+        return False
     return (parent in selected or path in FIXED_FILES or
             any(path.startswith(tree + '/') for tree in FIXED_TREES) or shared_makefile(name) or
             (top in HEADER_ROOTS and (name.endswith('.h') or name.startswith('Makefile'))))

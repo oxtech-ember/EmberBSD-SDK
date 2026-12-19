@@ -110,7 +110,7 @@ class StageInputTests(TemporaryCase):
     def test_unrelated_os_change_keeps_the_key(self):
         record = self.record()
         for name in ('usr.bin/config/main.c', 'usr.bin/config/Makefile', 'sys/arch/evbarm/conf/GENERIC',
-                     'usr.bin/config/new.c'):
+                     'usr.bin/config/new.c', 'README.md', 'tools/README.md', 'lib/libc/gen/notes.md'):
             with self.subTest(name=name):
                 self.change(name)
                 self.assertEqual(self.digest(record), record['inputs'])
@@ -134,6 +134,7 @@ class StageInputTests(TemporaryCase):
 
     def test_selected_inputs_changed_filters_added_deleted_and_unrelated_paths(self):
         built = git(self.os, 'rev-parse', 'HEAD')
+        self.change('README.md', 'Changed documentation')
         self.change('sys/arch/evbarm/conf/NEW', 'options Y\n')
         unrelated = git(self.os, 'rev-parse', 'HEAD')
         self.assertFalse(inputs.selected_inputs_changed(git, str(self.os), built, unrelated,

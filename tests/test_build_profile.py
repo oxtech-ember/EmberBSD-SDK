@@ -257,15 +257,25 @@ class BuildProfileTests(ProfileFixture):
         changed = {node_id for node_id in before if before[node_id]['input_key'] != after[node_id]['input_key']}
         self.assertEqual(changed, {'source:EMBER_BYACC_SOURCE', 'os:tools', 'os:kernel:EMBER64'})
 
-    def test_new_export_inputs_rekey_every_ports_source(self):
+    def test_export_is_an_ordering_dependency_only(self):
         before = self.nodes(self.plan())
         self.write('ports/pkgsrc/export.conf', 'export 2\n')
         git(self.ports, 'commit', '-q', '-am', 'export 2')
         after = self.nodes(self.plan())
         changed = {node_id for node_id in before if before[node_id]['input_key'] != after[node_id]['input_key']}
-        # The LLVM producer does not use the shared export.
-        self.assertEqual(changed, {'ports:pkgsrc-export', 'source:EMBER_BYACC_SOURCE', 'source:EMBER_HEIMDAL_SOURCE',
-                                   'os:tools', 'os:kernel:EMBER64'})
+        self.assertEqual(changed, {build_profile.EXPORT_NODE})
+        state = self.root / 'state'
+        for name in ('EMBER_BYACC_SOURCE', 'EMBER_HEIMDAL_SOURCE'):
+            node = before['source:' + name]
+            output = self.write(f'state/{name}/emberbsd-prepared-source.json', '{}').parent
+            self.write(f'state/results/source_{name}.json', json.dumps(
+                dict(input_key=node['input_key'], outputs={name: str(output)})))
+        # No producer runs. Do not even ask Ports for a new export.
+        (self.ports / build_profile.EXPORT_TOOL).unlink()
+        ready = self.nodes(self.plan(state=state))
+        self.assertNotIn(build_profile.EXPORT_NODE, ready)
+        for name in ('EMBER_BYACC_SOURCE', 'EMBER_HEIMDAL_SOURCE'):
+            self.assertEqual(ready['source:' + name]['decision']['action'], 'ready')
 
     def test_refusal_of_a_ports_tool_stops_the_plan(self):
         self.write('ports/scripts/prepared-source-current.py', 'import sys\nsys.exit("recipe of x is unknown")\n')
@@ -580,7 +590,7 @@ class BuildProfileTests(ProfileFixture):
         self.assertEqual(after[ready]['input_key'], before[ready]['input_key'])
         self.assertEqual(after[ready]['decision']['action'], 'ready')
 
-    def test_sets_bind_export_and_release_helpers_with_all_sources_selected(self):
+    def test_sets_bind_release_helpers_without_an_unused_export(self):
         selected = {name: self.write('prepared/' + name + '/emberbsd-prepared-source.json', '{}').parent
                     for name in SOURCES}
         profile = copy.deepcopy(PROFILE)
@@ -590,7 +600,7 @@ class BuildProfileTests(ProfileFixture):
             return self.nodes(self.plan(profile, selected_sources=selected))['os:sets']
 
         before = node()
-        self.assertIn(build_profile.EXPORT_NODE, before['dependencies'])
+        self.assertNotIn(build_profile.EXPORT_NODE, before['dependencies'])
         self.write('ports/docs/readme.md', 'notes')
         git(self.ports, 'add', '-A')
         git(self.ports, 'commit', '-qm', 'documentation')
@@ -603,7 +613,31 @@ class BuildProfileTests(ProfileFixture):
         self.assertNotEqual(updated, before['input_key'])
         self.write('ports/pkgsrc/export.conf', 'another export')
         git(self.ports, 'commit', '-qam', 'export')
-        self.assertNotEqual(node()['input_key'], updated)
+        self.assertEqual(node()['input_key'], updated)
+
+    def test_gettext_sets_bind_libtool_recipes_even_with_a_selected_source(self):
+        shared = json.loads((self.os / 'ember/shared-sources.json').read_text())
+        shared['sources']['EMBER_GETTEXT_SOURCE'] = dict(
+            package='devel/gettext', producer='ports:scripts/source-inputs/gettext')
+        shared['release']['select'].append('EMBER_GETTEXT_SOURCE')
+        self.write('os/ember/shared-sources.json', json.dumps(shared))
+        git(self.os, 'commit', '-qam', 'gettext')
+        profile = copy.deepcopy(PROFILE)
+        profile['os']['sets'] = ['base', 'comp', 'etc']
+        selected = {'EMBER_GETTEXT_SOURCE': self.write('gettext/emberbsd-prepared-source.json', '{}').parent}
+
+        def node():
+            return self.nodes(self.plan(profile, selected_sources=selected))['os:sets']
+
+        before = node()
+        self.assertIn(build_profile.EXPORT_NODE, before['dependencies'])
+        self.write('ports/pkgsrc/export.conf', 'another export')
+        git(self.ports, 'commit', '-qam', 'export')
+        self.assertEqual(node()['input_key'], before['input_key'])
+        self.write('ports/pkgsrc/devel/libtool/Makefile', 'DISTNAME=libtool')
+        git(self.ports, 'add', '-A')
+        git(self.ports, 'commit', '-qm', 'libtool')
+        self.assertNotEqual(node()['input_key'], before['input_key'])
 
     def test_selected_libedit_uses_the_release_manifest(self):
         self.tools_sources = {'EMBER_LIBEDIT_SOURCE': 'lib/libedit'}
