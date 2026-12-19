@@ -101,6 +101,44 @@ class SysrootCompositionTests(LLVMRuntimeFixture):
         self.assertEqual(origin['execution_acceptance'], 'not-assessed')
         self.assertEqual(application_toolchain.load_clang_runtime(destination, target='aarch64'), self.record)
 
+    def build_receipt(self, **changes):
+        record = dict(format='emberbsd-os-release-build', qualification='built-and-inspected',
+            sources=dict(os=dict(commit=self.manifest['source_commit'])),
+            signature=dict(target=dict(machine='aarch64'),
+                           runtime=self.manifest['build_profile']['sdk_receipt']['signature']['runtime']))
+        record.update(changes)
+        path = self.root / 'receipt.json'
+        path.unlink(missing_ok=True)
+        jsonio.write_json(path, record)
+        return path
+
+    def compose_build(self, receipt, pins=None):
+        pins = pins or {name: inventory.sha256_file(self.kit / name) for name in ('base.tar.xz', 'comp.tar.xz')}
+        return composition.compose(self.kit, self.root / 'bundle', build_receipt=receipt, set_pins=pins,
+            runtime_stage=None, ports_source=self.ports, target='aarch64',
+            compiler=self.compiler, sdk_revision='a' * 40)
+
+    def test_sets_of_a_build_receipt_compose_without_a_kit(self):
+        receipt = self.build_receipt()
+        result = self.compose_build(receipt)
+        destination = self.root / 'installed'
+        sysroot_transfer.import_sysroot(self.root / 'bundle', destination, target='aarch64',
+                                       manifest_sha256=result['manifest_sha256'])
+        origin = jsonio.read_json(destination / 'usr/share/emberbsd/sysroot-origin.json')
+        self.assertEqual(origin['base']['build_receipt_sha256'], inventory.sha256_file(receipt))
+        self.assertNotIn('manifest_sha256', origin['base'])
+
+    def test_build_receipt_route_refuses_wrong_inputs(self):
+        pins = {'base.tar.xz': '0' * 64, 'comp.tar.xz': inventory.sha256_file(self.kit / 'comp.tar.xz')}
+        with self.assertRaisesRegex(SDKError, 'release set'):
+            self.compose_build(self.build_receipt(), pins)
+        with self.assertRaisesRegex(SDKError, 'receipt of this target'):
+            self.compose_build(self.build_receipt(signature=dict(target=dict(machine='amd64'))))
+        (self.base / 'usr/pkg/llvm/include/c++/v1/vector').write_bytes(b'changed')
+        with self.assertRaisesRegex(SDKError, 'installed inventory changed'):
+            self.compose_build(self.build_receipt())
+        self.assertFalse((self.root / 'bundle').exists())
+
     def test_changed_set_or_manifest_is_refused_before_extraction(self):
         original = (self.kit / 'base.tar.xz').read_bytes()
         (self.kit / 'base.tar.xz').write_bytes(b'changed')

@@ -15,6 +15,52 @@ from .target_toolchain import CLANG_BINARIES, validate_clang_identity
 from .targets import target_definition
 
 
+def _select_sets(directory, pinned):
+    """Check base and comp in directory against their (size, SHA256) pins."""
+    selected = {}
+    for name in ('base.tar.xz', 'comp.tar.xz'):
+        size, digest = pinned[name]
+        transfer._digest(digest)
+        path = directory / name
+        size = path.stat().st_size if size is None else size
+        if type(size) is not int or path.stat().st_size != size or inventory.sha256_file(path) != digest:
+            raise SDKError('release set size or SHA256 mismatch: ' + name)
+        selected[name] = dict(size=size, sha256=digest)
+    return selected
+
+
+def _runtime_identity(sdk_receipt, target):
+    try:
+        runtime = sdk_receipt['signature']['runtime']['manifest']
+        llvm_runtime.validate_identity(runtime, target=target,
+                                       required_components=llvm_runtime.FULL_COMPONENTS)
+    except (KeyError, TypeError) as exc:
+        raise SDKError('release lacks its LLVM runtime identity') from exc
+    return runtime
+
+
+def build_inputs(sets, receipt, pins, target):
+    """Pin published sets to the receipt of the OS build that made them.
+
+    This serves a target without a release kit.  The composer then compares each
+    runtime file of the sets with the inventory in the receipt.
+    """
+    sets = Path(transfer._directory(sets))
+    data = transfer._read(Path(receipt), transfer.MAX_MANIFEST)
+    record = jsonio.loads_json(data, max_bytes=transfer.MAX_MANIFEST)
+    try:
+        if (record['format'] != 'emberbsd-os-release-build' or
+                record['qualification'] != 'built-and-inspected' or
+                record['signature']['target']['machine'] != target):
+            raise SDKError('select a completed OS build receipt of this target')
+        revision = transfer._digest(record['sources']['os']['commit'], 40)
+    except (KeyError, TypeError) as exc:
+        raise SDKError('select a completed OS build receipt of this target') from exc
+    selected = _select_sets(sets, {name: (None, pins.get(name)) for name in ('base.tar.xz', 'comp.tar.xz')})
+    return (sets, revision, selected, _runtime_identity(record, target),
+            dict(build_receipt_sha256=hashlib.sha256(data).hexdigest()))
+
+
 def release_inputs(kit, pin, target):
     """Read only the pinned set contract, not historical producer host bindings."""
     kit = Path(transfer._directory(kit))
@@ -27,25 +73,20 @@ def release_inputs(kit, pin, target):
             manifest.get('architecture') != target):
         raise SDKError('select matching EmberBSD release sets')
     revision = transfer._digest(manifest.get('source_commit'), 40)
-    selected = {}
+    pinned = {}
     for name in ('base.tar.xz', 'comp.tar.xz'):
         matches = [item for item in manifest.get('files', []) if item.get('name') == name]
         if len(matches) != 1:
             raise SDKError('release must contain one ' + name)
-        item = matches[0]
-        transfer._digest(item.get('sha256'))
-        path = kit / name
-        if (type(item.get('size')) is not int or path.stat().st_size != item['size'] or
-                inventory.sha256_file(path) != item['sha256']):
+        if type(matches[0].get('size')) is not int:
             raise SDKError('release set size or SHA256 mismatch: ' + name)
-        selected[name] = dict(size=item['size'], sha256=item['sha256'])
+        pinned[name] = (matches[0]['size'], matches[0].get('sha256'))
+    selected = _select_sets(kit, pinned)
     try:
-        old_runtime = manifest['build_profile']['sdk_receipt']['signature']['runtime']['manifest']
-        llvm_runtime.validate_identity(old_runtime, target=target,
-                                       required_components=llvm_runtime.FULL_COMPONENTS)
+        sdk_receipt = manifest['build_profile']['sdk_receipt']
     except (KeyError, TypeError) as exc:
         raise SDKError('release lacks its LLVM runtime identity') from exc
-    return kit, revision, selected, old_runtime
+    return kit, revision, selected, _runtime_identity(sdk_receipt, target), dict(manifest_sha256=pin)
 
 
 def _copy_base(base, destination, old_runtime):
@@ -67,14 +108,18 @@ def _copy_base(base, destination, old_runtime):
     shutil.copy2(base / 'libexec/ld.elf_so', loader, follow_symlinks=False)
 
 
-def compose(kit, output, *, manifest_sha256, runtime_stage, ports_source, target, compiler,
-            sdk_revision):
+def compose(kit, output, *, manifest_sha256=None, runtime_stage, ports_source, target, compiler,
+            sdk_revision, build_receipt=None, set_pins=None):
     """Export selected base files and a freshly verified runtime without rebuilding libc."""
     definition = target_definition(target)
     validate_clang_identity(compiler, definition['triplet'])
     transfer._digest(sdk_revision, 40)
     output = transfer._new_path(output)
-    kit, revision, sets, old_runtime = release_inputs(kit, manifest_sha256, target)
+    if (build_receipt is None) == (manifest_sha256 is None):
+        raise SDKError('select a release kit pin or an OS build receipt')
+    kit, revision, sets, old_runtime, origin_pin = (
+        release_inputs(kit, manifest_sha256, target) if build_receipt is None else
+        build_inputs(kit, build_receipt, set_pins or {}, target))
     extractor = Path(ports_source) / 'profiles/common-build-tools/cross/sysroot_archive.py'
     spec = importlib.util.spec_from_file_location('emberbsd_ports_sysroot_archive', extractor)
     module = importlib.util.module_from_spec(spec)
@@ -100,7 +145,7 @@ def compose(kit, output, *, manifest_sha256, runtime_stage, ports_source, target
             binaries={name: compiler['binaries'][name]['sha256'] for name in CLANG_BINARIES})
         sources = dict(os=revision, ports=runtime['recipe']['ports_revision'], sdk=sdk_revision)
         origin = dict(format='emberbsd-sysroot-composition', version=1, target=target, sources=sources,
-            base=dict(manifest_sha256=manifest_sha256, sets=sets),
+            base=dict(origin_pin, sets=sets),
             extractor_sha256=inventory.sha256_file(extractor), compiler=compact_compiler,
             runtime_sha256=runtime_digest,
             execution_acceptance='not-assessed')

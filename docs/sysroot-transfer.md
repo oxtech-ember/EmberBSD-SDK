@@ -77,6 +77,14 @@ host tool bindings in the original release metadata. Its output still needs
 the normal compiler/link and target execution checks before claiming those
 acceptance levels; the old release's execution results are not inherited.
 
+A target without a release kit, such as amd64 without installation media,
+uses `--sets` in place of `--release-kit`. Put `base.tar.xz` and `comp.tar.xz`
+of one OS build in that directory. Give `--build-receipt` with the
+`.prebuild-sdk-build.json` of that build. Pin both sets with `--base-sha256`
+and `--comp-sha256` from a trusted source, such as the signed channel.
+The producer compares the installed runtime files with the receipt inventory.
+The origin record names the receipt SHA256 in place of a manifest SHA256.
+
 ## Import into a new local directory
 
 Select the target explicitly. Supply the pin recorded at export.
