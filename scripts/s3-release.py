@@ -29,6 +29,7 @@ def main(argv=None):
         command = commands.add_parser(name)
         command.add_argument('--url', required=True, help='public HTTPS base URL, without S3 credentials')
         command.add_argument('--prefix', default='', help='optional repository key prefix, shared by S3 and HTTPS')
+        command.add_argument('--channel', default='current', help='signed channel name (default: current)')
         command.add_argument('--trust-root', required=True, type=Path)
         if name in ('publish', 'check-package-names'):
             command.add_argument('--endpoint', help='defaults to EMBERBSD_S3_ENDPOINT')
@@ -100,25 +101,27 @@ def main(argv=None):
                                         previous_channel_time=args.previous_channel_time,
                                         expected_current=args.expected_current,
                                         reuse_current=args.reuse_current, withdrawals=withdrawals,
-                                        retire_os_sets=retirements)
+                                        retire_os_sets=retirements, channel=args.channel)
             elif args.command == 'check-package-names':
                 value = check_package_names(crypto, store, public, args.repository, args.state,
-                                            args.trust_root, prefix=args.prefix, history=args.history)
+                                            args.trust_root, prefix=args.prefix, history=args.history,
+                                            channel=args.channel)
             elif args.command == 'fetch':
                 value = fetch_release(crypto, public, args.trust_root, args.output,
-                                      prefix=args.prefix, repositories=args.repository)
+                                      prefix=args.prefix, repositories=args.repository, channel=args.channel)
                 if args.list_reuse_keys:
                     for key in sorted(_reuse_index(value, args.output)):
                         print(key)
                     return 0
             elif args.command == 'fetch-reuse':
                 value = fetch_reused_package(crypto, public, args.trust_root, args.snapshot,
-                                             args.reuse_key, args.output, prefix=args.prefix)
+                                             args.reuse_key, args.output, prefix=args.prefix,
+                                             channel=args.channel)
                 if value is None:
                     return 4  # No available package of the snapshot has this key.
             else:
                 value = fetch_artifact(crypto, public, args.trust_root, args.output,
-                                       args.artifact, prefix=args.prefix)
+                                       args.artifact, prefix=args.prefix, channel=args.channel)
         sys.stdout.buffer.write(json_bytes(value))
         return 3 if args.command == 'check-package-names' and value['conflicts'] else 0
     except (SDKError, OSError, ValueError) as exc:

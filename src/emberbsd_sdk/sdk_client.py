@@ -32,7 +32,7 @@ from .package_install import PackageInstaller, install_mode, install_paths, targ
 from .package_inventory import installed_roots
 from .package_updates import reuse_compatible_dependencies
 from .package_selection import _package_sets, _parse_root, _read_roots
-from .release_delivery import MetadataCache, artifact_key, fetch_artifact, fetch_os_update, release_snapshot, _key
+from .release_delivery import CHANNEL, MetadataCache, artifact_key, channel_name, fetch_artifact, fetch_os_update, release_snapshot, _key
 from .release_signing import ReleaseCrypto
 from .release_s3 import HTTPStore, HTTPStatusError
 
@@ -566,7 +566,11 @@ class ArchiveUnavailable(SDKError):
         self.release_digest = release_digest
 
 
-def _fetch_archives(items, cache, store, prefix):
+def _channel(config):
+    return channel_name(config.get('channel', CHANNEL))
+
+
+def _fetch_archives(items, cache, store, prefix, channel=CHANNEL):
     """One writer per SHA256 under the client's shared cache lock."""
     unique = {}
     for item in items:
@@ -575,7 +579,7 @@ def _fetch_archives(items, cache, store, prefix):
             raise SDKError(f'conflicting signed sizes for archive {digest}')
 
     def fetch(item):
-        path = cache.fetch(store, _key(prefix, artifact_key(item, '')), item)
+        path = cache.fetch(store, _key(prefix, artifact_key(item, '', channel)), item)
         return item['sha256'], path
 
     remaining = iter(unique.values())
@@ -619,7 +623,7 @@ def apply_plan(plan, config, installer, cache, store, *, source_locked=False, re
         check_space(Path(sysroot['destination']).parent, sysroot['artifact']['unpacked_size'])
         items.append(sysroot['artifact'])
     try:
-        paths = _fetch_archives(items, cache, store, config.get('url_prefix', ''))
+        paths = _fetch_archives(items, cache, store, config.get('url_prefix', ''), _channel(config))
     except HTTPStatusError as exc:
         if exc.status not in (403, 404):
             raise
@@ -1252,12 +1256,13 @@ def execute(args, *, default_config=None):
                 if len(targets) != 1:
                     raise SDKError('fetch-os-update requires exactly one native target repository')
                 descriptor, staged = fetch_os_update(crypto, store, trust, args.output, args.os_profile,
-                                                     args.after, targets[0], prefix=config.get('url_prefix', ''))
+                                                     args.after, targets[0], prefix=config.get('url_prefix', ''),
+                                                     channel=_channel(config))
                 sys.stdout.buffer.write(json_bytes(descriptor))
                 return 0 if staged else 3
             if fetching:
                 artifact = fetch_artifact(crypto, store, trust, args.output, args.artifact,
-                                          prefix=config.get('url_prefix', ''))
+                                          prefix=config.get('url_prefix', ''), channel=_channel(config))
                 sys.stdout.buffer.write(json_bytes(artifact))
                 return 0
             archive_error = None
@@ -1268,7 +1273,8 @@ def execute(args, *, default_config=None):
             repositories = tuple(config['repositories'])
             for attempt in range(2):
                 with release_snapshot(crypto, store, trust, state, prefix=config.get('url_prefix', ''),
-                                      cache=metadata, repositories=repositories, require_all=False) as (release, snapshot):
+                                      cache=metadata, repositories=repositories, require_all=False,
+                                      channel=_channel(config)) as (release, snapshot):
                     identity = hashlib.sha256((snapshot / 'release.p7m').read_bytes()).hexdigest()
                     if archive_error is not None and archive_error.release_digest == identity:
                         raise archive_error

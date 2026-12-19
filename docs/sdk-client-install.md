@@ -34,7 +34,8 @@ Platform identity must match the published repository exactly. Host OS/CPU must
 also match the executing machine. Optional `https_ca` selects a public HTTPS CA
 file; `trust_root` overrides the bundled EmberBSD signing root for private/test
 repositories. They have different purposes. `url_prefix` selects a server
-namespace. No S3 credentials are needed.
+namespace. `channel` selects a signed [channel](s3-publish.md#channels);
+the default is `current`. No S3 credentials are needed.
 
 An optional `https_proxy` is an explicit HTTP CONNECT URL, such as
 `http://proxy.example:8080`. TLS, SNI and certificate verification remain bound

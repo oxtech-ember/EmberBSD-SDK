@@ -45,11 +45,15 @@ The manifest keeps producer paths for local files; `artifact_key()` maps payload
 above. Repository IDs in metadata remain those selected by the producer.
 
 
-## Channel prefixes
+## Channels
 
-A channel is one `current.p7m` with the objects under its `current/` tree.
-`--prefix NAME` puts a second channel under `NAME/` with the same signer and bucket.
-The client setting is `"url_prefix": "NAME"`.
+A channel is one signed pointer `NAME.p7m` with its objects below `NAME/`.
+The default channel is `current`. Its keys are `current.p7m` and `current/`.
+`--channel NAME` selects another channel with the same signer and bucket.
+The pointer records the channel name. A client refuses a pointer of another channel.
+
+The name has lowercase letters, digits, `.`, `_` and `-`.
+`host`, `metadata` and `target` are reserved.
 
 Target object paths contain the CPU architecture, not the ABI.
 Two ABIs of one architecture therefore cannot share a channel.
@@ -57,22 +61,28 @@ The publisher refuses them with `multiple artifacts have the same current path`.
 
 Select the channel from the target ABI:
 
-| Target ABI | Channel | Publisher option | Client setting |
-|---|---|---|---|
-| `netbsd-11.0` | root | none | none |
-| `netbsd-11.99.11` (trunk) | `trunk` | `--prefix trunk` | `"url_prefix": "trunk"` |
+| Target ABI | Channel | Publisher option | SDK client | Base `ember-update` |
+|---|---|---|---|---|
+| `netbsd-11.0` | `current` | none | none | default |
+| `netbsd-11.99.11` (trunk) | `trunk` | `--channel trunk` | `"channel": "trunk"` | `ember_update_channel=trunk` in `rc.conf` |
 
+One machine takes its OS sets and packages from the same channel with `ember-update`.
 The `trunk` channel is temporary. When the `netbsd-11.0` packages retire,
-publish trunk in the root channel and remove the prefix.
+publish trunk in the `current` channel and remove `trunk`.
 
 Create a new channel with `binary-catalog.py compose` without `--current`.
-Publish that release with `s3-release.py publish --prefix NAME --expected-current absent`.
-After that, `publish-additions.py --prefix NAME` adds packages.
+Publish that release with `s3-release.py publish --channel NAME --expected-current absent`.
+After that, `publish-additions.py --channel NAME` adds packages.
+
+Publication deletes only obsolete objects of its own channel.
+The `current` channel owns all of `current/`.
+A named channel owns `NAME/host/`, `NAME/metadata/` and `NAME/target/`.
+All channels of one prefix share the publisher lock.
 
 A channel expires after its lifetime, seven days by default. Publish or refresh each channel.
 
-The base `ember-update` command reads only the root channel.
-Its origin is compiled in and has no path. Use the SDK client for the `trunk` channel.
+`--prefix` is a key namespace for a separate repository, with its own channels.
+Source builds of the SDK client still search reuse archives in the `current` channel.
 
 ## Publish
 

@@ -23,7 +23,7 @@ from .package_selection import _parse_root
 from .package_withdrawals import parse_withdrawals
 from .paths import entry, open_regular, real_directory, stable_identity
 from .release_catalog import MAX_ENVELOPE, parse_channel, parse_release
-from .release_delivery import (MetadataCache, _key, fetch_release, package_object_directory,
+from .release_delivery import (CHANNEL, MetadataCache, _key, fetch_release, package_object_directory, pointer_key,
                                publish_release, release_snapshot)
 from .release_signing import read_bytes
 from .source_wave import live_receipt_directory
@@ -98,10 +98,10 @@ def _archive_conflicts(planned, published, occupied, withdrawn):
     return conflicts
 
 
-def check_package_names(crypto, store, public, repository, state, trust, *, prefix='', history=()):
+def check_package_names(crypto, store, public, repository, state, trust, *, prefix='', history=(), channel=CHANNEL):
     """Check one Ports order against signed metadata and immutable object names."""
     with release_snapshot(crypto, public, trust, tempfile.gettempdir(), prefix=prefix,
-                          repositories=[repository]) as (release, snapshot):
+                          repositories=[repository], channel=channel) as (release, snapshot):
         artifacts = {item['path']: item for item in release['artifacts']}
         index = artifacts.get(repository + '/catalog.json')
         if not index or index['kind'] != 'package-index':
@@ -126,7 +126,7 @@ def check_package_names(crypto, store, public, repository, state, trust, *, pref
                       reusable=reusable, conflicts=[])
         if reusable == len(planned):
             return result
-        platform_directory = package_object_directory(index)
+        platform_directory = package_object_directory(index, channel)
         directory = _key(prefix, platform_directory) + '/'
         occupied = {key[len(directory):-4] for key in store.list_keys(directory)
                     if key.endswith('.tgz') and '/' not in key[len(directory):]}
@@ -136,7 +136,7 @@ def check_package_names(crypto, store, public, repository, state, trust, *, pref
             for item in entries:
                 if (item['kind'] == role + '-package' and item['path'].startswith(repository + '/')
                         and (item['id'], item['sha256']) in pairs
-                        and package_object_directory(item) == platform_directory):
+                        and package_object_directory(item, channel) == platform_directory):
                     withdrawn.add(Path(item['path']).name.removesuffix('.tgz'))
 
         if pairs:
@@ -273,7 +273,7 @@ def _ready_roots(crypto, graph, names, published, held, role):
 
 def update_packages(crypto, store, public, spec, ports_root, workdir, identity, trust,
                     *, prefix='', ttl=7 * 86400, checksums=None, forbidden_prefixes=(), expected_parent=None,
-                    publisher_lock_interval=None, metadata_cache=None):
+                    publisher_lock_interval=None, metadata_cache=None, channel=CHANNEL):
     """Fetch, merge, seal and publish; resume a prepared release without signing again.
 
     A prepared operation is frozen until success. Use a new release_id for a
@@ -299,6 +299,8 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
                        checksums=checksums or {})
         if expected_parent is not None:
             request['expected_parent'] = expected_parent
+        if channel != CHANNEL:
+            request['channel'] = channel
         if forbidden_prefixes:
             request['forbidden_prefixes'] = sorted(set(map(str, forbidden_prefixes)))
         request_path, result_path = workdir / 'request.json', workdir / 'result.json'
@@ -327,19 +329,20 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
             if snapshot.exists():
                 real_directory(snapshot)
                 shutil.rmtree(snapshot)
-            previous = fetch_release(crypto, public, trust, snapshot, prefix=prefix, cache=metadata_cache)
+            previous = fetch_release(crypto, public, trust, snapshot, prefix=prefix, cache=metadata_cache,
+                                     channel=channel)
         pointer = read_bytes(snapshot / 'current.p7m')
         expected_current = hashlib.sha256(pointer).hexdigest()
         if expected_parent is not None and expected_current != expected_parent:
             raise SDKError('current changed since the completed batch was selected')
         if not resume:
-            channel = parse_channel(crypto.verify_cms(pointer, trust), 'current')
+            current = parse_channel(crypto.verify_cms(pointer, trust), channel)
             statistics = {}
             release = compose(crypto, spec, ports_root, output, identity, trust, current=snapshot,
                               additions=True, statistics=statistics, checksums=checksums,
                               forbidden_prefixes=effective_prefixes)
             if not (output / 'release.p7m').is_file():
-                result = dict(channel=channel, statistics=statistics)
+                result = dict(channel=current, statistics=statistics)
                 write_json(result_path, result, exclusive=False)
                 return result
         else:
@@ -353,21 +356,24 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
                     if item['kind'] in ('host-package', 'target-package') and (item['path'], item['sha256']) not in existing:
                         inspect_package(output / item['path'], item['target'], forbidden_prefixes=effective_prefixes)
             statistics = _statistics(previous, release)
-        channel = publish_release(crypto, store, public, output / 'release.p7m', identity, trust,
-                                  prefix=prefix, ttl=ttl, expected_current=expected_current,
-                                  reuse_current=True, publisher_lock_interval=publisher_lock_interval)
-        result = dict(channel=channel, statistics=statistics)
+        switched = publish_release(crypto, store, public, output / 'release.p7m', identity, trust,
+                                   prefix=prefix, ttl=ttl, expected_current=expected_current,
+                                   reuse_current=True, publisher_lock_interval=publisher_lock_interval,
+                                   channel=channel)
+        result = dict(channel=switched, statistics=statistics)
         write_json(result_path, result, exclusive=False)
         return result
 
 
 def _completed_batch(crypto, store, public, spec, ports_root, workdir, identity, trust,
-                     state, packages, held, prefix, ttl, forbidden_prefixes, interval, metadata_cache, receipt):
+                     state, packages, held, prefix, ttl, forbidden_prefixes, interval, metadata_cache, receipt,
+                     channel=CHANNEL):
     """Select against signed current and retry a displaced selection from a new parent."""
-    key = _key(prefix, 'current.p7m')
+    key = pointer_key(prefix, channel)
     for attempt in range(3):
         with release_snapshot(crypto, public, trust, workdir, prefix=prefix,
-                              repositories=[spec['repositories'][0]['id']], cache=metadata_cache) as (_, snapshot):
+                              repositories=[spec['repositories'][0]['id']], cache=metadata_cache,
+                              channel=channel) as (_, snapshot):
             parent = hashlib.sha256(read_bytes(snapshot / 'current.p7m')).hexdigest()
             selection = publication_candidates(crypto, spec, state, packages, snapshot, trust,
                                                ready=True, held=held, receipt=receipt)
@@ -381,7 +387,7 @@ def _completed_batch(crypto, store, public, spec, ports_root, workdir, identity,
             result = update_packages(crypto, store, public, batch, ports_root, workdir / fingerprint,
                 identity, trust, prefix=prefix, ttl=ttl, checksums=checksums,
                 forbidden_prefixes=forbidden_prefixes, expected_parent=parent,
-                publisher_lock_interval=interval, metadata_cache=metadata_cache)
+                publisher_lock_interval=interval, metadata_cache=metadata_cache, channel=channel)
         except SDKError:
             current, _ = public.read(key, MAX_ENVELOPE, headers={'cache-control': 'no-cache'})
             if attempt == 2 or hashlib.sha256(current).hexdigest() == parent:
@@ -407,7 +413,7 @@ def _copy_receipts(directory, files, marks, snapshot):
 
 def follow_completions(crypto, store, public, spec, ports_root, workdir, identity, trust,
                        state, packages, *, held=(), prefix='', ttl=7 * 86400, forbidden_prefixes=(),
-                       interval=30, receipt=None):
+                       interval=30, receipt=None, channel=CHANNEL):
     """Yield release results while this Ports build owns its build.lock."""
     if interval < 1 or len(spec['repositories']) != 1:
         raise SDKError('follow requires a positive interval and one producer repository')
@@ -453,7 +459,7 @@ def follow_completions(crypto, store, public, spec, ports_root, workdir, identit
                 continue
             changed = (receipts, marks) != previous
             if not changed and event['waiting']:
-                current, _ = public.read(_key(prefix, 'current.p7m'), MAX_ENVELOPE,
+                current, _ = public.read(pointer_key(prefix, channel), MAX_ENVELOPE,
                                          headers={'cache-control': 'no-cache'})
                 changed = hashlib.sha256(current).hexdigest() != event['parent']
             if changed:
@@ -474,7 +480,8 @@ def follow_completions(crypto, store, public, spec, ports_root, workdir, identit
                     if active is None and producer is not None and marks[0] and marks[1] is None:
                         (snapshot / receipt).touch()
                     event = _completed_batch(crypto, store, public, spec, ports_root, workdir,
-                        identity, trust, snapshot, packages, held, prefix, ttl, forbidden_prefixes, interval, metadata_cache, receipt)
+                        identity, trust, snapshot, packages, held, prefix, ttl, forbidden_prefixes, interval,
+                        metadata_cache, receipt, channel=channel)
                 yield event
                 previous = receipts, marks
                 if active is not None and event['roots']:

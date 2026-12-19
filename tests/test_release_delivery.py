@@ -387,6 +387,79 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('immutable', self.server.headers['/bucket/current/host/darwin-arm64/payload']['cache-control'])
         self.assertIn('no-cache', self.server.headers['/bucket/current.p7m']['cache-control'])
 
+    def publish_to(self, release, **kwargs):
+        return publish_release(self.crypto, self.store, self.public, release, self.signer,
+                               self.ca.certificate, **kwargs)
+
+    def objects_outside(self, *trees):
+        return {key: value for key, value in self.server.objects.items()
+                if not any(key.startswith('/bucket/' + tree) for tree in trees)}
+
+    def test_named_channel_publication_leaves_current_and_a_same_named_prefix_alone(self):
+        self.publish(self.release())
+        self.publish_to(self.release('prefixed'), prefix='trunk')
+        other = self.objects_outside()
+        self.assertIn('/bucket/trunk/current.p7m', other)
+        self.publish_to(self.release('first'), channel='trunk', expected_current='absent')
+        first = set(self.server.objects) - set(other)
+        self.assertIn('/bucket/trunk.p7m', first)
+        self.assertIn('/bucket/trunk/host/darwin-arm64/payload', first)
+        self.publish_to(self.release('second', index=b'second index'), channel='trunk')
+        second = set(self.server.objects) - set(other)
+        # The obsolete metadata of this channel leaves; nothing else moves.
+        self.assertEqual(len(second), len(first))
+        self.assertNotEqual(second, first)
+        self.assertEqual({key: self.server.objects[key] for key in other}, other)
+        self.publish(self.release('third', index=b'third index'))
+        self.assertEqual({key for key in self.server.objects if key.startswith('/bucket/trunk/')
+                          and not key.startswith('/bucket/trunk/current')},
+                         {key for key in second if key.startswith('/bucket/trunk/')})
+        self.assertIn('/bucket/trunk/current.p7m', self.server.objects)
+
+    def test_client_rejects_the_pointer_of_another_channel(self):
+        self.publish(self.release())
+        self.publish_to(self.release('two'), channel='trunk')
+        fetched = fetch_release(self.crypto, self.public, self.ca.certificate,
+                                self.work / 'named', channel='trunk')
+        self.assertEqual(fetched['release_id'], 'two')
+        current = self.server.objects['/bucket/current.p7m']
+        trunk = self.server.objects['/bucket/trunk.p7m']
+        self.server.objects['/bucket/trunk.p7m'] = current
+        with self.assertRaisesRegex(SDKError, 'channel name differs'):
+            fetch_release(self.crypto, self.public, self.ca.certificate, self.work / 'a', channel='trunk')
+        self.server.objects['/bucket/current.p7m'] = trunk
+        with self.assertRaisesRegex(SDKError, 'channel name differs'):
+            fetch_release(self.crypto, self.public, self.ca.certificate, self.work / 'b')
+        with self.assertRaisesRegex(SDKError, 'channel name differs'):
+            self.publish(self.release('three'))
+
+    def test_channel_name_cannot_contain_a_path(self):
+        release = self.release()
+        for value in ('a/b', '../x', '', 'Trunk', 'host', 'metadata', 'target'):
+            with self.assertRaises(SDKError):
+                self.publish_to(release, channel=value)
+            self.assertEqual(self.server.objects, {})
+
+    def test_client_configuration_selects_the_os_channel(self):
+        initial, descriptor = self.os_update_release('initial', generation=1)
+        self.publish_to(initial, channel='trunk')
+        config = dict(schema='emberbsd.sdk-client.v1', host_prefix=os.environ['EMBERBSD_TEST_HOST_PREFIX'],
+                      url=self.url + '/bucket', trust_root=str(self.ca.certificate), channel='trunk',
+                      state_dir=str(self.work / 'state'), cache_dir=str(self.work / 'cache'),
+                      repositories={'device': dict(target=descriptor['target'], install_mode='native',
+                                                   os_version='11.0', prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb')})
+        self.enterContext(patch('emberbsd_sdk.package_install.platform',
+                                SimpleNamespace(system=lambda: 'NetBSD', release=lambda: '11.1')))
+        self.enterContext(patch('emberbsd_sdk.package_install.native_cpu', return_value='aarch64'))
+        options = ['fetch-os-update', '--os-profile', 'sample', '--after', '0', '--output']
+        with patch.object(sys, 'stdout', SimpleNamespace(buffer=io.BytesIO())):
+            self.assertEqual(client_entry.main([*options, str(self.work / 'named')], default_config=config), 0)
+        self.assertEqual((self.work / 'named/current.p7m').read_bytes(),
+                         self.server.objects['/bucket/trunk.p7m'])
+        del config['channel']
+        with patch.object(sys, 'stderr', io.StringIO()):
+            self.assertEqual(client_entry.main([*options, str(self.work / 'other')], default_config=config), 1)
+
     def test_private_snapshot_works_without_publication_and_cleans_up(self):
         self.publish(self.release())
         with patch.object(release_delivery, 'publish_directory_noreplace', side_effect=SDKError('unsupported')) as publish:

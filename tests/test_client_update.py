@@ -137,7 +137,7 @@ class ClientUpdateTests(unittest.TestCase):
     def args(self, **changes):
         values = dict(host_prefix=str(self.host_prefix), trust_root=self.trust_root,
                       snapshot=self.snapshot, archive=self.archive, version='0.29',
-                      output=self.output, forbid_prefix=['/private/build'])
+                      output=self.output, forbid_prefix=['/private/build'], channel='current')
         values.update(changes)
         return SimpleNamespace(**values)
 
