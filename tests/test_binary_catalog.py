@@ -8,6 +8,7 @@ import gzip
 from io import StringIO
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
@@ -164,9 +165,11 @@ class BinaryReleaseFixture(unittest.TestCase):
         self.spec = dict(schema='emberbsd.package-build.v1', release_id='test', created_at=1,
             sources={name: 'a' * 40 for name in ('os', 'ports', 'sdk')}, repositories=[])
 
-    def package(self, root, *, version='1.0', pkgbase=None, opsys='NetBSD', arch='aarch64', depends=(), payload=b'fixture data\n', marker='', license_value='2-clause-bsd', restriction='', extra_build_info=''):
+    def package(self, root, *, version='1.0', pkgbase=None, opsys='NetBSD', arch='aarch64', depends=(), payload=b'fixture data\n', marker='', license_value='2-clause-bsd', restriction='', extra_build_info='', prefix='/usr/pkg'):
         name = (pkgbase or root.rsplit('/', 1)[-1]) + '-' + version
         work = self.work / (name + '-' + opsys + '-' + arch)
+        while work.exists():
+            work = work.with_name(work.name + '-again')
         work.mkdir()
         (work / 'payload').write_bytes(payload)
         (work / 'PLIST').write_text(f'@name {name}\n{marker}payload\n')
@@ -174,7 +177,7 @@ class BinaryReleaseFixture(unittest.TestCase):
                                        'OS_VERSION=11.0\n' + ('' if license_value is None else f'LICENSE={license_value}\n') + restriction + extra_build_info)
         (work / 'SIZE').write_text(str(len(payload)))
         output = work / (name + '.tgz')
-        args = ['-c', '-fixture', '-d', '-fixture', '-f', work / 'PLIST', '-p', work, '-I', '/usr/pkg',
+        args = ['-c', '-fixture', '-d', '-fixture', '-f', work / 'PLIST', '-p', work, '-I', prefix,
                 '-B', work / 'BUILD_INFO', '-s', work / 'SIZE']
         if depends:
             args += ['-P', ' '.join(depends)]
@@ -694,6 +697,137 @@ class BinaryReleaseTests(BinaryReleaseFixture):
         result = subprocess.run(command + ['--set', 'app'], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(__import__('json').loads(result.stdout), {'arm64': {'app': ['net/app']}})
+
+
+class ExactPrefixTests(BinaryReleaseFixture):
+    """A NetBSD ELF host package is built for one prefix and says so."""
+
+    HOST = dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+
+    def exact(self, *, prefix='/usr/pkg', localbase='/usr/pkg', marker='', payload=b'fixture data\n',
+              name='devel/generator', declared='/usr/pkg'):
+        info = '' if localbase is None else 'LOCALBASE=' + localbase + '\n'
+        path = self.package(name, opsys='NetBSD', arch='x86_64', marker=marker, payload=payload,
+                            prefix=prefix, extra_build_info=info)
+        repo = dict(id='netbsd-amd64-host', host=dict(self.HOST), target=None, graph=str(self.graph_path),
+                    sets=['kernel'], packages={'host:' + name: path}, exact_prefix=declared)
+        self.spec['repositories'].append(repo)
+        return repo
+
+    def test_publishes_without_relocation_marker_and_records_the_prefix(self):
+        from emberbsd_sdk.binary_release import load_catalogs
+        self.exact()
+        self.compose()
+        directory = self.work / 'release'
+        self.assertTrue((directory / 'netbsd-amd64-host/generator-1.0.tgz').exists())
+        release, (host,) = load_catalogs(self.crypto, directory / 'release.p7m', directory,
+                                         self.ca.certificate, ['netbsd-amd64-host'])
+        summary = next(item for item in release['artifacts'] if item['id'] == host['summary'])
+        with gzip.open(directory / summary['path']) as stream:
+            records = catalog.parse_summary(stream.read())
+        self.assertEqual(records[0][catalog.EXACT_PREFIX_FIELD], ['/usr/pkg'])
+        self.assertEqual(summary['host'], self.HOST)
+
+    def test_requires_a_package_built_for_the_prefix(self):
+        for label, kwargs, message in (
+                ('other cwd', dict(prefix='/opt/pkg'), 'exact prefix'),
+                ('other LOCALBASE', dict(localbase='/opt/pkg'), 'LOCALBASE'),
+                ('no LOCALBASE', dict(localbase=None), 'LOCALBASE')):
+            with self.subTest(label), patch.object(self.crypto, 'sign_package') as sign:
+                self.spec['repositories'].clear()
+                self.exact(**kwargs)
+                with self.assertRaisesRegex(SDKError, message):
+                    self.compose()
+                sign.assert_not_called()
+            if (self.work / 'release').exists():
+                self.fail('rejected publication left an output')
+
+    def test_refuses_relocation_declarations(self):
+        from emberbsd_sdk.package_relocation import INDEPENDENT, MARKER, SOURCE, TEXT
+        for declaration in (INDEPENDENT, MARKER + '\n' + SOURCE + '/usr/pkg\n' + TEXT + 'payload'):
+            with self.subTest(declaration=declaration):
+                self.spec['repositories'].clear()
+                self.exact(marker=declaration + '\n')
+                with self.assertRaisesRegex(SDKError, 'must not declare relocation'):
+                    self.compose()
+
+    def test_checks_executable_formats_against_the_host_cpu(self):
+        def elf(machine):
+            header = bytearray(64)
+            header[:7] = b'\x7fELF\x02\x01\x01'
+            struct.pack_into('<HHIQQQIHH', header, 16, 3, machine, 1, 0, 0, 0, 0, 64, 0)
+            return bytes(header)
+
+        self.exact(payload=elf(62))
+        self.compose()
+        for label, payload in (('mach-o', b'\xcf\xfa\xed\xfe' + bytes(60)),
+                               ('arm64 ELF', elf(183))):
+            with self.subTest(label):
+                self.spec['repositories'].clear()
+                self.exact(payload=payload)
+                with self.assertRaises(SDKError):
+                    self.compose(output=self.work / ('release-' + label))
+
+    def test_scans_for_build_directories_as_before(self):
+        from emberbsd_sdk.binary_release import compose
+        self.exact(payload=b'RUNPATH=/build/private/work/lib\n')
+        with self.assertRaisesRegex(SDKError, 'producer path'):
+            compose(self.crypto, self.spec, self.ports, self.work / 'release', self.leaf,
+                    self.ca.certificate, forbidden_prefixes=['/build/private'])
+
+    def test_a_forbidden_prefix_cannot_contain_the_package_prefix(self):
+        from emberbsd_sdk.binary_release import compose
+        self.exact()
+        with self.assertRaisesRegex(SDKError, 'contains the exact package prefix'):
+            compose(self.crypto, self.spec, self.ports, self.work / 'release', self.leaf,
+                    self.ca.certificate, forbidden_prefixes=['/usr'])
+
+    def test_rejects_unsuitable_repositories_and_values(self):
+        repo = self.exact()
+        for label, change in (('darwin', lambda: repo['host'].update(os='Darwin')),
+                              ('relative', lambda: repo.update(exact_prefix='usr/pkg')),
+                              ('parent', lambda: repo.update(exact_prefix='/usr/../pkg')),
+                              ('root', lambda: repo.update(exact_prefix='/')),
+                              ('space', lambda: repo.update(exact_prefix='/usr/my pkg'))):
+            with self.subTest(label):
+                saved = deepcopy(repo)
+                change()
+                with self.assertRaises(SDKError):
+                    self.compose(output=self.work / ('release-' + label))
+                repo.clear()
+                repo.update(saved)
+        target = self.repository()
+        target['exact_prefix'] = '/usr/pkg'
+        self.spec['repositories'].remove(repo)
+        with self.assertRaisesRegex(SDKError, 'NetBSD host repository'):
+            self.compose(output=self.work / 'release-target')
+
+    def test_the_prefix_of_a_published_repository_cannot_change(self):
+        self.exact()
+        self.compose()
+        current = self.work / 'release'
+        self.graph_path.write_bytes(json_bytes(self._graph_with_lib()))
+        self.spec['release_id'] = 'next'
+        for label, options in (('other prefix', dict(prefix='/opt/pkg', localbase='/opt/pkg', declared='/opt/pkg')),
+                               ('no prefix', dict())):
+            with self.subTest(label):
+                self.spec['repositories'].clear()
+                repo = self.exact(name='devel/lib', **options)
+                if label == 'no prefix':
+                    del repo['exact_prefix']
+                with patch.object(self.crypto, 'sign_package') as sign:
+                    with self.assertRaisesRegex(SDKError, 'exact prefix cannot change'):
+                        self.compose(current=current, output=self.work / ('next-' + label.replace(' ', '-')))
+                    sign.assert_not_called()
+        self.spec['repositories'].clear()
+        self.exact(name='devel/lib')
+        self.compose(current=current, output=self.work / 'next-same')
+
+    @staticmethod
+    def _graph_with_lib():
+        value = graph()
+        value['nodes'].append(dict(id='host:devel/lib', version='1.0', input_sha256='a' * 64, dependencies=[]))
+        return value
 
 
 if __name__ == '__main__':

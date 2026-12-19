@@ -66,6 +66,58 @@ its own role: `@native` for host tools, unsuffixed roots for targets. Unknown
 sets and missing or ambiguous roots fail. Unselected archive-map entries are
 not read or copied.
 
+<a id="exact-prefix-host-packages"></a>
+### Exact-prefix host packages
+
+A NetBSD ELF package keeps its install prefix in RUNPATH, scripts and
+generated files, so no marker can make it relocatable. A NetBSD host
+repository (`host.os` is `NetBSD`) can instead state the one prefix its
+packages are built for:
+
+```json
+{
+  "id": "netbsd-amd64-host",
+  "host": {"os": "NetBSD", "arch": "amd64", "abi": "netbsd-11.99.11", "runtime": "libc++"},
+  "target": null,
+  "exact_prefix": "/usr/pkg",
+  "graph": "/work/native-runtime-graph.json",
+  "sets": [],
+  "roots": ["devel/cmake@native"],
+  "packages": {"host:devel/cmake": "/work/packages-native/All/cmake-4.2.0.tgz"}
+}
+```
+
+With `exact_prefix`, the publisher replaces the relocation requirement by
+these checks. A package that fails one of them is not signed:
+
+- Every `@cwd` line and the `LOCALBASE` of `+BUILD_INFO` equal the prefix.
+- The packing list has no relocation or deferred-hook declaration.
+- ELF files match the host CPU. Mach-O and PE files are rejected.
+- The usual producer path scan still runs. `--forbid-prefix` cannot name the
+  exact prefix or one of its parents.
+
+The publisher writes `EMBERBSD_EXACT_PREFIX=PREFIX` to the signed
+`pkg_summary` for each new package. An archive cannot supply this field.
+Later publications must keep the same value: the prefix of a published
+repository cannot change or be dropped.
+
+The installer needs no marker. Without a relocation declaration it already
+requires `@cwd` to equal the configured `prefix`, and it refuses the archive
+before `pkg_add` otherwise. Installation hooks (`+INSTALL`, `+DEINSTALL`,
+`@exec`) therefore run only in the prefix the package was built for.
+Prefix-independent packages keep their rule: hooks need the deferred-hook
+declaration. `exact_prefix` does not apply to target repositories or other
+host systems.
+
+The host label follows the rule for a native target: `netbsd-<major>` on a
+release and the exact version, for example `netbsd-11.99.11`, on trunk.
+`ember-sdk` checks the configured label against the running OS on NetBSD, and
+the configured `host` must equal the signed one. The repository `id` must not
+be the target repository `id` for the same CPU, for example `netbsd-amd64`.
+Use `netbsd-amd64-host`. The
+[Ports guide](https://github.com/oxtech-ember/EmberBSD-Ports/blob/main/docs/netbsd-host-repository.md)
+gives the build and publication order.
+
 For targets, set `host` to null and provide `target` with `arch`, `triplet`,
 `abi` and `runtime`. Graph architecture/triplet and the archives' native pkgsrc
 `OPSYS=NetBSD` and `MACHINE_ARCH` must agree. Architecture aliases
@@ -147,8 +199,10 @@ license review. Target payloads are inspected without extraction: direct little-
 ELF headers must match the CPU; ordinary Mach-O/PE host files are rejected.
 Native package composition requires exactly one qualified prefix-independent or
 text relocation declaration in the packing list. This declaration does not
-prove that binaries work after relocation; producers still run relocated runtime
-checks. Target packages are unaffected.
+prove that binaries work after relocation; producers still run relocation-time
+runtime checks. Target packages are unaffected.
+A NetBSD host repository can use [`exact_prefix`](#exact-prefix-host-packages)
+instead.
 Nested static archives, universal Mach-O, foreign ELF OS ABI, linkage and
 runtime behavior remain package-producer checks, not catalog guarantees.
 

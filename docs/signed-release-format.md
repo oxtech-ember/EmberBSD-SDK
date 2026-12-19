@@ -102,6 +102,13 @@ declarations, not binary ABI compatibility. A NetBSD stable release uses
 version, for example `netbsd-11.99.11`, because trunk changes ABI between
 versions.
 
+A NetBSD host repository (`host.os` is `NetBSD`) uses the same label as a
+native target. For a package with an
+[exact prefix](binary-catalog.md#exact-prefix-host-packages), the signed
+`pkg_summary` also carries `EMBERBSD_EXACT_PREFIX`. That field names the one
+install prefix the package is built for. The client installs it only into that
+prefix.
+
 IDs use lowercase letters, digits, `.`, `_`, `-`, starting with a letter/digit.
 Paths use nonempty ASCII segments of letters, digits, `.`, `_`, `+`, `-`.
 Absolute paths, `.`/`..` segments, URL escapes, query/fragment syntax and

@@ -122,6 +122,28 @@ class PackagesFromStateTests(unittest.TestCase):
         self.assertEqual(result['repositories'][0]['roots'], ['devel/generator@native'])
         self.assertEqual(checksums, {path: 'a' * 64})
 
+    def test_netbsd_host_roots_use_the_receipt_rows_that_ports_writes_for_native_archives(self):
+        self.graph_path.write_text(json.dumps(graph([('host:devel/generator', '5.0')])), encoding='utf-8')
+        spec = dict(schema='emberbsd.package-build.v1', repositories=[dict(
+            id='netbsd-amd64-host', host=dict(os='NetBSD', arch='amd64'), target=None,
+            exact_prefix='/usr/pkg', graph=str(self.graph_path), roots=[], packages={})])
+        path = str((self.packages / 'generator-5.0.tgz').absolute())
+        row = 'devel/generator@native generator-5.0 ' + 'c' * 64
+        for receipt, name in (('done', 'done'), ('packaged', 'packaged')):
+            with self.subTest(receipt):
+                self.write_state(packages=['devel/generator@native generator-5.0'], done=[row])
+                (self.state / 'packaged').write_text(row + '\n')
+                (self.state / 'package-failed').write_text('')
+                result, checksums = packages_from_state(spec, self.state, self.packages, receipt=receipt)
+                self.assertEqual(result['repositories'][0]['packages'], {'host:devel/generator': path})
+                self.assertEqual(result['repositories'][0]['exact_prefix'], '/usr/pkg')
+                self.assertEqual(checksums, {path: 'c' * 64})
+        # An installed-only row ends with "native" and has no archive to publish.
+        self.write_state(packages=['devel/generator@native generator-5.0'],
+                         done=['devel/generator@native generator-5.0 native'])
+        with self.assertRaises(SDKError):
+            packages_from_state(spec, self.state, self.packages)
+
     def test_shared_state_selects_only_completed_packages_in_the_graph(self):
         for role in ('target', 'host'):
             with self.subTest(role=role):

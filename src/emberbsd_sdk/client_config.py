@@ -108,6 +108,12 @@ def validate_config(value):
             host = cfg['host']
             if host['os'] != platform.system() or _arch(host['arch']) != _arch(native_cpu()):
                 raise SDKError('native repository differs from this host platform')
+            if host['os'] == 'NetBSD':
+                # Same label rule as a native target: netbsd-<major>, or the
+                # exact version of a trunk system.
+                from .package_install import native_abi
+                if host.get('abi') != native_abi(platform.release()):
+                    raise SDKError('native host repository ABI differs from this running OS')
         else:
             targets += 1
             if not isinstance(cfg.get('os_version'), str):

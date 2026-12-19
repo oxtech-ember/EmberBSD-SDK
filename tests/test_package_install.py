@@ -353,6 +353,22 @@ class InstallTests(unittest.TestCase):
         with self.assertRaisesRegex(SDKError, 'prefix'):
             inspect_install_paths(package, self.cfg)
 
+    def test_exact_prefix_host_package_runs_its_hook_only_in_its_own_prefix(self):
+        # A NetBSD host package without a relocation marker is bound to the
+        # prefix it was built for. Its hook is an ordinary pkg_add hook there.
+        ran = self.work / 'hook-ran'
+        package = self.package(install_script='#!/bin/sh\n/usr/bin/touch ' + str(ran) + '\n')
+        other = dict(self.cfg, prefix=str(self.work / 'other-prefix'),
+                     pkgdb=str(self.work / 'other-prefix/pkgdb'))
+        installer = PackageInstaller(self.crypto, self.ca.certificate)
+        with self.assertRaisesRegex(SDKError, 'no qualified relocation'):
+            installer.install(package, other)
+        self.assertFalse(ran.exists())
+        self.assertFalse((self.work / 'other-prefix').exists())
+        installer.install(package, self.cfg)
+        self.assertTrue(ran.exists())
+        self.assertEqual((self.destination / 'payload').read_text(), 'installed data')
+
     def test_signed_prefix_independent_package_installs_into_selected_prefix(self):
         package = self.package(commands=PORTABLE_PREFIX + '\n')
         self.cfg['prefix'] = str(self.work / 'different-prefix')

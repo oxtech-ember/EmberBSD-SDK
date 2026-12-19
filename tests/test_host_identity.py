@@ -94,6 +94,22 @@ class HostIdentityTests(unittest.TestCase):
                 with self.assertRaises(SDKError):
                     package_install.install_paths(config(rejected, release))
 
+    def test_netbsd_host_repository_must_match_the_running_abi_label(self):
+        self.run.return_value.stdout = b'amd64\n'
+        for release, accepted, rejected in (('11.99.11', 'netbsd-11.99.11', 'netbsd-11'),
+                                            ('11.1', 'netbsd-11', 'netbsd-11.99.11')):
+            def config(label):
+                host = dict(os='NetBSD', arch='amd64', abi=label, runtime='libc++')
+                return dict(schema='emberbsd.sdk-client.v1', host_prefix='/usr', cache_dir='/cache',
+                            state_dir='/state', repositories={'netbsd-amd64-host': dict(
+                                prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb', host=host)})
+            with self.subTest(release=release), \
+                 patch('emberbsd_sdk.package_install.platform.release', return_value=release):
+                value = config(accepted)
+                self.assertIs(sdk_client.validate_config(value), value)
+                with self.assertRaisesRegex(SDKError, 'ABI'):
+                    sdk_client.validate_config(config(rejected))
+
     def test_default_prefix_requires_matching_actual_elf_cpu(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); (root / 'sbin').mkdir()

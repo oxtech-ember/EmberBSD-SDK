@@ -16,8 +16,8 @@ import subprocess
 import tarfile
 import tempfile
 
-from .binary_catalog import (CATALOG_SCHEMA, REUSE_FIELD, load_release_catalogs, node_root, parse_catalog, parse_summary,
-                             runtime_projection, scalar)
+from .binary_catalog import (CATALOG_SCHEMA, EXACT_PREFIX_FIELD, REUSE_FIELD, load_release_catalogs, node_root,
+                             parse_catalog, parse_exact_prefix, parse_summary, runtime_projection, scalar)
 from .elf import parse_elf_header
 from .cpu_capacity import resolve_jobs
 from .errors import SDKError
@@ -215,12 +215,30 @@ def scan_prefix_paths(root, forbidden_prefixes, *, jobs=None):
         return sorted(name for name in results if name is not None)
 
 
-def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=()):
+def _require_exact_prefix(lines, prefix):
+    """Check that one packing list is built for exactly this prefix."""
+    from . import package_relocation
+    declared = (package_relocation.INDEPENDENT, package_relocation.MARKER, package_relocation.HOOKS)
+    if any(line in declared or line.startswith((package_relocation.SOURCE, package_relocation.TEXT))
+           for line in lines):
+        raise SDKError('exact-prefix package must not declare relocation')
+    if {line[5:] for line in lines if line.startswith('@cwd ')} != {prefix}:
+        raise SDKError('package is not built for the exact prefix ' + prefix)
+
+
+def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=(),
+                    exact_prefix=None, host=None):
     """Inspect producer tar payloads without extracting or executing them.
 
     Header checks catch foreign dynamic payloads. They do not replace the recipe's
     target linkage/ABI checks or inspect objects nested in static archives.
+
+    A native package normally declares prefix independence or text relocation.
+    With exact_prefix it must instead be built for that prefix and carry no
+    relocation declaration. Its ELF files must match the CPU of host.
     """
+    platform = target or (host if exact_prefix is not None else None)
+    localbase = None
     prefixes = local_producer_prefixes(forbidden_prefixes, [path])
     scanner = _ProducerPathScanner(prefixes)
     handle, before = open_regular(path)
@@ -242,6 +260,9 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     if scanner.stream(stream, data):
                         raise SDKError(f'package member contains a producer path: {name}')
                     lines = data.decode('utf-8').splitlines()
+                    if exact_prefix is not None:
+                        _require_exact_prefix(lines, exact_prefix)
+                        continue
                     independent = lines.count(package_relocation.INDEPENDENT)
                     markers = lines.count(package_relocation.MARKER)
                     declaration = package_relocation.declaration(lines)
@@ -265,19 +286,21 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                         if (separator and key == 'BUILD_HOST' and
                                 not re.fullmatch(r'[A-Za-z0-9_-]+ [A-Za-z0-9_-]+', value)):
                             raise SDKError('public BUILD_HOST must contain only the host OS and architecture')
+                        if separator and key == 'LOCALBASE':
+                            localbase = value
                         if separator and key in ('NO_BIN_ON_FTP', 'RESTRICTED') and value.strip():
                             raise SDKError(f'package redistribution restriction: {path}: {key}')
                 elif not name.startswith('+'):
                     payload_size += member.size
-                    if target:
+                    if platform:
                         header = stream.read(64)
                         initial = header
                         if header[:4] in _MACHO or header.startswith(b'MZ'):
                             raise SDKError(f'foreign host binary in target package: {name}')
                         if header.startswith(b'\x7fELF'):
-                            machine = _MACHINES.get(_arch(target['arch']))
+                            machine = _MACHINES.get(_arch(platform['arch']))
                             if machine is None:
-                                raise SDKError('target binary inspection does not support this architecture yet')
+                                raise SDKError('binary inspection does not support this architecture yet')
                             parse_elf_header(header, label=name, machine=machine)
                 if scanner.stream(stream, initial):
                     raise SDKError(f'package member contains a producer path: {name}')
@@ -285,6 +308,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
         raise SDKError(f'expected a pkg_tools producer archive: {path}: {exc}') from exc
     if require_native_relocation and not contents_seen:
         raise SDKError('native package missing packing list')
+    if exact_prefix is not None and localbase != exact_prefix:
+        raise SDKError('package build info LOCALBASE differs from the exact prefix ' + exact_prefix)
     verify_stable(path, before)
     return payload_size
 
@@ -340,14 +365,23 @@ def _source_reuse_key(path, name, digest):
 def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None, *, additions=False,
                         checksums=None, forbidden_prefixes=()):
     fields = ('id', 'host', 'target', 'graph', 'packages', 'sets')
-    _object(spec, (*fields, 'roots') if isinstance(spec, dict) and 'roots' in spec else fields,
-            'package repository')
+    optional = [name for name in ('roots', 'exact_prefix') if isinstance(spec, dict) and name in spec]
+    _object(spec, (*fields, *optional), 'package repository')
     _pattern(spec['id'], _SLUG, 'repository id')
     # Reuse the release contract for platform shape and role checks.
     role = 'host' if spec['host'] is not None else 'target'
     probe = _artifact(spec, spec['id'], spec['id'] + '/probe', role + '-package')
     parse_release(json_bytes(dict(schema='emberbsd.release.v1', release_id='probe', created_at=1,
                                   sources=sources, artifacts=[probe])))
+    exact = None
+    if 'exact_prefix' in spec:
+        # Only a NetBSD host may publish non-relocatable ELF packages. Other
+        # hosts stay with prefix independence or declared text relocation.
+        if role != 'host' or spec['host']['os'] != 'NetBSD':
+            raise SDKError('exact_prefix applies only to a NetBSD host repository')
+        exact = parse_exact_prefix(spec['exact_prefix'])
+        if any(Path(exact).is_relative_to(prefix) for prefix in map(Path, forbidden_prefixes)):
+            raise SDKError('forbidden producer prefix contains the exact package prefix')
     explicit = spec.get('roots', [])
     if (not isinstance(spec['packages'], dict) or not isinstance(spec['sets'], list) or
             not isinstance(explicit, list) or not all(isinstance(root, str) for root in explicit)):
@@ -390,6 +424,9 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
         selected.extend(candidates)
     projection = runtime_projection(graph, selected, role)
     previous = previous or {}
+    for item in previous.values():
+        if item['record'].get(EXACT_PREFIX_FIELD, [None])[0] != exact:
+            raise SDKError('repository exact prefix cannot change: ' + spec['id'])
     # The signed current artifact owns its existing runtime edges. Source
     # edges apply only to a new artifact, not a reused one. Explicit
     # roots remain independent even if another root reaches a reused node.
@@ -474,7 +511,8 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
             crypto.verify_package(path, trust)
         try:
             payload_size = inspect_package(path, spec['target'], require_native_relocation=role == 'host',
-                                           forbidden_prefixes=forbidden_prefixes)
+                                           forbidden_prefixes=forbidden_prefixes, exact_prefix=exact,
+                                           host=spec['host'])
         except SDKError as exc:
             root = node['root'].removesuffix('@native')
             raise SDKError(f'{root} {name}: {exc}') from exc
@@ -663,6 +701,7 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
             changed = set()
             signed_paths = []
             reuse_keys = {}
+            exact = repo.get('exact_prefix')
             for item in entries.values():
                 if item.get('reused'):
                     continue
@@ -692,6 +731,9 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
                 for (root, _), record in zip(batch, signed_records):
                     # Never accept a key supplied by an archive's own metadata.
                     record.pop(REUSE_FIELD, None)
+                    record.pop(EXACT_PREFIX_FIELD, None)
+                    if exact is not None:
+                        record[EXACT_PREFIX_FIELD] = [exact]
                     if root in reuse_keys:
                         record[REUSE_FIELD] = [reuse_keys[root]]
                     records[root] = record

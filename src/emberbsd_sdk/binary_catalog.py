@@ -83,6 +83,16 @@ def parse_summary(data):
 
 
 REUSE_FIELD = 'EMBERBSD_REUSE_KEY'
+EXACT_PREFIX_FIELD = 'EMBERBSD_EXACT_PREFIX'
+_EXACT_PREFIX = re.compile(r'(?:/[A-Za-z0-9_+\-][A-Za-z0-9._+\-]*)+')
+
+
+def parse_exact_prefix(value):
+    """Return a normalized absolute package prefix, or raise."""
+    if (not isinstance(value, str) or not _EXACT_PREFIX.fullmatch(value) or
+            any(part in ('.', '..') for part in value.split('/'))):
+        raise SDKError('invalid exact package prefix')
+    return value
 
 
 def summary_conflicts(data, pkgnames, *, reuse=None):
@@ -103,6 +113,8 @@ def summary_conflicts(data, pkgnames, *, reuse=None):
                 raise SDKError('invalid package reuse key')
             if reuse is not None:
                 reuse[name] = key
+        if EXACT_PREFIX_FIELD in record:
+            parse_exact_prefix(scalar(record, EXACT_PREFIX_FIELD))
         conflicts[name] = list(record.get('CONFLICTS', []))
     if set(conflicts) != set(pkgnames):
         raise SDKError('binary summary and catalog packages differ')
