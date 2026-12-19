@@ -365,7 +365,8 @@ def make_record(receipts, git, target, *, link_base=False):
         for phase, receipt in receipts.items():
             goal = 'bootstrap-llvm-headers' if phase == 'headers' else 'bootstrap-llvm'
             if (receipt['plan'][-1][-1] != goal or
-                    any(p.startswith('usr/include/dev/') for p in receipt['outputs'])):
+                    any(path.startswith('usr/include/dev/') and meta.get('kind') != 'directory'
+                        for path, meta in receipt['outputs'].items())):
                 raise SDKError('LLVM link base includes an unexpected header tree or build goal')
         # A machine-private header (for example, in a bus driver) is
         # neither an installed API nor a direct compiler input. Keep all

@@ -113,7 +113,9 @@ class StageInputTests(TemporaryCase):
         self.change('sys/arch/other/include/md.h')
         receipts = self.receipts()
         receipts['headers'].update(plan=[['bootstrap-llvm-headers']], outputs={'usr/include/machine/api.h': {}})
-        receipts['base'].update(plan=[['bootstrap-llvm']], outputs={})
+        # mtree creates the empty directory skeleton before installing headers.
+        receipts['base'].update(plan=[['bootstrap-llvm']],
+                                outputs={'usr/include/dev/pci': {'kind': 'directory'}})
         record = inputs.make_record(receipts, git, 'aarch64', link_base=True)
         dirs = record['directories']
         self.assertTrue(record['link_base'])
@@ -132,7 +134,7 @@ class StageInputTests(TemporaryCase):
         for path in ('sys/dev/pci/pcidevs.h', 'sys/dev/new.mk', 'sys/Makefile',
                      'sys/sys/types.h', 'lib/libc/Makefile'):
             self.assertTrue(inputs.selected_path(path, selected), path)
-        receipts['base']['outputs']['usr/include/dev/pci/pcidevs.h'] = {}
+        receipts['base']['outputs']['usr/include/dev/pci/pcidevs.h'] = {'kind': 'file'}
         with self.assertRaisesRegex(SDKError, 'unexpected header'):
             inputs.make_record(receipts, git, 'aarch64', link_base=True)
 
