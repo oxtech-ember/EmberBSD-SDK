@@ -12,6 +12,7 @@ import re
 import shutil
 
 from .errors import SDKError
+from .paths import real_directory, regular_file, stable_identity
 from . import inventory, jsonio, libedit, llvm_runtime, llvm_runtime_install, native_toolset, prepared_refresh, process
 from .target_toolchain import validate_clang_identity
 from .sysroot_builder import (SysrootBuilder, apply_os_make_options, native_host_flags,
@@ -108,7 +109,8 @@ def gettext_libtool_command(paths, git, target, jobs, compiler_family, host_fami
 
 
 def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_selection=None,
-                      compiler_family=None, base_cxx=False, install_base_cxx=None, boot_sets=True, mk=()):
+                      compiler_family=None, base_cxx=False, install_base_cxx=None, boot_sets=True, mk=(),
+                      continue_libs=False):
     if type(base_cxx) is not bool:
         raise SDKError('base C++ selection must be boolean')
     if base_cxx and compiler_family != 'clang':
@@ -118,6 +120,10 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
     if type(install_base_cxx) is not bool or (install_base_cxx and not base_cxx):
         raise SDKError('runtime installation requires the base C++ selection')
     definition = target_definition(target, BUILD_TARGETS)
+    if type(continue_libs) is not bool:
+        raise SDKError('library continuation must be boolean')
+    if continue_libs and not (install_base_cxx and target in SYSROOT_TARGETS and 'gettext-source' in paths):
+        raise SDKError('library continuation requires a C++ sysroot release with gettext libtool')
     # Only portable historical validation uses the original command contract.
     cc = host['cc']['path'] if native_selection is None else native_selection['tools']['cc']
     cxx = host['c++']['path'] if native_selection is None else native_selection['tools']['cxx']
@@ -193,8 +199,17 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
         make = paths['tools'] + '/bin/nbmake-' + definition['machine']
         check_sets = [make, '-C', paths['os'] + '/distrib/sets', overlay, 'checkflist']
         if target in SYSROOT_TARGETS:
-            commands = [commands[0], base + ['distribution'], check_sets,
-                        base + ['-V', overlay, 'sets']]
+            # The same invocation has installed the full foundation for libtool.
+            # Keep the final check of the runtime overlay in the sets producer.
+            distribution = base + ['distribution']
+            if continue_libs:
+                # libs wrote this wrapper with the same flags, directories and tools.
+                distribution = [make, '-C', paths['os'], '-j' + jobs,
+                                'EMBER_RELEASE_CONTINUE_DESTDIR=' + paths['destination'] + '/dest', 'distribution']
+            commands = [commands[0], distribution]
+            if not continue_libs:
+                commands.append(check_sets)
+            commands.append(base + ['-V', overlay, 'sets'])
         else:
             commands = [base + ['tools', 'distribution'], check_sets,
                         [make, '-C', paths['os'] + '/etc', overlay, 'release'],
@@ -296,6 +311,12 @@ def validate_profile(profile, sha, target, *, make_options=False):
         for key in ('GCC_RUNTIME_INPUTS_SHA256', 'GCC_RUNTIME_STAGE_SHA256', 'GCC_RUNTIME_LINKS_SHA256'):
             check(full_hash(metadata[key]), 'Missing runtime receipt hash')
     paths = receipt['paths']
+    # Old profiles record the full distribution and a separate list check.
+    continue_libs = 'distribution_after_libs' in signature
+    if continue_libs:
+        check(signature['distribution_after_libs'] is True and base_cxx and
+              profile['schema'] in BASE_CXX_SCHEMAS and target in SYSROOT_TARGETS and
+              'gettext-source' in paths, 'Invalid distribution continuation')
     if 'clang-resource' in paths:
         check(clang and paths['clang-resource'] == compiler.get('resource_dir'),
               'Clang resource path differs from selected compiler')
@@ -359,7 +380,8 @@ def validate_profile(profile, sha, target, *, make_options=False):
                                        signature.get('compiler_family'), base_cxx=base_cxx,
                                        install_base_cxx=profile['schema'] in BASE_CXX_SCHEMAS,
                                        boot_sets=target in SYSROOT_TARGETS and profile_boot_sets(profile),
-                                       mk=signature.get('os_mk', ()))
+                                       mk=signature.get('os_mk', ()),
+                                       continue_libs=continue_libs)
     check(signature['flags'] == flags and profile['commands'] == commands, 'Build command does not select the exact required profile')
     preparation = source_refresh_commands(paths, flags, commands, target,
                                          receipt.get('prepared_source_refresh', []))
@@ -543,6 +565,8 @@ class OSReleaseBuilder(SysrootBuilder):
                           options.get('mk', ())), RELEASE_TRAVERSALS)
 
     def reuse_signature(self, signature):
+        # Scheduling does not change the object inputs.
+        signature.pop('distribution_after_libs', None)
         # The same profile, toolchain and configuration at another OS commit
         # updates the kept objects; the commit metadata itself is not compared.
         if isinstance(signature.get('flags'), list):
@@ -576,9 +600,15 @@ class OSReleaseBuilder(SysrootBuilder):
         self.source_tree, self.product_version = git_source_identity(
             self.git_command, self.paths['os'], self.sources['os']['commit'], self.environment)
         self.signature['product_version'] = self.product_version
+        continue_libs = (self.options.get('base-cxx', False) and
+                                  self.options['target'] in SYSROOT_TARGETS and
+                                  'gettext-source' in self.paths)
         self.flags, self.release_commands = producer_commands(self.options['target'], self.paths, self.host_tools,
             self.sources['os']['commit'], self.timestamp, self.options['jobs'], self.shell, self.native_selection,
-            self.compiler_family(), base_cxx=self.options.get('base-cxx', False), mk=self.options.get('mk', ()))
+            self.compiler_family(), base_cxx=self.options.get('base-cxx', False), mk=self.options.get('mk', ()),
+            continue_libs=continue_libs)
+        if continue_libs:
+            self.signature['distribution_after_libs'] = True
         self.signature['flags'] = self.flags
         if self.options.get('mk'):
             # The receipt check makes the same commands with these options.
@@ -682,6 +712,14 @@ class OSReleaseBuilder(SysrootBuilder):
         self.receipt.pop('copy', None)
         return self.receipt
 
+    def _foundation(self):
+        dest = Path(self.paths['destination'], 'dest')
+        # The locked libtool producer reads the sysroot. Detect a replaced
+        # installation, wrapper or foundation input before reusing this step.
+        files = (dest / 'METALOG', dest / 'usr/include/sys/types.h', dest / 'usr/lib/libc.a',
+                 Path(self.paths['tools'], 'bin/nbmake-evbarm'))
+        return (stable_identity(real_directory(dest)), *(stable_identity(regular_file(file)) for file in files))
+
     def build_payload(self):
         output = Path(self.paths['destination'])
         self.payload_built = True
@@ -689,11 +727,26 @@ class OSReleaseBuilder(SysrootBuilder):
         imported = False
         if 'pkgsrc-export' in self.paths:
             self.prepare_pkgsrc_export()
+        continuation = self.signature.get('distribution_after_libs', False)
+        foundation = None
         for command in self.release_commands:
-            if base_cxx and command[-1] == 'checkflist':
+            if continuation and command[-1] == 'distribution':
+                if foundation is None or foundation != self._foundation():
+                    raise SDKError('the library destination changed before distribution')
+                # Only this command can consume the successful libs step.
+                marker = output / '.ember-libs-ready'
+                marker.touch(exist_ok=False)
+                try:
+                    self.dispatch(command)
+                finally:
+                    marker.unlink(missing_ok=True)
+                continue
+            if base_cxx and command[-1] == ('sets' if continuation else 'checkflist'):
                 self.import_base_runtime()
                 imported = True
             self.dispatch(command)
+            if continuation and command[-1] == 'libs':
+                foundation = self._foundation()
         if base_cxx and not imported:
             raise SDKError('base C++ release has no runtime installation step')
         # Historical profiles keep their original build-only runtime input.

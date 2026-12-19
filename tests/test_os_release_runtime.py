@@ -240,6 +240,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
                                              '--git', '/host/git', '--patch', '/host/bin/gpatch'))
                 # The stage is prepared as its own step before the first OS command.
                 events = []
+                builder.signature = {}
                 builder.flags, builder.release_commands = [], [['/tools/bin/nbmake-evbarm', 'tools']]
                 def dispatch(command):
                     events.append(('dispatch', calls[-1][3]))
@@ -289,6 +290,87 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         self.assertEqual(cached_flags, flags)
         self.assertEqual(cached[:2] + cached[3:], commands[:2] + commands[3:])
         self.assertEqual(cached[2][cached[2].index('--distdir') + 1], paths['distdir'])
+
+    def test_gettext_cxx_sysroot_imports_runtime_at_final_sets_check(self):
+        paths = {name: '/sdk/' + name for name in (
+            'compiler', 'runtime-prefix', 'llvm-source', 'llvm-unwind', 'llvm-resource',
+            'libedit-source', 'gettext-source', 'libxml2-source', 'objects', 'tools', 'destination', 'os',
+            'python', 'ports', 'sdk-source', 'host-prefix', 'git', 'llvm-runtime-stage', 'pkgsrc-export')}
+        roles = ('cc', 'cxx', 'gmake', 'python', 'pkg-config', 'od', 'msgfmt', 'msgmerge',
+                 'xgettext', 'msginit', 'msgconv', 'msgfilter', 'sed')
+        selection = {'format': 'emberbsd-host-prefix', 'version': 2,
+                     'bundle_root': '/host', 'tools': {role: '/host/' + role for role in roles},
+                     'compiler': {'family': 'clang', 'triplet': 'host-triplet'},
+                     'abi_flags': {name: [] for name in ('cppflags', 'cflags', 'cxxflags', 'ldflags')}}
+        for target, kernel in (('aarch64', 'kernel=EMBER64'), ('earmv7hf', 'kernel=GENERIC')):
+            with self.subTest(target=target):
+                _, commands = producer_commands(target, paths, {}, 'a' * 40, 1, '2', '/host/sh',
+                    compiler_family='clang', base_cxx=True, install_base_cxx=True,
+                    native_selection=selection, continue_libs=True)
+                self.assertEqual(commands[0][-1], kernel)
+                self.assertEqual(commands[1][-1], 'libs')
+                self.assertTrue(commands[2][2].endswith('/prepare-libtool.py'))
+                self.assertEqual(commands[3][-1], 'distribution')
+                self.assertEqual(commands[3][:4], ['/sdk/tools/bin/nbmake-evbarm', '-C', '/sdk/os', '-j2'])
+                self.assertIn('EMBER_RELEASE_CONTINUE_DESTDIR=/sdk/destination/dest', commands[3])
+                self.assertEqual(commands[4][-1], 'sets')
+                self.assertEqual(len(commands), 5)
+                self.assertIn('EMBER_SETS_SOURCE=/sdk/destination/llvm-sets', commands[-1])
+                self.assertFalse(any(command[-1] == 'checkflist' for command in commands))
+
+    def foundation(self, builder, destination):
+        builder.paths = {'destination': destination, 'tools': destination + '/tools'}
+        for name in ('dest/METALOG', 'dest/usr/include/sys/types.h', 'dest/usr/lib/libc.a', 'tools/bin/nbmake-evbarm'):
+            path = Path(destination, name)
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(name)
+
+    def test_runtime_import_hook_preserves_historical_checkflist_receipts(self):
+        from tempfile import TemporaryDirectory
+        for mode, commands, expected in (
+            ('legacy', [['distribution'], ['checkflist'], ['sets']],
+             ['distribution', 'import', 'checkflist', 'sets']),
+            ('sets', [['libs'], ['libtool'], ['distribution'], ['sets']],
+             ['libs', 'libtool', 'distribution', 'import', 'sets'])):
+            with self.subTest(mode=mode), TemporaryDirectory() as destination:
+                builder = OSReleaseBuilder.__new__(OSReleaseBuilder)
+                self.foundation(builder, destination)
+                builder.flags = ['MKCXX=yes', 'MKLIBCXX=yes']
+                builder.signature = {} if mode == 'legacy' else {'distribution_after_libs': True}
+                builder.options = {'target': 'aarch64'}
+                builder.release_commands = commands
+                builder.import_base_runtime = lambda: events.append('import')
+                events = []
+                class StopAfterSets(Exception):
+                    pass
+                def dispatch(command):
+                    events.append(command[-1])
+                    self.assertEqual(Path(destination, '.ember-libs-ready').exists(),
+                                     mode == 'sets' and command[-1] == 'distribution')
+                    if command[-1] == 'sets':
+                        raise StopAfterSets
+                builder.dispatch = dispatch
+                with self.assertRaises(StopAfterSets):
+                    builder.build_payload()
+                self.assertEqual(events, expected)
+
+    def test_continuation_requires_the_same_installed_foundation(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as destination:
+            builder = OSReleaseBuilder.__new__(OSReleaseBuilder)
+            self.foundation(builder, destination)
+            builder.signature = {'distribution_after_libs': True}
+            builder.flags = ['MKCXX=yes', 'MKLIBCXX=yes']
+            builder.options = {'target': 'aarch64'}
+            builder.release_commands = [['libs'], ['libtool'], ['distribution']]
+            dest = Path(destination, 'dest')
+            def dispatch(command):
+                if command == ['libtool']:
+                    (dest / 'usr/lib/libc.a').write_text('replacement')
+                self.assertNotEqual(command, ['distribution'])
+            builder.dispatch = dispatch
+            with self.assertRaisesRegex(SDKError, 'library destination changed'):
+                builder.build_payload()
 
     def test_gettext_and_xml_reach_release_and_set_checks(self):
         paths = {name: '/sdk/' + name for name in (

@@ -133,17 +133,20 @@ native prefix roles. The context binds the complete normalized native selection.
 Only native `HOST_*` flags receive its ABI arguments. Saved profile verification
 checks command and selection consistency; it does not requalify local tools.
 
-The Clang schema 7 (formerly 4) AArch64 sequence uses `tools kernel=EMBER64`,
-then `distribution sets`; amd64 runs `tools release`, the OS UEFI
-`install_image` target, then `iso-image`. Schema 8 (formerly 5) is selected only when the
-Clang release enables the common base C++ runtime. It separates distribution,
-imports that runtime and its derived base aliases into `dest`, runs the normal
-sets check, then builds sets from the SDK-derived overlay. On amd64 the
-equivalent sequence keeps release media generation after the imported runtime
-and sets check. The OS's native unprivileged installer records the imported
-files in METALOG. The fixtures verify orchestration only; OS-owner tests cover
-the real installer and sets overlay. Neither schema establishes target
-execution or runtime acceptance.
+A Clang release with the common C++ runtime uses schema 8. With gettext,
+the AArch64 and ARMv7 profiles build the kernel, run `libs`, then prepare
+cross-libtool. The SDK locks the work area and checks the installation and
+make wrapper before it continues `distribution`. It reuses the tools,
+object directories, headers and libraries from that run. The SDK imports
+the C++ runtime into `dest` after the OS checks the distribution. The native
+installer records these files in METALOG. The final `sets` command checks the
+combined list against the SDK overlay before it creates the archives.
+The receipt field `signature.distribution_after_libs` binds this command
+sequence. Profiles without the field must match their original commands.
+
+On amd64, the SDK checks the imported runtime before it builds the release
+media, UEFI install image and ISO. Schema 7 builds omit the runtime import.
+A build profile does not establish target execution or runtime acceptance.
 
 Both Clang profiles omit native bootstrap compiler commands, X11, rump and
 lint libraries (`MKLINT=no`). The amd64 profile enabled lint libraries before;
