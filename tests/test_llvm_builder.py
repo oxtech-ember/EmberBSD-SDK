@@ -2481,6 +2481,44 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         self.assertTrue(builder.compatible_context(records[tools], tools))
         self.assertTrue(builder.compatible_context(records[objects], objects))
 
+    def test_completed_link_stage_checks_only_changed_source_consumers(self):
+        builder, _ = self.builder()
+        builder.preflight()
+        builder.options['llvm-link-base'] = True
+        builder.stage_inputs = {'link_base': True, 'key': 'a' * 64}
+        builder.paths['tdb-source'] = '/prepared/old'
+        builder.signature['common_sources']['tdb'] = {'tree_sha256': 'a' * 64}
+        builder.signature['flags'].append('EMBER_TDB_SOURCE=/prepared/old')
+        builder.completed = dict(signature=copy.deepcopy(builder.signature), paths=dict(builder.paths))
+        check = LLVMPhaseBuilder.compatible_stage
+        with patch.object(builder, 'require_prepared_sources') as query:
+            self.assertTrue(check(builder))
+            query.assert_not_called()
+            builder.paths['tdb-source'] = '/prepared/new'
+            builder.signature['common_sources']['tdb'] = {'tree_sha256': 'b' * 64}
+            builder.signature['flags'][-1] = 'EMBER_TDB_SOURCE=/prepared/new'
+            query.return_value = {}
+            self.assertTrue(check(builder))
+            self.assertTrue(check(builder))
+            query.assert_called_once()
+            cache = next(Path(builder.paths['sdk'], 'obj/plan-cache').glob('llvm-source-walk-*.json'))
+            data = json.loads(cache.read_text())
+            data['result'] = {}
+            cache.write_text(json.dumps(data))
+            self.assertFalse(check(builder))
+            builder.sources['os']['commit'] = 'c' * 40
+            query.return_value = {'EMBER_TDB_SOURCE': 'external/bsd/tdb/lib'}
+            self.assertFalse(check(builder))
+            self.assertEqual(query.call_count, 2)
+            query.reset_mock()
+            builder.options['llvm-link-base'] = False
+            self.assertFalse(check(builder))
+            builder.options['llvm-link-base'] = True
+            builder.signature['flags'].append('MKUNRELATED=yes')
+            self.assertFalse(check(builder))
+            query.assert_not_called()
+            self.assertEqual(builder.completed['paths']['tdb-source'], '/prepared/old')
+
     def test_tdb_selection_changes_headers_but_not_native_tools(self):
         builder, _ = self.builder()
         builder.preflight()

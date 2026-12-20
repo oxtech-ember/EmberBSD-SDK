@@ -19,6 +19,11 @@ Clang runtime builds. The Clang records include CMake probes and link tests.
 A content edit to an unused regular header in `sys/sys` can keep these stages.
 The C base also reads individual C files from `sys/kern` through `.PATH`.
 The SDK records those dependencies so an unrelated kernel edit can keep LLVM.
+If a prepared source changes, the SDK checks the make targets of a completed
+link stage before it discards the stage. It keeps the stage only if these
+targets do not use the changed sources and all other inputs still match.
+The plan cache stores the source list for the selected OS revision and flags.
+The final distribution still checks its own sources.
 New files, removals, type changes and missing dependency records keep the full
 check. The final OS build installs the selected OS headers.
 

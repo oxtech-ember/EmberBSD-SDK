@@ -159,7 +159,7 @@ class LLVMPhaseBuilder(SysrootBuilder):
         if hasattr(self, 'completed'):
             with process.ContextLocks([self.paths[name] for name in ('objects', 'tools')],
                                       os.path.join(self.paths['sdk'], 'obj')):
-                if not self.compatible_context(self.completed, self.paths['objects']):
+                if not self.compatible_stage():
                     raise SDKError('LLVM OS stage inputs changed; select new stage objects')
                 self.validate_source_history(self.completed, self.paths['destination'])
                 # Object reuse permits incremental rebuilding after source changes.
@@ -172,6 +172,71 @@ class LLVMPhaseBuilder(SysrootBuilder):
         result = self._run_preflighted()
         self.tools_built_this_run = self.builds_native_tools
         return result
+
+    def compatible_stage(self):
+        """Check a completed link stage against only the source trees it uses."""
+        path = self.paths['objects']
+        saved = self.completed
+        if self.compatible_context(saved, path):
+            return True
+        if not (self.options.get('llvm-link-base') and self.stage_inputs and
+                self.stage_inputs.get('link_base')):
+            return False
+        # Only a changed prepared source can justify a graph query. Most
+        # runs take the exact match above. Keep all other inputs strict.
+        previous = saved['signature']
+        current = self.context_signature(path)
+        before = previous.get('common_sources', {})
+        after = current.get('common_sources', {})
+        if not isinstance(before, dict) or not isinstance(after, dict) or before.keys() != after.keys():
+            return False
+        changes = {name for name in after if before[name] != after[name]}
+        if not changes or not changes <= dict(self.COMMON_SOURCES).keys():
+            return False
+        flags = list(previous['flags'])
+        variables = set()
+        for name in changes:
+            variable = 'EMBER_' + name.upper().replace('-', '_') + '_SOURCE'
+            variables.add(variable)
+            option = prepared_sources.source_option(variable)
+            old_path = saved['paths'].get(option)
+            new_path = self.paths.get(option)
+            if not old_path or not new_path:
+                return False
+            old_flag = variable + '=' + old_path
+            new_flag = variable + '=' + new_path
+            if flags.count(old_flag) != 1 or current['flags'].count(new_flag) != 1:
+                return False
+            flags[flags.index(old_flag)] = new_flag
+        # Test the remaining bindings before asking make which producers
+        # these goals reach. Never rewrite a saved receipt or a source tree.
+        candidate = dict(saved, signature=dict(previous, flags=flags, common_sources=after))
+        if not self.compatible_context(candidate, path):
+            return False
+        from . import build_profile
+        traversals = self.prepared_source_traversals()
+
+        def material():
+            # The phase must also pass require_unchanged_inputs before reuse.
+            # The stage key covers its OS makefiles and compiled inputs.
+            return dict(stage=self.stage_inputs['key'], root=self.paths['os'],
+                        os_commit=self.sources['os']['commit'], query=build_profile._file_key(__file__),
+                        target=self.target['arch'], flags=self.flags,
+                        traversals=[[directory, sorted(goals)] for directory, goals in traversals],
+                        make=current['native_toolset']['tools']['make'],
+                        contract=self.native_contract_sha256)
+
+        def query():
+            names = sorted(self.require_prepared_sources(self.flags, traversals))
+            return dict(names=names, digest=build_profile._key(names))
+
+        cache = Path(self.paths['sdk'], 'obj', 'plan-cache')
+        needed = build_profile._cached(cache, 'llvm-source-walk', material, query)
+        if not isinstance(needed, dict) or not isinstance(needed.get('names'), list):
+            return False
+        names = needed['names']
+        return (all(isinstance(name, str) for name in names) and
+                needed.get('digest') == build_profile._key(names) and variables.isdisjoint(names))
 
     def require_unchanged_inputs(self):
         root = self.sources['os']['path']
