@@ -169,6 +169,12 @@ the verified OS archives without rebuilding or uploading them. The SDK rejects
 a generation regression and changes to a descriptor or its member records
 under the same generation.
 
+The publisher accepts the ABI label change for the signed ARMv7 generation 4
+only when generation 5 of the same profile selects the 11.2 sets. The
+architecture, triplet and runtime stay fixed. Migrate the installed profile
+to the ABI major and its matching module directory before use. Keep the
+installed descriptor, the highest seen generation and the failed generation.
+
 Keep one current `boot`, `base`, `etc` and optional `comp` archive per profile.
 For a new generation, update the descriptor, filename and signed dependency list
 together. Use `emberbsd_sdk.os_update.retired_members(previous, candidate)` with
