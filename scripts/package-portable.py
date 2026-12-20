@@ -18,7 +18,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from emberbsd_sdk.bootstrap_bundle import (unpack_package, make_relative, _replace_file,
-    text_references, relocate_text, refresh_bytecode)
+    text_references, relocate_text, refresh_bytecode, package_paths)
 from emberbsd_sdk import package_relocation
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.host_prefix import load_host_prefix
@@ -189,9 +189,12 @@ def main():
                      if not relative.startswith('pkgdb/')]
             if args.relocate_text and prefix != public:
                 package_relocation.relocate_declared_text(root, texts, prefix, public)
-                changed = {root / relative for relative in texts if relative.endswith('.py')}
-                if changed:
-                    refresh_bytecode(root, [name], changed, only_changed=True, bytecode_root=public)
+                # A cache can record the build path even if its source has no paths.
+                owned = package_paths(root, [name])
+                sources = {path for path in owned if path.suffix == '.py'}
+                if sources:
+                    refresh_bytecode(root, [name], sources, only_changed=True,
+                                     bytecode_root=public, indexed_paths=owned)
                 if args.defer_hooks:
                     for member in ('+INSTALL', '+DEINSTALL'):
                         hook = database / member

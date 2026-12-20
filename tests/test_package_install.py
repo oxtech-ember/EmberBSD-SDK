@@ -83,7 +83,7 @@ class InstallTests(unittest.TestCase):
                 payload='installed data', provides=False, install_script=None, install_script_mode=0o755,
                 package_name='fixture-1.0',
                 payload_path='payload', executable=False, build_version=None, deinstall_script=None,
-                sizes=None, requires=None, payload_ownership=''):
+                sizes=None, requires=None, payload_ownership='', bytecode=False):
         stage = self.work / 'stage'
         stage.mkdir()
         payload_file = stage / payload_path
@@ -96,6 +96,12 @@ class InstallTests(unittest.TestCase):
             payload_file.chmod(0o755)
         prefix = '/usr/pkg' if target else str(self.destination)
         (stage / 'PLIST').write_text('@name ' + package_name + '\n' + payload_ownership + payload_path + '\n' + commands)
+        if bytecode:
+            import py_compile
+            cache = py_compile.compile(str(payload_file), dfile=prefix + '/' + payload_path,
+                                       optimize=1, doraise=True)
+            with (stage / 'PLIST').open('a') as plist:
+                plist.write(Path(cache).relative_to(stage).as_posix() + '\n')
         (stage / 'INFO').write_text('PKGPATH=devel/fixture\nDISTNAME=fixture-1.0\nLICENSE=2-clause-bsd\n' +
             f'LOCALBASE={prefix}\nCFLAGS=-I{prefix}/include\n' +
             (f'REQUIRES={prefix}/payload\n' if requires_self else '') +
@@ -600,6 +606,22 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(inspect_package(output, None, require_native_relocation=True), 10)
         with tarfile.open(output, 'r:gz') as archive:
             self.assertEqual(archive.extractfile('+SIZE_ALL').read(), b'110\n')
+
+    @unittest.skipUnless(platform.system() == 'Darwin', 'Darwin packaging')
+    def test_portable_rewrites_unchanged_python_cache(self):
+        package = self.package(payload='answer = 42\n', payload_path='lib/sample.py', bytecode=True)
+        output = self.work / 'portable-python.tgz'
+        script = Path(__file__).resolve().parents[1] / 'scripts/package-portable.py'
+        subprocess.run([sys.executable, str(script), str(package), '--output', str(output),
+                        '--host-prefix', os.environ['EMBERBSD_TEST_HOST_PREFIX'],
+                        '--dependency-prefix', str(self.work), '--relocate-text',
+                        '--bootstrap-install-name-tool', '/usr/bin/false', '--codesign', '/usr/bin/false'],
+                       check=True, stdout=subprocess.DEVNULL)
+        with tarfile.open(output, 'r:gz') as archive:
+            cache, = (name for name in archive.getnames() if name.endswith('.opt-1.pyc'))
+            content = archive.extractfile(cache).read()
+            self.assertIn(b'/usr/pkg/lib/sample.py', content)
+            self.assertNotIn(str(self.destination).encode(), content)
 
     @unittest.skipUnless(platform.system() == 'Darwin', 'Darwin packaging')
     def test_signed_deferred_hook_runs_after_relocation_and_recovers(self):
