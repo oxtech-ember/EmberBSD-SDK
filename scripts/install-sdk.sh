@@ -55,7 +55,7 @@ get_archive() {
     if get "$1" "$2"; then
         # Some curl builds report a partial response but exit successfully
         # with --retry. Resume only when the signed size shows a short file.
-        received=$(/usr/bin/stat -f %z "$2") || return 1
+        received=$(/usr/bin/wc -c < "$2") || return 1
         [ "$received" -lt "$3" ] || return 0
         status=18
     else
