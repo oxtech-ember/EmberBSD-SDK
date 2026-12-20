@@ -136,3 +136,39 @@ class ContentReceiptTests(TemporaryCase):
         self.write('stage/runtime.json', '{}\n')
         with patch.object(os, 'scandir', side_effect=AssertionError('walked')):
             self.assertIsNone(fingerprint([str(self.root / 'stage')]))
+
+class CommonSourceReceiptTests(TemporaryCase):
+    def checked(self, receipts, pin='a'):
+        builder = object.__new__(SysrootBuilder)
+        builder.verification = receipts
+        builder.environment = {}
+        builder.git_command = self.git
+        builder.sources = {'sdk': {'commit': 's'}, 'ports': {'commit': pin}}
+        builder.paths = {'sdk-source': str(self.root), 'ports': str(self.root),
+                         'python': self.python, 'heimdal-source': str(self.root / 'heimdal')}
+        builder.require_current_common_sources()
+
+    def setUp(self):
+        super().setUp()
+        self.git = str(self.write('bin/git', 'git'))
+        self.python = str(self.write('bin/python', 'python'))
+        self.write(SysrootBuilder.CURRENT_SOURCES, 'check')
+        self.write('heimdal/emberbsd-prepared-source.json', 'first')
+
+    def test_llvm_phases_share_only_a_successful_unchanged_check(self):
+        receipts = RunReceipts()
+        with patch('emberbsd_sdk.sysroot_builder.process.capture') as check:
+            check.return_value.stdout = b'{"current": []}'
+            with self.assertRaisesRegex(SDKError, 'invalid prepared source'):
+                self.checked(receipts)
+            check.return_value.stdout = b'{"current": ["heimdal"]}'
+            self.checked(receipts)
+            self.checked(receipts)
+            self.assertEqual(check.call_count, 2)
+            self.write('heimdal/emberbsd-prepared-source.json', 'new receipt')
+            self.checked(receipts)
+            self.checked(receipts, 'b')
+            self.write(SysrootBuilder.CURRENT_SOURCES, 'updated checker')
+            self.checked(receipts, 'b')
+            self.checked(RunReceipts(), 'b')
+            self.assertEqual(check.call_count, 6)

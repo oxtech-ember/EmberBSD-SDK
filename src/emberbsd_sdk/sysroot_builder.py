@@ -1307,13 +1307,22 @@ class SysrootBuilder:
             command += ['--patch', self.executable(selector.tool('gpatch'))]
         for name in names:
             command += ['--source', f"{name}={self.paths[name + '-source']}"]
-        try:
-            result = jsonio.loads_json(process.capture(command, env=self.environment).stdout)
-        except CommandError as exc:
-            detail = exc.stderr.decode('utf-8', 'replace').strip()
-            raise SDKError('prepared sources are stale for the selected Ports; prepare them again: ' + detail) from exc
-        if result != {'current': sorted(names)}:
-            raise SDKError('invalid prepared source check result')
+        # The selected Git checkouts are fixed for this run. Each phase
+        # still checks its own receipt paths and the tools that read them.
+        def check():
+            try:
+                result = jsonio.loads_json(process.capture(command, env=self.environment).stdout)
+            except CommandError as exc:
+                detail = exc.stderr.decode('utf-8', 'replace').strip()
+                raise SDKError('prepared sources are stale for the selected Ports; prepare them again: ' + detail) from exc
+            if result != {'current': sorted(names)}:
+                raise SDKError('invalid prepared source check result')
+
+        revisions = tuple(self.sources[name]['commit'] for name in ('ports', 'sdk'))
+        manifests = [os.path.join(self.paths[name + '-source'], sourceprep.PREPARED_TREE_RECEIPT)
+                     for name in names]
+        self.verification.verify(('current-common-sources', revisions, tuple(command)),
+                                 [*self.receipt_tools(command), *manifests], check)
 
     @staticmethod
     def prepared_source_record(name, package, record):
@@ -1685,9 +1694,13 @@ class SysrootBuilder:
                                       else {})
         self.require_current_common_sources()
         self.python = self.python_identity()
-        self.git(self.paths['os'], 'ls-files', '--error-unmatch', 'build.sh', 'Makefile', 'libexec/ld.elf_so/Makefile', 'share/mk/bsd.own.mk')
-        self.git(self.paths['ports'], 'ls-files', '--error-unmatch', verifier)
-        self.git(self.paths['ports'], 'ls-files', '--error-unmatch', PRODUCER)
+        tracked = {'os': ('build.sh', 'Makefile', 'libexec/ld.elf_so/Makefile', 'share/mk/bsd.own.mk'),
+                   'ports': tuple(dict.fromkeys((verifier, PRODUCER)))}
+        for owner, names in tracked.items():
+            root = self.paths[owner]
+            self.verification.once(
+                ('tracked-inputs', self.git_command, root, self.sources[owner]['commit'], names),
+                lambda: self.git(root, '-c', 'core.fsmonitor=false', 'ls-files', '--error-unmatch', '--', *names))
         self.compiler_record = self.compiler()
         if clang:
             self.paths['clang-resource'] = self.compiler_record['resource_dir']

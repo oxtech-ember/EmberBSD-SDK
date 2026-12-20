@@ -123,3 +123,12 @@ share compilation without sharing installed-file ownership.
 Use one coherent runtime selection for the chosen compiler family in each
 target closure. Build-only SDK headers and static libraries do not create a
 target compiler package identity.
+
+## Verification in a phased LLVM build
+
+The OS phases share a successful Ports recipe check for the same checkout,
+selected sources and tools. Each phase checks the metadata of the named
+producer receipts. A different selection, a changed receipt or a new build
+requires a new check. A failed check never qualifies a stage. The stage
+selector still checks the relevant OS inputs and the compiler and runtime
+identities.
