@@ -691,14 +691,18 @@ class OSReleaseBuilder(SysrootBuilder):
             self.paths['native-makeconf'] = os.path.realpath(makeconf)
 
     def prepare_pkgsrc_export(self):
-        # A separate step before the first OS build command: it never runs
-        # alongside the compile, and later builds reuse the same stage.
-        root = os.path.dirname(self.paths['pkgsrc-export'])
-        result = jsonio.loads_json(self.capture(*self.pkgsrc_export_command('prepare', root))[0])
-        check(isinstance(result, dict) and result.get('directory') == self.paths['pkgsrc-export'] and
-              result.get('fingerprint') == os.path.basename(self.paths['pkgsrc-export']) and
-              type(result.get('reused')) is bool, 'pkgsrc export stage differs from the selected fingerprint')
-        self.receipt['pkgsrc_export'] = dict(fingerprint=result['fingerprint'], reused=result['reused'])
+        # select_pkgsrc_export computed the current fingerprint. Verify an
+        # existing export once under the read lock that protects this build.
+        stage = self.paths['pkgsrc-export']
+        fingerprint = os.path.basename(stage)
+        reused = os.path.lexists(stage)
+        if not reused:
+            command = self.pkgsrc_export_command('prepare', os.path.dirname(stage))
+            result = jsonio.loads_json(self.capture(*command)[0])
+            check(isinstance(result, dict) and result.get('directory') == stage and
+                  result.get('fingerprint') == fingerprint and type(result.get('reused')) is bool,
+                  'pkgsrc export stage differs from the selected fingerprint')
+            reused = result['reused']
         from . import workspace
         patch = native_toolset.load_host_prefix(self.native.bundle_root, required_roles={'gpatch'}).tool('gpatch')
         if self.pkgsrc_export_lock is None:
@@ -708,6 +712,7 @@ class OSReleaseBuilder(SysrootBuilder):
                 workspace.release_shared_pkgsrc_export(descriptor)
                 raise SDKError('shared pkgsrc export returned an unexpected tree path')
             self.pkgsrc_export_lock = descriptor
+        self.receipt['pkgsrc_export'] = dict(fingerprint=fingerprint, reused=reused)
 
     @staticmethod
     def check_release_host_tools(builder):

@@ -276,6 +276,21 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
                 from emberbsd_sdk.workspace import release_shared_pkgsrc_export
                 release_shared_pkgsrc_export(builder.pkgsrc_export_lock)
                 builder.pkgsrc_export_lock = None
+                # A present stage still needs the held identity check, but
+                # no second fingerprint or prepare process.
+                Path(stage).mkdir()
+                calls.clear()
+                builder.prepare_pkgsrc_export()
+                self.assertEqual(calls, [])
+                self.assertEqual(builder.receipt['pkgsrc_export'], dict(fingerprint=key, reused=True))
+                release_shared_pkgsrc_export(builder.pkgsrc_export_lock)
+                builder.pkgsrc_export_lock = None
+                with mock.patch('emberbsd_sdk.workspace.hold_shared_pkgsrc_export',
+                                side_effect=SDKError('stale export')):
+                    with self.assertRaisesRegex(SDKError, 'stale export'):
+                        builder.prepare_pkgsrc_export()
+                self.assertEqual(calls, [])
+                Path(stage).rmdir()
                 # A stage for other inputs is refused.
                 replies['prepare'] = dict(replies['prepare'], directory=stage[:-1] + 'd')
                 with self.assertRaisesRegex(SDKError, 'pkgsrc export stage differs'):

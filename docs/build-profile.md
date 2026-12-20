@@ -357,7 +357,9 @@ its incremental builder on each run.
   The key of `os:sets` also binds the prepared-source validators and
   release producers. With gettext, the planner includes the effective
   cross-libtool and libtool recipes and orders the export before the
-  release, even for a selected gettext tree. The key binds the OS commit
+  release, even for a selected gettext tree. The release checks an existing
+  export under its shared lock. It runs the export producer only when the
+  selected stage is absent. The key binds the OS commit
   because the builder writes it into `BUILDINFO`. The plan walks the release tree with the final `MKCXX=yes` and
   `MKLIBCXX=yes` of the Clang release. It also selects the sources that
   `release.select` of `ember/shared-sources.json` names although no make guard
