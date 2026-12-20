@@ -234,8 +234,11 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
                 commands.append(check_sets)
             commands.append(base + ['-V', overlay, 'sets'])
         else:
+            # Match the top-level OS release rule. Distribution has already
+            # installed this DESTDIR. A second install can replace the runtime.
             commands = [base + ['tools', 'distribution'], check_sets,
-                        [make, '-C', paths['os'] + '/etc', overlay, 'release'],
+                        [make, '-C', paths['os'] + '/etc', '-j' + jobs,
+                         'DISTRIBUTION_DONE=1', overlay, 'release'],
                         *commands[1:]]
     # gettext's target libtool is configured against a complete foundation.
     # Keep kernel/tool production ahead of the ordinary libraries stage.
