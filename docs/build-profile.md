@@ -235,7 +235,8 @@ small field fingerprints in the result record. The file is
 `results/<id>.json` in the workspace that owns the result. Replace `:`
 with `_` in the ID. Reuse requires a matching non-null key and all expected
 outputs. The planner names missing outputs and reports changed fields or
-dependency keys when the previous record has fingerprints. A matching
+dependency keys when the previous record has fingerprints. Ordering edges
+do not explain a change to the key. A matching
 record needs no new fingerprints for this explanation.
 
 During source cleanup the builder records the start of the first

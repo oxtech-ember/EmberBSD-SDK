@@ -425,7 +425,9 @@ def record_reason_inputs(identity, inputs, dependency_keys):
     result = {group + '.' + name: _key(value)
               for group, fields in (('identity', identity), ('inputs', inputs))
               for name, value in fields.items()}
-    result.update({'dependency.' + name: key for name, key in dependency_keys.items()})
+    # require_export() adds this ordering edge after the planner computes the key.
+    result.update({'dependency.' + name: key for name, key in dependency_keys.items()
+                   if name != EXPORT_NODE})
     return result
 
 
@@ -442,7 +444,8 @@ def _record(state, node_id, key, outputs, *, decision=None, explain=None):
             previous = record.get('reason_inputs')
             if explain and isinstance(previous, dict):
                 current = record_reason_inputs(*explain)
-                names = sorted(name for name in previous.keys() | current.keys()
+                fields = (previous.keys() | current.keys()) - {'dependency.' + EXPORT_NODE}
+                names = sorted(name for name in fields
                                if previous.get(name) != current.get(name)
                                and re.fullmatch(r'[A-Za-z0-9_.:-]+', name))
                 if names:

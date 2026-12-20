@@ -232,6 +232,17 @@ class RecordDecisionTests(TemporaryCase):
         self.assertEqual(decision['why'], 'the recorded input key changed: inputs.flags')
         self.assertNotIn('yes', decision['why'])
 
+    def test_ordering_export_does_not_explain_an_os_option_change(self):
+        edge = build_profile.EXPORT_NODE
+        recorded = build_profile.record_reason_inputs({}, {'mk': {'MKLDAP': 'no'}}, {edge: 'export'})
+        self.assertNotIn('dependency.' + edge, recorded)
+        recorded['dependency.' + edge] = 'export'
+        self.write_record(dict(input_key='old', outputs={}, reason_inputs=recorded))
+        decision = {}
+        build_profile._record(self.root, 'os:sets', 'new', [], decision=decision,
+                              explain=({}, {'mk': {'MKLDAP': 'yes'}}, {'source:openldap': 'new'}))
+        self.assertEqual(decision['why'], 'the recorded input key changed: dependency.source:openldap, inputs.mk')
+
     def test_ready_record_never_fingerprints_for_explanations(self):
         path = self.write('artifacts/base.tar.xz', 'base')
         self.write_record(dict(id='os:sets', input_key='same', outputs={'base.tar.xz': str(path)}))
