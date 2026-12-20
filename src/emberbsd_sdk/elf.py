@@ -409,8 +409,8 @@ def read_elf_relocations(path, *, machine=None):
     return result
 
 
-def read_archive(path, machine, *, riscv32_soft_float=False, arm_eabihf=False):
-    count = 0
+def visit_archive(path, visit):
+    """Call visit(name, handle, size) at each regular ar member."""
     handle, before = open_regular(path)
     with handle:
         if handle.read(8) != b'!<arch>\n':
@@ -449,14 +449,24 @@ def read_archive(path, machine, *, riscv32_soft_float=False, arm_eabihf=False):
                     if end == -1:
                         raise SDKError(f'unterminated GNU archive name: {path}')
                     name = names[index:end]
-                label = f'{path}:{name!r}'
-                parsed = _read_object_header(handle, finish - handle.tell(), label, machine, 1,
-                                             riscv32_soft_float, arm_eabihf)
-                if parsed is None:
-                    raise SDKError(f'non-ELF archive member: {label}')
-                count += 1
+                visit(name.removesuffix(b'/'), handle, finish - handle.tell())
             handle.seek(finish)
             if size % 2 and handle.read(1) != b'\n':
                 raise SDKError(f'missing archive padding: {path}')
     verify_stable(path, before)
+
+
+def read_archive(path, machine, *, riscv32_soft_float=False, arm_eabihf=False):
+    count = 0
+
+    def check(name, handle, size):
+        nonlocal count
+        label = f'{path}:{name!r}'
+        parsed = _read_object_header(handle, size, label, machine, 1,
+                                     riscv32_soft_float, arm_eabihf)
+        if parsed is None:
+            raise SDKError(f'non-ELF archive member: {label}')
+        count += 1
+
+    visit_archive(path, check)
     return dict(elf_members=count, machine=machine)

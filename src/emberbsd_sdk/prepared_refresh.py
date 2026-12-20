@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 from .errors import SDKError
-from . import paths
+from . import elf, paths
 
 CONTRACT = 'share/mk/prepared-source-refresh.json'
 RUNTIME_ARCHIVES = {'lib/libc': ('libc.a', 'libc_pic.a'),
@@ -74,6 +74,73 @@ def _nested_prefix(name, subdir):
     if len(parts) < len(pattern) or any(want not in ('*', part) for want, part in zip(pattern, parts)):
         return None
     return '/'.join(parts[:len(pattern)])
+
+
+def _automake_object(path, tree, header_pattern):
+    """Check the local Automake rule for a GNU object or its libtool pair."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    pic = path.parent.name == '.libs'
+    base = path.parent.parent if pic else path.parent
+    deps = base / '.deps'
+    if deps.is_symlink():
+        return False
+    found = False
+    for suffix, output in (('.Po', '.o'), ('.Plo', '.lo')):
+        if pic and output != '.lo':
+            continue
+        dep = deps / (path.stem + suffix)
+        if dep.is_symlink():
+            return False
+        if not dep.is_file():
+            continue
+        data = dep.read_bytes()
+        target, sep, inputs = data.partition(b':')
+        prerequisites = inputs.replace(b'\\\n', b' ').split(b'\n', 1)[0].strip()
+        # -MMD can omit the system headers that we need to check.
+        if (not sep or not prerequisites or not data.endswith(b'\n') or b'\0' in data or
+                (header_pattern and (b'/usr/include/' not in prerequisites or header_pattern.search(data)))):
+            return False
+        # Recursive make can start in a sibling directory. Compare names
+        # inside this owner only. Never open a path from dependency text.
+        expected = base / (path.stem + output)
+        if output == '.lo' and (expected.is_symlink() or not expected.is_file()):
+            return False
+        parts = os.fsdecode(target).split('/')
+        local = expected.relative_to(tree).parts
+        up = 0
+        while parts and parts[0] == '..':
+            up += 1
+            parts.pop(0)
+        if (up >= len(local) or not parts or (up and len(parts) == 1) or
+                tuple(parts) != local[-len(parts):]):
+            return False
+        found = True
+    return found
+
+
+def _covered_archive(archive, objects):
+    """Verify archive members against tracked objects in this GNU tree."""
+    covered = True
+
+    def check(name, handle, size):
+        nonlocal covered
+        if not covered:
+            return
+        candidates = [p for p in objects.get(os.fsdecode(name), ()) if p.stat().st_size == size]
+        if not candidates or not size:
+            covered = False
+            return
+        # ar strips subdirectories. Nested gnulib builds can use the same
+        # basename, and libtool can produce PIC and non-PIC objects.
+        payload = handle.read(size)
+        covered = any(p.read_bytes() == payload for p in candidates)
+
+    try:
+        elf.visit_archive(archive, check)
+    except SDKError:
+        return False
+    return covered
 
 
 def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
@@ -195,8 +262,16 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
         header_pattern = (re.compile(b'|'.join(re.escape(('/' + h).encode()) for h in sorted(headers)))
                           if headers and scan_consumers else None)
         library_names = tuple(name.encode() for name in linked)
+        # Limit Automake rules to explicit nested GNU owners. Collect
+        # evidence in the existing walk. Archives can precede their objects.
+        gnu = {obj / name: {} for name in nested
+               if mapped is None and name.endswith('/gnu-build') and '*' not in name}
+        archives = []
         for directory, subdirs, files in walk:
             base = Path(directory)
+            tree = None
+            if 'gnu-build' in base.parts:
+                tree = next((p for p in (base, *base.parents) if p in gnu), None)
             subdirs[:] = [name for name in subdirs if base / name not in nested_prune]
             for name in subdirs:
                 alias = base / name
@@ -232,7 +307,9 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
                 if name.endswith('.a') and not path.is_symlink():
                     relpath = PurePosixPath(rel)
                     independent = any(len(relpath.parts) == len(PurePosixPath(p).parts) and relpath.match(p) for p in archive_patterns)
-                    if not independent:
+                    if not independent and tree is not None:
+                        archives.append((tree, path))
+                    elif not independent:
                         if archive_members is None:
                             raise ValueError('archive inspection unavailable')
                         members = archive_members(path)
@@ -256,12 +333,18 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
                     relpath = PurePosixPath(rel)
                     independent = any(len(relpath.parts) == len(PurePosixPath(p).parts) and relpath.match(p) for p in patterns)
                     if not independent:
-                        if file_outputs is not None and path.suffix == '.ln':
+                        if (tree is not None and path.suffix == '.o' and
+                                _automake_object(path, tree, header_pattern)):
+                            gnu[tree].setdefault(name, []).append(path)
+                        elif file_outputs is not None and path.suffix == '.ln':
                             if path.is_symlink() or not path.is_file():
                                 raise ValueError('invalid lint output ' + str(path))
                             file_outputs.append(rel)
                         else:
                             dirs.add(base.relative_to(obj).as_posix())
+        for tree, archive in archives:
+            if not _covered_archive(archive, gnu[tree]):
+                dirs.add(tree.relative_to(obj).as_posix())
         result = []
         missing = []
         for name in sorted(dirs):

@@ -124,6 +124,17 @@ Use one coherent runtime selection for the chosen compiler family in each
 target closure. Build-only SDK headers and static libraries do not create a
 target compiler package identity.
 
+## Prepared source updates
+
+A changed source invalidates its declared producers and consumers. The OS
+contract also identifies nested GNU build directories. For these directories,
+the SDK checks Automake `.deps/*.Po` and libtool `.deps/*.Plo` rules for
+references to changed headers. An archive can contain objects from other
+subdirectories of the same build. The SDK matches those members by name and
+content to objects with checked dependencies. Missing evidence or an affected
+object causes the SDK to clean the owner. Unrelated GNU builds keep their
+configuration.
+
 ## Verification in a phased LLVM build
 
 The OS phases share a successful Ports recipe check for the same checkout,
