@@ -195,29 +195,12 @@ class ReleaseFormatTests(unittest.TestCase):
 
 
 class OSUpdateFormatTests(unittest.TestCase):
-    def test_earmv7hf_abi_label_transition_preserves_the_profile_floor(self):
-        name = 'os-update-earmv7hf'
-        target = dict(arch='earmv7hf', triplet='armv7--netbsdelf-eabihf',
-                      abi='netbsd-11', runtime='libc++')
-        prior = dict(artifact(name, kind='os-set'), target=dict(target, abi='netbsd-11.99.11'),
-                     path=name + '-g4.json', depends=['old-boot'],
-                     sha256='b1252fe6ed4352bd7b075ca007d88d1fe06dd91b729c00d9d7e9f15f40f87b2f')
-        old = dict(artifact('old-boot', kind='os-set'), path='old.tar.xz', target=prior['target'])
-        new = dict(prior, target=target, path=name + '-g5.json', depends=['new-boot'])
-        def retired(before=prior, after=new):
-            return os_update.check_publication(dict(artifacts=[after]), None,
-                                               dict(artifacts=[before, old]), inherited=[name])
-        self.assertEqual(retired(), {'old-boot'})
-        for bad in (dict(new, path=name + '-g4.json'), dict(new, path=name + '-g6.json'),
-                    dict(new, target=dict(target, runtime='other')),
-                    dict(new, target=dict(target, abi='netbsd-12')),
-                    dict(new, target=dict(target, arch='aarch64'))):
-            with self.subTest(bad=bad), self.assertRaises(SDKError):
-                retired(after=bad)
-        with self.assertRaises(SDKError):
-            retired(before=dict(prior, sha256='0' * 64))
-        with self.assertRaises(SDKError):
-            retired(new, prior)
+    def test_a_higher_generation_cannot_switch_the_installed_abi(self):
+        name = 'os-update-example'
+        old = dict(artifact(name, kind='os-set'), path=name + '-g1.json')
+        new = dict(old, path=name + '-g2.json', target=dict(old['target'], abi='netbsd-12'))
+        with self.assertRaisesRegex(SDKError, 'target changed'):
+            os_update.check_publication(dict(artifacts=[new]), None, dict(artifacts=[old]))
 
     def test_roles_identity_generation_and_target_are_bound(self):
         roles = {role: role + '-v1' for role in ('boot', 'base', 'etc')}

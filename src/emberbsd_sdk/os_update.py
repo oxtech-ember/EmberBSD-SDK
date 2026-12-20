@@ -60,21 +60,6 @@ def read_descriptor(data, record, artifacts):
     return value
 
 
-def _same_os_target(prior, current):
-    """Permit one ABI label migration from the authenticated ARMv7 selection."""
-    if prior['target'] == current['target']:
-        return True
-    # Generation 4 used the kernel revision as the ABI name. The new OS
-    # profile uses the ABI major. Retire this transition after publication.
-    target = dict(arch='earmv7hf', triplet='armv7--netbsdelf-eabihf',
-                  runtime='libc++', abi='netbsd-11')
-    return (prior['id'] == current['id'] == 'os-update-earmv7hf' and
-            prior['target'] == dict(target, abi='netbsd-11.99.11') and
-            current['target'] == target and
-            descriptor_generation(prior) == 4 and descriptor_generation(current) == 5 and
-            prior['sha256'] == 'b1252fe6ed4352bd7b075ca007d88d1fe06dd91b729c00d9d7e9f15f40f87b2f')
-
-
 def retired_members(previous, candidate):
     """Find superseded OS leaves in two inventories indexed by artifact ID."""
     retired = set()
@@ -82,7 +67,7 @@ def retired_members(previous, candidate):
         if not name.startswith(PREFIX) or name not in candidate:
             continue
         current = candidate[name]
-        if (not _same_os_target(prior, current) or
+        if (prior['target'] != current['target'] or
                 descriptor_generation(current) <= descriptor_generation(prior)):
             continue
         for member in prior['depends']:
@@ -129,7 +114,7 @@ def check_publication(release, directory, previous=None, *, inherited=()):
         if name in old:
             prior = old[name]
             floor = descriptor_generation(prior)
-            if generation < floor or not _same_os_target(prior, record):
+            if generation < floor or record['target'] != prior['target']:
                 raise SDKError('OS update generation regressed or the profile target changed')
             if generation == floor and (record != prior or any(
                     artifacts[member] != old[member] for member in prior['depends'])):
