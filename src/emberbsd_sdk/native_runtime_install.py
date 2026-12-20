@@ -65,11 +65,32 @@ class NativeRuntimeInstaller:
             return
         self._invoke(mode, ('-d',), (path,))
 
-    def file(self, source, destination, mode):
-        destination = self._path(destination)
-        if paths.entry(destination) is not None:
-            raise SDKError('native runtime install refuses an existing file destination')
-        self._invoke(mode, ('-p', '-h', 'sha256'), (paths.path_string(source), destination))
+    def files(self, rows):
+        """Use one native install per directory, mode and bounded argument list."""
+        groups = {}
+        seen = set()
+        for source, destination, mode in rows:
+            source = paths.path_string(source)
+            destination = self._path(destination)
+            if destination in seen or paths.entry(destination) is not None:
+                raise SDKError('native runtime install refuses an existing file destination')
+            seen.add(destination)
+            parent, name = os.path.split(destination)
+            if os.path.basename(source) != name:
+                raise SDKError('native runtime install requires the original file name')
+            groups.setdefault((parent, mode), []).append(source)
+        for (parent, mode), sources in groups.items():
+            batch = []
+            size = 0
+            for source in sources:
+                length = len(os.fsencode(source)) + 1
+                if batch and size + length > 32768:
+                    self._invoke(mode, ('-p', '-h', 'sha256'), (*batch, parent))
+                    batch = []
+                    size = 0
+                batch.append(source)
+                size += length
+            self._invoke(mode, ('-p', '-h', 'sha256'), (*batch, parent))
 
     def link(self, target, destination, mode):
         destination = self._path(destination)

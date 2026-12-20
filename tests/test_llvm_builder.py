@@ -1815,10 +1815,11 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
             def directory(self, path, mode):
                 events.append(('directory', path))
                 Path(path).mkdir(exist_ok=True)
-            def file(self, source, path, mode):
-                events.append(('file', path))
-                shutil.copyfile(source, path)
-                os.chmod(path, mode)
+            def files(self, rows):
+                for source, path, mode in rows:
+                    events.append(('file', path))
+                    shutil.copyfile(source, path)
+                    os.chmod(path, mode)
             def link(self, target, path, mode):
                 events.append(('link', path))
                 os.symlink(target, path)
@@ -1860,10 +1861,11 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
                 recorded[path] = mode
                 Path(path).mkdir(exist_ok=True)
 
-            def file(self, source, path, mode):
-                recorded[path] = mode
-                shutil.copyfile(source, path)
-                os.chmod(path, mode)
+            def files(self, rows):
+                for source, path, mode in rows:
+                    recorded[path] = mode
+                    shutil.copyfile(source, path)
+                    os.chmod(path, mode)
 
             def link(self, target, path, mode):
                 os.symlink(target, path)
@@ -1915,7 +1917,8 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
             elif '-l' in argv:
                 os.symlink(argv[-2], argv[-1])
             else:
-                shutil.copyfile(argv[-2], argv[-1])
+                for source in argv[argv.index('--') + 1:-1]:
+                    shutil.copyfile(source, Path(argv[-1]) / Path(source).name)
 
         installer = NativeRuntimeInstaller(native, {'install': sys.executable},
                                           builder.paths['os'], install)

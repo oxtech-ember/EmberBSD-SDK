@@ -2160,6 +2160,7 @@ class SysrootBuilder:
                 installer.directory(parent, 0o755)
             installer.directory(destination, root_mode)
         rows = self.runtime_record['inventory']
+        files = []
         for relative, row in rows.items():
             self.interrupted()
             src, dst = os.path.join(source, relative), os.path.join(destination, relative)
@@ -2172,7 +2173,7 @@ class SysrootBuilder:
                     mode = row['mode']
                     if release:
                         mode = 0o755 if mode & 0o100 else 0o644
-                    installer.file(src, dst, mode)
+                    files.append((src, dst, mode))
             elif row['kind'] == 'directory':
                 os.mkdir(dst)
             elif row['kind'] == 'link':
@@ -2181,6 +2182,8 @@ class SysrootBuilder:
                 with open(dst, 'xb') as output, open(src, 'rb') as input_file:
                     shutil.copyfileobj(input_file, output, 1024 * 1024)
                 os.chmod(dst, row['mode'])
+        if files:
+            installer.files(files)
         for relative, row in reversed(list(rows.items())):
             path = os.path.join(destination, relative)
             if row['kind'] == 'directory':

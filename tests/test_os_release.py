@@ -136,11 +136,12 @@ class FixtureNativeRuntimeInstaller:
         path.chmod(mode)
         self._record(path, 'dir', mode)
 
-    def file(self, source, destination, mode):
-        destination = Path(destination)
-        shutil.copyfile(source, destination)
-        destination.chmod(mode)
-        self._record(destination, 'file', mode)
+    def files(self, rows):
+        for source, destination, mode in rows:
+            destination = Path(destination)
+            shutil.copyfile(source, destination)
+            destination.chmod(mode)
+            self._record(destination, 'file', mode)
 
     def link(self, target, destination, mode):
         destination = Path(destination)
