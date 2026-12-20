@@ -34,9 +34,7 @@ class TargetClangTests(TemporaryCase):
         if '-###' in argv:
             self.assertIn('--target=' + triplet, argv)
             self.assertIn('--ld-path=' + str(self.fixture.root / 'bin/ld.lld'), argv)
-        if argv[-1] == '-dumpmachine':
-            self.assertIn('--target=' + triplet, argv)
-            return SimpleNamespace(stdout=(triplet.replace('--', '-unknown-', 1) + '\n').encode(), stderr=b'')
+            self.fixture.triplet = triplet.replace('--', '-unknown-', 1)
         return self.fixture.capture(argv, env=env)
 
     def compiler(self):
@@ -47,6 +45,8 @@ class TargetClangTests(TemporaryCase):
         record = self.compiler()
         validate_clang_identity(record, 'aarch64--netbsd')
         self.assertEqual(record['family'], 'clang')
+        self.assertEqual(len(self.fixture.queries), 2)
+        self.assertTrue(all('-###' in argv for argv, _ in self.fixture.queries))
         self.assertEqual(record['triplet'], 'aarch64--netbsd')
         self.assertEqual(record['reported_triplet'], 'aarch64-unknown-netbsd')
         self.assertEqual(record['version'], '23.1.4')
@@ -152,9 +152,9 @@ class TargetClangTests(TemporaryCase):
         capture = self.capture
         for reported in ('x86_64-unknown-netbsd', 'aarch64-unknown-freebsd', 'aarch64-apple-darwin'):
             def wrong_target(argv, *, env):
-                if argv[-1] == '-dumpmachine':
-                    return SimpleNamespace(stdout=(reported + '\n').encode(), stderr=b'')
-                return capture(argv, env=env)
+                result = capture(argv, env=env)
+                result.stderr = result.stderr.replace(self.fixture.triplet.encode(), reported.encode())
+                return result
             with self.subTest(reported=reported), patch('emberbsd_sdk.host_prefix.process.capture', side_effect=wrong_target):
                 with self.assertRaisesRegex(SDKError, 'triplet differs'):
                     self.builder.compiler()

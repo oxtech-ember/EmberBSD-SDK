@@ -40,13 +40,11 @@ class ClangFixture(PrefixFixture):
         if '-###' in argv:
             return SimpleNamespace(stdout=b'', stderr=(
                 f'{banner}\n'
-                f'"{self.root}/bin/clang" "-cc1" "-resource-dir" "{self.resource}" "-triple" "x86_64-pc-linux-gnu"\n'
+                f'"{self.root}/bin/clang" "-cc1" "-resource-dir" "{self.resource}" "-triple" "{self.triplet}"\n'
                 f'"{self.linker}" "-o" "/dev/null"\n').encode())
         option = argv[-1]
         if option == '--version':
             output = banner
-        elif option == '-dumpmachine':
-            output = 'x86_64-pc-linux-gnu'
         else:
             raise AssertionError(argv)
         return SimpleNamespace(stdout=(output + '\n').encode(), stderr=b'')

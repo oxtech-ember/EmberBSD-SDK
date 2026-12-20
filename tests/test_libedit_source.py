@@ -106,7 +106,7 @@ class LibeditTests(TemporaryCase):
         original = libedit.process.capture
         calls = []
         def record(argv, **kwargs):
-            if Path(argv[0]).name == 'patch':
+            if '-F0' in argv:
                 calls.append(list(argv))
             return original(argv, **kwargs)
         with patch.object(libedit.process, 'capture', side_effect=record):
@@ -124,13 +124,12 @@ class LibeditTests(TemporaryCase):
         original = libedit.process.capture
         calls = []
         def record(argv, **kwargs):
-            if Path(argv[0]).name == 'patch':
+            if '-F0' in argv:
                 calls.append(list(argv))
             return original(argv, **kwargs)
         with patch.object(libedit.process, 'capture', side_effect=record):
             self.prepare(patch_tool=selected)
-        self.assertTrue(calls)
-        self.assertTrue(all(argv[0] == selected for argv in calls))
+        self.assertEqual([argv[0] for argv in calls], [str(Path(selected).resolve())] * 7)
 
     def test_prepare_cli_accepts_explicit_patch_tool(self):
         import sys
