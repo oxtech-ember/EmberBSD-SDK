@@ -57,6 +57,11 @@ def build_inputs(sets, receipt, pins, target):
     except (KeyError, TypeError) as exc:
         raise SDKError('select a completed OS build receipt of this target') from exc
     selected = _select_sets(sets, {name: (None, pins.get(name)) for name in ('base.tar.xz', 'comp.tar.xz')})
+    outputs = record.get('outputs')
+    if not isinstance(outputs, dict) or any(
+            outputs.get(f'release/evbarm-{target}/binary/sets/{name}') != row['sha256']
+            for name, row in selected.items()):
+        raise SDKError('release sets differ from the build receipt outputs')
     return (sets, revision, selected, _runtime_identity(record, target),
             dict(build_receipt_sha256=hashlib.sha256(data).hexdigest()))
 
@@ -136,7 +141,10 @@ def compose(kit, output, *, manifest_sha256=None, runtime_stage, ports_source, t
             runtime = llvm_runtime.validate_stage(stage, target=target,
                 required_components=llvm_runtime.FULL_COMPONENTS, base=base)
             runtime_digest = inventory.sha256_file(stage / 'runtime.json')
-        if runtime['base']['os_revision'] != revision or runtime['llvm_version'] != compiler['version']:
+        # The OS builder can reuse an installed runtime from an earlier revision.
+        # Only a separate replacement must name the exact release base.
+        if (runtime['llvm_version'] != compiler['version'] or
+                (runtime_stage is not None and runtime['base']['os_revision'] != revision)):
             raise SDKError('runtime differs from release base or selected compiler')
         _copy_base(base, tree, old_runtime)
         shutil.copytree(stage / runtime['prefix'], tree / runtime['prefix'], symlinks=True)

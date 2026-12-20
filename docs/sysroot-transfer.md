@@ -63,6 +63,9 @@ Select `--release-kit`, its trusted `--manifest-sha256`,
 The producer checks the base/comp archives against the pin and uses Ports'
 existing set extractor. By default it verifies the installed LLVM runtime against the
 release receipt and uses it with the headers, libraries, loader and legal notices from the same sets.
+The OS build can reuse a runtime from an earlier revision. The composer checks
+the embedded files against the runtime inventory and keeps both source revisions.
+For `--sets`, each pinned archive must also match the OS build receipt outputs.
 An optional `--runtime-stage` selects a replacement. Its recorded C inputs must match
 the extracted base, and the producer updates the declared C++ aliases.
 Temporary extracted sets are removed after

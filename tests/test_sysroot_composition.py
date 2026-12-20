@@ -105,6 +105,8 @@ class SysrootCompositionTests(LLVMRuntimeFixture):
     def build_receipt(self, **changes):
         record = dict(format='emberbsd-os-release-build', qualification='built-and-inspected',
             sources=dict(os=dict(commit=self.manifest['source_commit'])),
+            outputs={'release/evbarm-aarch64/binary/sets/' + row['name']: row['sha256']
+                     for row in self.manifest['files']},
             signature=dict(target=target_definition('aarch64'),
                            runtime=self.manifest['build_profile']['sdk_receipt']['signature']['runtime']))
         record.update(changes)
@@ -129,7 +131,21 @@ class SysrootCompositionTests(LLVMRuntimeFixture):
         self.assertEqual(origin['base']['build_receipt_sha256'], inventory.sha256_file(receipt))
         self.assertNotIn('manifest_sha256', origin['base'])
 
+    def test_embedded_runtime_can_come_from_an_earlier_os_build(self):
+        revision = 'f' * 40
+        receipt = self.build_receipt(sources=dict(os=dict(commit=revision)))
+        result = self.compose_build(receipt)
+        destination = self.root / 'installed'
+        sysroot_transfer.import_sysroot(self.root / 'bundle', destination, target='aarch64',
+                                       manifest_sha256=result['manifest_sha256'])
+        origin = jsonio.read_json(destination / 'usr/share/emberbsd/sysroot-origin.json')
+        self.assertEqual(origin['sources']['os'], revision)
+        runtime = application_toolchain.load_clang_runtime(destination, target='aarch64')
+        self.assertEqual(runtime['base']['os_revision'], self.record['base']['os_revision'])
+
     def test_build_receipt_route_refuses_wrong_inputs(self):
+        with self.assertRaisesRegex(SDKError, 'receipt outputs'):
+            self.compose_build(self.build_receipt(outputs={}))
         pins = {'base.tar.xz': '0' * 64, 'comp.tar.xz': inventory.sha256_file(self.kit / 'comp.tar.xz')}
         with self.assertRaisesRegex(SDKError, 'release set'):
             self.compose_build(self.build_receipt(), pins)
