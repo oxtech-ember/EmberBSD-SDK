@@ -43,6 +43,23 @@ class SysrootPackageTests(TemporaryCase):
     def select(self):
         return sysroot_package.selection(self.release, self.config, self.cache, 'aarch64')
 
+    def test_default_abi_follows_one_published_package_target(self):
+        other = dict(self.target, abi='other')
+        older = dict(self.artifact, id='other', target=other)
+        index = dict(kind='package-index', target=self.target)
+        self.release['artifacts'].extend([older, index, dict(index), dict(index, target=None)])
+        self.assertEqual(self.select()['artifact'], self.artifact)
+        self.release['artifacts'].append(dict(index, target=other))
+        with self.assertRaisesRegex(SDKError, 'expected one published sysroot'):
+            self.select()
+        self.release['artifacts'] = [older, self.artifact]
+        with self.assertRaisesRegex(SDKError, 'expected one published sysroot'):
+            self.select()
+        self.release['artifacts'].append(index)
+        self.config['repositories']['explicit'] = dict(target=other, sysroot=str(self.root / 'other'),
+                                                       prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb')
+        self.assertEqual(self.select()['artifact'], older)
+
     def test_real_transfer_roundtrip_and_zero_download_repeat(self):
         selected = self.select()
         self.assertEqual(selected['action'], 'download')

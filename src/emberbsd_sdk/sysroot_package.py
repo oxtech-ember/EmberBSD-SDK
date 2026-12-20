@@ -73,6 +73,12 @@ def selection(release, config, cache, target, *, update=False):
         raise SDKError('a live target installation cannot receive an SDK sysroot')
     if configured:
         candidates = [a for a in candidates if a['target'] in [c['target'] for c in configured]]
+    elif len(candidates) > 1:
+        # The channel can retain sysroots for ABIs without a package repository.
+        published = [a['target'] for a in release['artifacts'] if a['kind'] == 'package-index']
+        supported = [a for a in candidates if a['target'] in published]
+        if len(supported) == 1:
+            candidates = supported
     if len(candidates) != 1:
         raise SDKError(f'{target}: expected one published sysroot for the selected ABI; found {len(candidates)}')
     artifact = candidates[0]

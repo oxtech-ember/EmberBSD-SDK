@@ -14,8 +14,11 @@ aarch64--netbsd-cc hello.c -o hello
 
 `--target` adds one signed `sysroot` artifact to the selection. It uses the
 matching target repository's configured `sysroot`, or `HOST_PREFIX/sysroots/TARGET`
-when only a native repository is configured. An ambiguous target/ABI is refused;
-no board or different compiler family is chosen implicitly. The native compiler
+when only a native repository is configured. An explicit target repository selects
+its exact ABI and runtime. If the channel has several sysroots for the same target
+and you did not configure one, the client selects the only sysroot with a matching
+signed package index. If the choice remains ambiguous, configure the target
+repository. An update cannot change the installed ABI. The native compiler
 is shared by all targets. `--target` alone can acquire a sysroot before its compiler.
 When the host prefix contains Clang, installation checks the target compiler
 aliases before downloading the base or packages. For one host prefix and target
