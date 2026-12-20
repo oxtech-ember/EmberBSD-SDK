@@ -4,6 +4,7 @@
 
 import os
 import signal
+import select
 import subprocess
 import sys
 from pathlib import Path
@@ -45,6 +46,48 @@ class JobserverTests(TemporaryCase):
                         os.close(fd)
             with jobserver.slots(parent, 5) as recovered:
                 self.assertEqual(recovered, 4)
+
+    def test_serial_worker_pool_serves_one_implicit_token(self):
+        with jobserver.worker_pool(self.root / 'serial', 8, '-j1') as child:
+            descriptor = os.open(child, os.O_RDWR | os.O_NONBLOCK)
+            self.addCleanup(os.close, descriptor)
+            self.assertEqual(os.read(descriptor, 8), b'+')
+
+    def test_limited_workers_borrow_released_host_slots_during_a_build(self):
+        with unittest.mock.patch('emberbsd_sdk.link_slots.directory', return_value=str(self.root)), \
+                unittest.mock.patch('emberbsd_sdk.cpu_capacity.resolve_jobs', return_value=6):
+            with jobserver.worker_pool(self.root / 'a', 6, '') as host:
+                fd = os.open(host, os.O_RDWR | os.O_NONBLOCK)
+                self.addCleanup(os.close, fd)
+                held = os.read(fd, 5)
+                with jobserver.worker_pool(self.root / 'b', 3, '') as limited:
+                    other = os.open(limited, os.O_RDWR | os.O_NONBLOCK)
+                    self.addCleanup(os.close, other)
+                    self.assertEqual(os.read(other, 8), b'+')
+                    with self.assertRaises(BlockingIOError):
+                        os.read(fd, 1)
+                    os.write(fd, held)
+                    self.assertTrue(select.select([other], [], [], 3)[0])
+                    self.assertEqual(os.read(other, 8), b'++')
+                    self.assertEqual(os.read(fd, 8), b'+++')
+                    os.write(fd, b'+++')
+                    # Even a child that exits without returning its tokens
+                    # cannot leak them from the shared host pool.
+                self.assertEqual(os.read(fd, 8), b'++++++')
+
+    def test_limited_worker_returns_idle_tokens_before_exit(self):
+        with jobserver.serve(self.root / 'p', 4) as parent:
+            fd = os.open(self.root / 'p', os.O_RDWR | os.O_NONBLOCK)
+            self.addCleanup(os.close, fd)
+            with jobserver.worker_pool(self.root / 'w', 4, parent) as local:
+                client = os.open(local, os.O_RDWR | os.O_NONBLOCK)
+                self.addCleanup(os.close, client)
+                self.assertEqual(os.read(client, 4), b'++++')
+                os.write(client, b'++')
+                self.assertTrue(select.select([fd], [], [], 3)[0])
+                self.assertEqual(os.read(fd, 4), b'++')
+                os.write(fd, b'++')
+            self.assertEqual(os.read(fd, 4), b'+++')
 
     def test_a_job_takes_the_free_tokens_and_gives_them_back(self):
         path = self.root / 'jobserver'

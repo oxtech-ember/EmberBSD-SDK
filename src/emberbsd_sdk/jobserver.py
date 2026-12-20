@@ -22,6 +22,7 @@ import re
 import signal
 import stat
 import tempfile
+import threading
 
 from .errors import SDKError
 
@@ -98,6 +99,67 @@ def fifo(makeflags):
 
 
 @contextmanager
+def _limited_pool(path, parent, limit, *, implicit=0):
+    """Lend up to LIMIT parent tokens to a local FIFO while its jobs run.
+
+    The child can ask for more CPUs after another client exits. Return idle
+    tokens on each tick. Preserve the exact parent bytes, even on cancellation.
+    The caller must stop all child processes before leaving this context.
+    """
+    if limit == 0:
+        with serve(path, implicit + 1):
+            yield
+        return
+    with serve(path, implicit + 1), ExitStack() as stack:
+        def channel(name):
+            descriptor = os.open(name, os.O_RDWR | os.O_NONBLOCK)
+            stack.callback(os.close, descriptor)
+            return descriptor
+
+        upstream, local = channel(parent), channel(path)
+        stop = threading.Event()
+        borrowed = bytearray()
+
+        def take(fd, count):
+            try:
+                return os.read(fd, count)
+            except BlockingIOError:
+                return b''
+
+        def fill(*, idle=False):
+            # After an idle tick, offer only one token. A waiting worker
+            # takes it and triggers a full refill on the next tick.
+            data = take(upstream, 1 if idle else limit - len(borrowed))
+            borrowed.extend(data)
+            _write(local, TOKEN * len(data))
+
+        def adjust():
+            # Only a capped subtree needs a relay. Never remove a token in
+            # use. Leave the implicit slot with its owner for the whole run.
+            while not stop.wait(0.05):
+                available = take(local, len(borrowed) + implicit)
+                if available:
+                    count = min(len(available), len(borrowed))
+                    if count:
+                        _write(upstream, bytes(borrowed[:count]))
+                        del borrowed[:count]
+                    _write(local, available[count:])
+                elif len(borrowed) < limit:
+                    fill(idle=not borrowed and not implicit)
+
+        thread = threading.Thread(target=adjust, name='sdk-jobserver', daemon=True)
+        try:
+            fill()
+            thread.start()
+            yield
+        finally:
+            stop.set()
+            if thread.ident is not None:
+                thread.join()
+            _write(upstream, bytes(borrowed))
+
+
+@contextmanager
 def budget(path, jobs, makeflags):
     """Join a parent FIFO, or give Ninja a local budget for its available slots."""
     if type(jobs) is not int or jobs < 1:
@@ -110,18 +172,19 @@ def budget(path, jobs, makeflags):
         yield f'-j{parent_jobs} --jobserver-auth=fifo:{inherited}'
         return
     with ExitStack() as stack:
-        if inherited:
-            # Ninja cannot use an explicit -j cap and a parent FIFO together.
-            # Reserve at most the local budget, then serve it to this subtree.
-            jobs = stack.enter_context(slots(makeflags, jobs))
-        elif _AUTH.search(options) or parent_jobs is not None:
+        if not inherited and (_AUTH.search(options) or parent_jobs is not None):
             # With no usable parent FIFO, only the caller's implicit slot is ours.
             jobs = 1
         if any(character.isspace() for character in str(path)):
             # GNU make and Ninja delimit the authentication word with whitespace.
             directory = stack.enter_context(tempfile.TemporaryDirectory(dir='/tmp', prefix='emberbsd-jobserver-'))
             path = Path(directory, 'fifo')
-        yield stack.enter_context(serve(path, jobs))
+        if inherited:
+            # An explicit -j would disable Ninja's jobserver client.
+            stack.enter_context(_limited_pool(path, inherited, jobs - 1))
+            yield f'-j{jobs} --jobserver-auth=fifo:{path}'
+        else:
+            yield stack.enter_context(serve(path, jobs))
 
 
 @contextmanager
@@ -226,11 +289,20 @@ def host_budget(path, jobs, makeflags):
 @contextmanager
 def worker_pool(path, jobs, makeflags):
     """Give Ports a FIFO with one token for each available worker slot."""
+    from .cpu_capacity import resolve_jobs
+
+    if type(jobs) is not int or jobs < 1:
+        raise SDKError('the job budget must be a positive integer')
     if _parent_jobs(makeflags) is not None or _AUTH.search(_options(makeflags)):
-        # The parent already counted one implicit slot. The worker wrapper
-        # takes that slot explicitly, so give the new FIFO one extra token.
-        with slots(makeflags, jobs) as reserved, serve(path, reserved + 1):
+        parent = fifo(makeflags) if _parent_jobs(makeflags) != 1 else None
+        # A nested worker takes its caller's implicit slot explicitly.
+        with _limited_pool(path, parent, jobs - 1 if parent else 0, implicit=1):
             yield path
-    else:
-        with host_pool(jobs) as (shared, _):
+        return
+    capacity = resolve_jobs()
+    with host_pool(capacity) as (shared, _):
+        if jobs >= capacity:
             yield shared
+        else:
+            with _limited_pool(path, shared, jobs):
+                yield path
