@@ -210,8 +210,8 @@ def _build(config, project, source, work, args, host, root, repos, descriptors):
         if not os.access(host / 'bin' / tool, os.X_OK):
             raise SDKError(f'missing SDK tool {tool}. Run ember-sdk app deps')
     commands = app_cmake.binding(config, target, definition, root, local_state=work.parent)
-    from .workspace import cache_root, ccache_environment
-    env['CCACHE_DIR'] = str(Path(cache_root(host, fallback=work.parents[1] / 'cache')) / 'ccache')
+    from .workspace import ccache_directory, ccache_environment
+    env['CCACHE_DIR'] = ccache_directory(host, work.parents[1] / 'cache')
     env.update(ccache_environment(source, 'app-' + definition['triplet']))
     build_type = 'Release' if args.action == 'release' else 'Debug'
     previous = jsonio.read_json(state) if state.exists() else {}

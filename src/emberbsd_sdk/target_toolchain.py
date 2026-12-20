@@ -5,7 +5,7 @@
 import os
 import re
 
-from . import inventory, paths, process
+from . import inventory, paths
 from .host_prefix import _clang_route, _member, _require
 
 CLANG_BINARIES = ('cc', 'cxx', 'cpp', 'as', 'ld', 'ar', 'ranlib', 'nm', 'strip',
@@ -74,23 +74,16 @@ def clang_compiler(prefix, triplet, *, host, env):
     identity = None
     for role in ('cc', 'cxx'):
         driver = binaries[role]['selected_path']
-        def query(option):
-            return process.capture([driver, target, option], env=env).stdout.decode('utf-8', 'strict').strip()
-        match = re.search(r'\bclang version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9_.-]+)?)', query('--version'))
-        _require(match is not None, 'selected target compiler does not identify Clang')
-        reported = query('-dumpmachine')
+        actual, compiler, resource = _clang_route(
+            driver, root, host, env, 'c' if role == 'cc' else 'c++', (target, '--ld-path=' + linker))
+        reported = compiler['triplet']
         # Clang prints an empty vendor as "unknown". Keep the selected ABI
         # spelling in command argv while accepting that precise normalization.
         _require(reported in (triplet, triplet.replace('--', '-unknown-', 1)),
                  'target compiler triplet differs from selection')
-        resource = paths.canonical_existing(query('-print-resource-dir'))
-        _require(os.path.isdir(resource) and paths.inside(resource, root) and resource != root,
-                 'Clang resource directory escapes compiler prefix')
-        current = (match[1], reported, resource)
+        current = (compiler['version'], reported, resource)
         _require(identity is None or current == identity, 'target C and C++ compiler inputs differ')
         identity = current
-        actual, _ = _clang_route(driver, root, host, env, 'c' if role == 'cc' else 'c++',
-                                 (target, '--ld-path=' + linker))
         _require(paths.canonical_existing(actual) == binaries['ld']['path'],
                  'target driver selects a different LLVM linker')
     return dict(family='clang', version=identity[0], triplet=triplet, reported_triplet=identity[1], resource_dir=identity[2],

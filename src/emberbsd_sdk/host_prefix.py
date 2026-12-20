@@ -106,6 +106,15 @@ def _compiler(value, host):
         _native_triplet(value['triplet'], host)
 
 
+def _clang_identity(report):
+    version = re.search(r'^[^"\r\n]*?\bclang version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9_.-]+)?)',
+                        report, re.MULTILINE)
+    _require(version is not None, 'selected compiler does not identify Clang')
+    target = re.search(r'^Target:[ \t]+(\S+)[ \t]*$', report, re.MULTILINE)
+    _require(target is not None, 'Clang did not report a target')
+    return dict(family='clang', version=version[1], triplet=target[1])
+
+
 def _clang_route(driver, root, host, env, language, arguments=()):
     """Check a Clang frontend and actual link route without executing either."""
     result = process.capture([driver, *arguments, '-###', '-x', language, os.devnull,
@@ -113,46 +122,46 @@ def _clang_route(driver, root, host, env, language, arguments=()):
     trace = result.stderr.decode('utf-8', 'strict')
     commands = [shlex.split(line) for line in trace.splitlines()
                 if line.lstrip().startswith('"')]
-    linker, frontend = None, False
+    linker, resource = None, None
     for command in commands:
         _require(bool(command) and os.path.isabs(command[0]), 'implicit Clang driver component')
         path = _member(command[0], root, host, search_path=env['PATH'])
         if '-cc1' in command or '-cc1as' in command:
             _require(canonical_existing(path) == canonical_existing(driver),
                      'Clang selects a different frontend')
-            frontend = True
+            if '-cc1' in command:
+                # The selected frontend reports the resource path it will use.
+                indices = [i for i, name in enumerate(command) if name == '-resource-dir']
+                _require(len(indices) == 1 and indices[0] + 1 < len(command),
+                         'Clang did not report one resource directory')
+                selected = canonical_existing(command[indices[0] + 1])
+                _require(os.path.isdir(selected) and selected != root and
+                         os.path.commonpath((selected, root)) == root, 'Clang resource directory escapes host prefix')
+                _require(resource is None or resource == selected, 'Clang resource directories differ')
+                resource = selected
         else:
             _require(os.path.basename(path) in ('ld.lld', 'ld64.lld', 'lld'),
                      'Clang must select the prefix LLVM linker')
             _require(linker is None, 'multiple Clang linker routes')
             linker = path
-    _require(frontend and linker is not None, 'Clang did not report compiler and linker routes')
-    return linker, trace
+    _require(resource is not None and linker is not None, 'Clang did not report compiler and linker routes')
+    return linker, _clang_identity(trace), resource
 
 
 def _clang(tools, root, host, env, query):
     """Inspect the real Clang routes without producing compilation outputs."""
-    def identity(report):
-        version = re.search(r'^[^"\r\n]*?\bclang version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9_.-]+)?)',
-                            report, re.MULTILINE)
-        _require(version is not None, 'selected compiler does not identify Clang')
-        target = re.search(r'^Target:[ \t]+(\S+)[ \t]*$', report, re.MULTILINE)
-        _require(target is not None, 'Clang did not report a target')
-        return dict(family='clang', version=version[1], triplet=target[1])
-    compiler = identity(query(tools['cpp'], '--version'))
+    compiler = _clang_identity(query(tools['cpp'], '--version'))
     _compiler(compiler, host)
     components = {}
     for role, language in (('cc', 'c'), ('cxx', 'c++')):
-        linker, report = _clang_route(tools[role], root, host, env, language)
-        _require(identity(report) == compiler, 'native C, C++ and preprocessor compilers differ')
+        linker, reported, resource = _clang_route(tools[role], root, host, env, language)
+        _require(reported == compiler, 'native C, C++ and preprocessor compilers differ')
         if 'ld' in components:
             _require(canonical_existing(linker) == canonical_existing(components['ld']),
                      'native C and C++ linkers differ')
+            _require(components['resource-dir'] == resource, 'native C and C++ resource directories differ')
         components['ld'] = linker
-    resource = canonical_existing(query(tools['cc'], '-print-resource-dir'))
-    _require(os.path.isdir(resource) and resource != root and
-             os.path.commonpath((resource, root)) == root, 'Clang resource directory escapes host prefix')
-    components['resource-dir'] = resource
+        components['resource-dir'] = resource
     # The Ports clang-as command provides assembler-only driver arguments.
     # Its backend is Clang's integrated assembler, not another assembler.
     components.update(cc1=tools['cc'], cc1as=tools['cc'])

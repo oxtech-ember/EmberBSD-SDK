@@ -126,6 +126,10 @@ def run_native_os(native, *, source, routing, cwd, arguments, log=None,
     env = native_os_environment(native, routing, environment=environment)
     if build_sh:
         options = _check_build_arguments(arguments, gnu_target=gnu_target)
+        if (any(arg.startswith('kernel=') for arg in arguments) and
+                dict(options).get('c') == 'clang' and not gnu_target):
+            from . import workspace
+            env = workspace.os_compile_environment(native, env, source, 'os-kernel')
         script = os.path.join(source, 'build.sh')
         paths.regular_file(script)
         selection = native.as_dict()

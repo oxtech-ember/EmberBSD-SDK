@@ -63,6 +63,21 @@ class NativeOSRunnerTests(TemporaryCase):
         with self.assertRaisesRegex(SDKError, 'unsupported OS native-tool contract'):
             self.run_os(self.native.tool('cpp'), capture=True)
 
+    def test_standalone_clang_kernel_uses_the_selected_object_cache(self):
+        with patch('emberbsd_sdk.native_os.process.run_logged') as run, \
+                patch('emberbsd_sdk.workspace.compile_cache') as cache:
+            cache.return_value = ('/sdk/bin/ccache', {'CCACHE_NOHASHDIR': 'true'})
+            self.run_os('-m', 'evbarm', '-c', 'clang', 'tools', 'kernel=GENERIC',
+                        build_sh=True, log=self.root / 'build.log')
+            env = run.call_args.kwargs['env']
+            self.assertEqual(env['EMBER_CCACHE'], '/sdk/bin/ccache')
+            self.assertEqual(env['CCACHE_BASEDIR'], '')
+            self.assertNotIn('CCACHE_NOHASHDIR', env)
+            self.run_os('-m', 'evbarm', '-c', 'gcc', 'kernel=GENERIC',
+                        build_sh=True, log=self.root / 'build.log')
+            self.assertNotIn('EMBER_CCACHE', run.call_args.kwargs['env'])
+            cache.assert_called_once()
+
     def test_environment_clears_target_flags_and_preserves_native_host_binding(self):
         with patch('emberbsd_sdk.native_os.process.run_logged') as run:
             self.run_os('-m', 'evbarm', '-V', 'EMBER_COMPILER_FAMILY=gcc', 'tools',

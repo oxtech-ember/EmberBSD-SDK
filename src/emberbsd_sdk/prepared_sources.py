@@ -310,13 +310,26 @@ def source_option(variable):
     return variable[len('EMBER_'):-len('_SOURCE')].lower().replace('_', '-') + '-source'
 
 
-def guards(path):
+# Edits to an existing compilation unit do not change the guard graph.
+# A file also used by the make parser is always a graph input.
+TRANSLATION_UNITS = ('.c', '.cc', '.cpp', '.cxx', '.s', '.S')
+
+
+def guards(path, watched=None):
     """Return (variables, target condition) for each missing-source refusal."""
     try:
         text = Path(path).read_text(encoding='utf-8', errors='surrogateescape')
     except OSError as exc:
         raise SDKError(f'cannot read OS makefile {path}') from exc
     lines = re.sub(r'\\\n', ' ', text).split('\n')
+    if watched is not None:
+        for source in {path, os.path.realpath(path) if os.path.islink(path) else path}:
+            if source.endswith(TRANSLATION_UNITS):
+                watched.add(os.path.basename(source))
+        # A parse-time command can read a source without including it.
+        for line in lines:
+            if '!=' in line or ':sh' in line or ':!' in line or line.lstrip().startswith('.'):
+                watched.update(re.findall(r'[\w.+-]+\.(?:c|cc|cpp|cxx|s|S)\b', line))
     found = []
     stack = []
     current = ('constant', True)
@@ -385,18 +398,24 @@ def top_stubs(os_root):
     return stubs
 
 
-def bmake_query(make, os_root, flags, *, env):
+def bmake_query(make, os_root, flags, *, env, context=None, watched=None):
     """Return QUERY(directory) -> (subdirs, makefiles) or Refused.
 
     The query names the "obj" target, which build.sh runs in every
     directory first: -V prints without building, and checks that only
     guard compiling targets stay inactive."""
-    base = [make, '-m', os.path.join(os_root, 'share/mk'), *flags,
-            '-V', '${SUBDIR}', '-V', '${.MAKE.MAKEFILES}', 'obj']
+    base = ['-m', os.path.join(os_root, 'share/mk'), *flags,
+            '-V', '${SUBDIR}', '-V', '${.MAKE.MAKEFILES}']
+    if context is None:
+        context = {}
 
     def query(directory):
+        # The first directory precedes its children. Use the host value
+        # selected by bsd.host.mk, including its uname -p fallback.
+        host = context.get('HOST_OSTYPE')
+        probe = ['HOST_OSTYPE=' + host] if host else ['-V', 'HOST_OSTYPE']
         try:
-            output = process.capture([base[0], '-C', directory, *base[1:]], env=env).stdout
+            output = process.capture([make, '-C', directory, *base, *probe, 'obj'], env=env).stdout
         except CommandError as exc:
             message = exc.stderr.decode('utf-8', 'replace')
             match = REFUSAL.search(message)
@@ -411,11 +430,15 @@ def bmake_query(make, os_root, flags, *, env):
             raise SDKError(f'OS directory {os.path.relpath(directory, os_root)} reports non-UTF-8 names') from exc
         if len(lines) < 2:
             raise SDKError(f'cannot inspect OS directory {os.path.relpath(directory, os_root)}')
+        if not host and len(lines) > 2 and lines[2]:
+            context['HOST_OSTYPE'] = lines[2]
         return lines[0].split(), lines[1].split()
+    query.watched = watched
     return query
 
 
-def os_query(native, rows, os_root, *, objects, tools, machine, arch, timestamp, traversals, flags, env):
+def os_query(native, rows, os_root, *, objects, tools, machine, arch, timestamp, traversals, flags, env,
+             context=None, watched=None, empty_objects=False):
     """Return the bmake query of an OS build that uses the host prefix NATIVE.
 
     ROWS are the rows of the OS native-tool contract. A tools build also needs
@@ -427,7 +450,19 @@ def os_query(native, rows, os_root, *, objects, tools, machine, arch, timestamp,
     if any(start == 'tools' for start, _ in traversals):
         common += [binding + '=' + native.tool(role) for _, role, binding in rows
                    if binding in ('HOST_YACC', 'HOST_MV_CP', 'HOST_MV_RM')]
-    return bmake_query(native.tool('make'), os_root, common + list(flags), env=env)
+    # Match build.sh -O. Without MAKEOBJDIR each PRINTOBJDIR parses the
+    # complete child makefile again without its target configuration.
+    def literal(path):
+        return re.sub(r'([\\$,&])', r'\\\1', str(path))
+    env = dict(env)
+    env.pop('MAKEOBJDIRPREFIX', None)
+    env['MAKEOBJDIR'] = '${.CURDIR:S,^' + literal(os_root) + ',' + literal(objects) + ',}'
+    if empty_objects:
+        # A plan owns a new empty object tree. With no object directory,
+        # bmake -r -f /dev/null -V .OBJDIR returns the physical source path.
+        common.append('PRINTOBJDIR=pwd -P')
+    return bmake_query(native.tool('make'), os_root, common + list(flags), env=env,
+                       context=context, watched=watched)
 
 
 def required_sources(os_root, query, traversals, *, jobs=None):
@@ -469,7 +504,7 @@ def required_sources(os_root, query, traversals, *, jobs=None):
                         if not inside(path) or not os.path.isfile(path):
                             continue
                         if path not in parsed:
-                            parsed[path] = guards(path)
+                            parsed[path] = guards(path, getattr(query, 'watched', None))
                         for variables, guarded in parsed[path]:
                             if guarded is None or guarded.applies(targets):
                                 for variable in variables:

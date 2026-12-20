@@ -29,9 +29,28 @@ def writable_directory(path):
     return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
 
 
+CCACHE_MAXSIZE = '20G'
+
+
+def ccache_directory(prefix, fallback):
+    """Give manual maintenance the SDK limit without changing a user's file."""
+    cache = Path(cache_root(prefix, fallback=fallback)) / 'ccache'
+    config = cache / 'ccache.conf'
+    if not config.exists():
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            with config.open('x', encoding='ascii') as stream:
+                stream.write(f'max_size = {CCACHE_MAXSIZE}\n')
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise SDKError(f'cannot initialize compiler cache {cache}: {exc}') from exc
+    return str(cache)
+
+
 def ccache_environment(base, namespace, *, compiler_check='content'):
     """Give direct Clang and the Ports wrappers one shared cache policy."""
-    return dict(CCACHE_COMPILERTYPE='clang', CCACHE_MAXSIZE='20G',
+    return dict(CCACHE_COMPILERTYPE='clang', CCACHE_MAXSIZE=CCACHE_MAXSIZE,
                 CCACHE_NAMESPACE=namespace, CCACHE_COMPILERCHECK=compiler_check,
                 CCACHE_NOHASHDIR='true', CCACHE_BASEDIR=str(base))
 
@@ -56,10 +75,21 @@ def compile_cache(native, base, namespace, *, compiler_check='content'):
     if not launcher.is_file():
         return None
     validate_host_executable(str(root), str(launcher), native.host, search_path=native.path)
-    cache = Path(cache_root(root, fallback=Path.home() / '.cache/emberbsd')) / 'ccache'
+    cache = ccache_directory(root, Path.home() / '.cache/emberbsd')
     env = ccache_environment(base, namespace, compiler_check=compiler_check)
-    env['CCACHE_DIR'] = str(cache)
+    env['CCACHE_DIR'] = cache
     return str(launcher), env
+
+
+def os_compile_environment(native, env, source, namespace, *, compiler_check='content'):
+    """Keep source names and DWARF paths byte-identical to direct Clang."""
+    cache = compile_cache(native, source, namespace, compiler_check=compiler_check)
+    if cache is None:
+        return env
+    launcher, settings = cache
+    settings['CCACHE_BASEDIR'] = ''
+    settings.pop('CCACHE_NOHASHDIR', None)
+    return dict(env, EMBER_CCACHE=launcher, **settings)
 
 
 def pkgsrc_export_root(host_prefix, *, configured=None, source_pkgsrc=None):

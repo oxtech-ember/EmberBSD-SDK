@@ -55,6 +55,16 @@ class WorkspaceTests(TemporaryCase):
         self.assertEqual(env['CCACHE_NAMESPACE'], 'test')
         self.assertEqual(env['CCACHE_MAXSIZE'], '20G')
 
+    def test_ccache_maintenance_limit_preserves_user_policy(self):
+        root = self.root / 'compiler-cache'
+        with patch.dict(os.environ, EMBERBSD_CACHE_ROOT=str(root)):
+            cache = Path(w.ccache_directory(self.root, None))
+            config = cache / 'ccache.conf'
+            self.assertEqual(config.read_text(), 'max_size = 20G\n')
+            config.write_text('max_size = 40G\n')
+            self.assertEqual(w.ccache_directory(self.root, None), str(cache))
+            self.assertEqual(config.read_text(), 'max_size = 40G\n')
+
     def test_cache_is_relative_to_the_sdk_and_works_without_home(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {}, clear=True):

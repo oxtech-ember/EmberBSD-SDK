@@ -423,6 +423,8 @@ def run_node(work, node_id, key, config):
         if 'host_sysroot' in config:
             env['EMBER_HOST_SYSROOT'] = config['host_sysroot']
         env.pop('MAKECONF', None)
+        if 'EMBERBSD_CACHE_ROOT' in os.environ:
+            env['EMBERBSD_CACHE_ROOT'] = os.environ['EMBERBSD_CACHE_ROOT']
         env.update(EMBERBSD_SDK_SOURCE=config['sdk_root'], EMBER_HOST_PREFIX=prefix,
                    EMBER_HOST_COMPILER_FAMILY=plan['profile']['platform']['compiler']['host'],
                    EMBER_COMPILER_FAMILY=plan['profile']['platform']['compiler']['target'],
@@ -499,16 +501,8 @@ def _compile_environment(builder, argv):
     # Use the compiler digests that preflight has already checked.
     identity = ':'.join([compiler['version'], compiler['triplet'],
                          *(compiler['binaries'][role]['sha256'] for role in ('cc', 'cxx'))])
-    cache = workspace.compile_cache(builder.native, builder.paths['os'],
-                                    'os-' + compiler['triplet'], compiler_check='string:' + identity)
-    if cache is None:
-        return env
-    launcher, settings = cache
-    # Keep source names and DWARF paths byte-identical to direct Clang.
-    # BASEDIR would rewrite absolute compiler arguments into relative paths.
-    settings['CCACHE_BASEDIR'] = ''
-    settings.pop('CCACHE_NOHASHDIR', None)
-    return dict(env, EMBER_CCACHE=launcher, **settings)
+    return workspace.os_compile_environment(builder.native, env, builder.paths['os'],
+                                            'os-' + compiler['triplet'], compiler_check='string:' + identity)
 
 
 def _release(work, node, nodes, plan, config, prefix):

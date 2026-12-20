@@ -814,6 +814,92 @@ class PlanCacheTests(ProfileFixture):
                 self.cached_plan()
                 self.assertEqual(walks[before:], walked)
 
+    def test_walk_follows_make_inputs_instead_of_the_os_commit(self):
+        unit = self.write('os/sys/dev/driver.c', 'int unit;\n')
+        other = self.write('os/sys/dev/rules.c', '# parser data\n')
+        git(self.os, 'add', 'sys/dev')
+        git(self.os, 'commit', '-q', '-m', 'add existing compiler and make inputs')
+        walks = []
+
+        def query(*args, **kwargs):
+            kwargs['watched'].add('rules.c')
+            return None
+
+        def required(root, query, traversals, jobs=None):
+            walks.append(traversals)
+            return {}
+
+        with patch.object(prepared_sources, 'os_query', query), \
+                patch.object(prepared_sources, 'required_sources', required):
+            before = self.nodes(self.cached_plan())
+            first = len(walks)
+            self.assertGreater(first, 0)
+            unit.write_text('int changed;\n')
+            self.cached_plan()
+            git(self.os, 'add', 'sys/dev/driver.c')
+            self.cached_plan()
+            git(self.os, 'commit', '-q', '-m', 'edit a translation unit')
+            after = self.nodes(self.cached_plan())
+            self.assertEqual(len(walks), first)
+            # Only the query can be reused. The product still sees the edit.
+            self.assertNotEqual(before['os:tools']['input_key'], after['os:tools']['input_key'])
+            other.write_text('# changed make input\n')
+            self.cached_plan()
+            self.assertEqual(len(walks), 2 * first)
+            unit.unlink()
+            self.cached_plan()
+            self.assertEqual(len(walks), 3 * first)
+            git(self.os, 'add', '-u')
+            git(self.os, 'commit', '-q', '-m', 'remove a file')
+            self.cached_plan()
+            self.assertEqual(len(walks), 4 * first)
+            self.write('os/sys/dev/new.c', 'int another;\n')
+            self.cached_plan()
+            self.assertEqual(len(walks), 5 * first)
+
+    def test_make_query_masks_neither_a_new_include_nor_a_guard(self):
+        import shlex
+        import shutil
+        make = shutil.which('bmake')
+        if not make:
+            self.skipTest('the selected bmake is not on PATH')
+        # A real graph with a regular compilation unit and a make include
+        # that also has a .c suffix. The latter must invalidate the walk.
+        self.write('os/Makefile', '# No top-level stubs.\n')
+        self.write('os/share/mk/sys.mk', 'HOST_OSTYPE:= probe-host\n')
+        self.write('os/tools/Makefile', '.include "inputs.c"\n.sinclude "extra.mk"\n')
+        include = self.write('os/tools/inputs.c', 'SUBDIR= driver\n')
+        self.write('os/tools/driver/Makefile', 'SRCS= main.c\n')
+        unit = self.write('os/tools/driver/main.c', 'int original;\n')
+        git(self.os, 'add', '--force', '.')
+        git(self.os, 'commit', '-q', '-m', 'add the make fixture')
+        original = prepared_sources.process.capture
+        calls = []
+
+        def capture(argv, **kwargs):
+            if argv[0] == self.native.tools['make']:
+                calls.append((argv, kwargs['env']))
+            return original(argv, **kwargs)
+
+        # Keep the registered prefix path. Only redirect its make program.
+        Path(self.native.tools['make']).write_text('#!/bin/sh\nexec ' + shlex.quote(make) + ' "$@"\n')
+        with patch.object(prepared_sources.process, 'capture', capture):
+            self.cached_plan()
+            self.assertEqual(len(calls), 2)
+            self.assertIn('MAKEOBJDIR', calls[0][1])
+            self.assertIn('HOST_OSTYPE=probe-host', calls[1][0])
+            calls.clear()
+            unit.write_text('int modified;\n')
+            self.cached_plan()
+            self.assertFalse(calls)
+            include.write_text('SUBDIR=\n')
+            self.cached_plan()
+            self.assertEqual(len(calls), 1)
+            calls.clear()
+            self.write('os/tools/extra.mk', 'SUBDIR+= driver\n')
+            self.cached_plan()
+            self.assertEqual(len(calls), 2)
+
     def test_repeated_edits_to_a_source_helper_rerun_the_ports_query(self):
         helper = self.write('sdk/src/emberbsd_sdk/sourceprep.py', '# first edit\n')
         self.cached_plan(required_sources=self.required_sources)

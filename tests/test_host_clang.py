@@ -40,15 +40,13 @@ class ClangFixture(PrefixFixture):
         if '-###' in argv:
             return SimpleNamespace(stdout=b'', stderr=(
                 f'{banner}\n'
-                f'"{self.root}/bin/clang" "-cc1" "-triple" "x86_64-pc-linux-gnu"\n'
+                f'"{self.root}/bin/clang" "-cc1" "-resource-dir" "{self.resource}" "-triple" "x86_64-pc-linux-gnu"\n'
                 f'"{self.linker}" "-o" "/dev/null"\n').encode())
         option = argv[-1]
         if option == '--version':
             output = banner
         elif option == '-dumpmachine':
             output = 'x86_64-pc-linux-gnu'
-        elif option == '-print-resource-dir':
-            output = str(self.resource)
         else:
             raise AssertionError(argv)
         return SimpleNamespace(stdout=(output + '\n').encode(), stderr=b'')
@@ -61,7 +59,6 @@ class HostClangTests(TemporaryCase):
 
     def test_default_selects_llvm_even_when_gcc_is_installed(self):
         selected = self.fixture.load()
-        self.assertEqual(len(self.fixture.queries), 4)
         self.assertEqual(dict(selected.compiler), dict(family='clang', version='23.1.4',
                                                        triplet='x86_64-pc-linux-gnu'))
         self.assertEqual(selected.tool('cc'), str(self.fixture.root / 'bin/clang'))
@@ -69,6 +66,7 @@ class HostClangTests(TemporaryCase):
         self.assertEqual(selected.command('as'), (selected.tool('as'),))
         self.assertEqual(selected.tool('ld'), str(self.fixture.linker))
         self.assertEqual(selected.driver_components['resource-dir'], str(self.fixture.resource))
+        self.assertEqual(len(self.fixture.queries), 3)
         validate_selection(selected.as_dict(), required_roles=('cc', 'sh'))
         self.assertTrue(all(env['PATH'] == selected.path for _, env in self.fixture.queries))
 
@@ -106,6 +104,17 @@ class HostClangTests(TemporaryCase):
         self.fixture.resource = self.root / 'outside-resource'
         self.fixture.resource.mkdir()
         with self.assertRaisesRegex(SDKError, 'resource directory escapes'):
+            self.fixture.load()
+
+    def test_actual_frontend_resource_directories_must_match(self):
+        original = self.fixture.capture
+        def capture(argv, *, env):
+            result = original(argv, env=env)
+            if argv[0].endswith('/clang++') and '-###' in argv:
+                result.stderr = result.stderr.replace(bytes(self.fixture.resource), bytes(self.fixture.root / 'bin'))
+            return result
+        self.fixture.capture = capture
+        with self.assertRaisesRegex(SDKError, 'resource directories differ'):
             self.fixture.load()
 
     def test_target_triplet_cannot_replace_native_compiler(self):

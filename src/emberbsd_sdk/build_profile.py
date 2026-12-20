@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -146,7 +147,50 @@ _CODE = [os.path.join(os.path.dirname(__file__), name) for name in ('build_profi
                                                                       'process.py')]
 
 
-def _cached(cache, kind, material, compute):
+def _walk_changes(root, previous, current):
+    """Return edited regular translation units, or None for a structural change."""
+    if previous == current:
+        return set()
+    if not all(isinstance(tree, str) and re.fullmatch(r'[0-9a-f]{40,64}', tree)
+               for tree in (previous, current)):
+        return None
+    fields = _git(root, 'diff-tree', '--no-commit-id', '--no-renames', '-r', '--raw',
+                  '-z', previous, current, '--').split('\0')
+    if len(fields) % 2 != 1 or fields[-1]:
+        return None
+    changed = set()
+    for metadata, name in zip(fields[::2], fields[1::2]):
+        # New files, changed modes, symlinks and deleted paths can change
+        # exists(), includes and SUBDIR even without a makefile edit.
+        if not metadata.startswith(':100644 100644 ') or not metadata.endswith(' M'):
+            return None
+        changed.add(name)
+    return changed
+
+
+def _walk_matches(previous, current, watched, changes):
+    """A compiler input can change without changing source selection."""
+    if not isinstance(previous, dict) or not isinstance(watched, list):
+        return False
+    if any(not isinstance(name, str) for name in watched):
+        return False
+    dirty = previous.get('dirty')
+    if not isinstance(dirty, dict):
+        return False
+    if previous == current:
+        return True
+    edited = changes(previous.get('tree'), current['tree'])
+    if edited is None:
+        return False
+    local = current['dirty']
+    paths = edited | {name for name in dirty.keys() | local.keys() if dirty.get(name) != local.get(name)}
+    return all(name.endswith(prepared_sources.TRANSLATION_UNITS) and
+               os.path.basename(name) not in watched and
+               all(record.get(name, {}).get('tracked') for record in (dirty, local) if name in record)
+               for name in paths)
+
+
+def _cached(cache, kind, material, compute, *, walk=None, files=None):
     """Return the result of COMPUTE() that the CACHE directory keeps for MATERIAL.
 
     The slow plan queries keep their results there, keyed by all of their
@@ -158,20 +202,32 @@ def _cached(cache, kind, material, compute):
         return compute()
 
     def inputs():
-        return loads_json(json_bytes(dict(material(), code=[_file_key(path) for path in _CODE],
+        digest = files or _file_key
+        return loads_json(json_bytes(dict(material(), code=[digest(path) for path in _CODE],
                                           python=sys.executable)))
     before = inputs()
     path = Path(cache, f'{kind}-{_key(before)}.json')
+    if walk is not None:
+        snapshot, watched, changes = walk
+        state = snapshot()
     try:
         record = read_json(path)
         if isinstance(record, dict) and record.get('material') == before and 'result' in record:
-            return record['result']
-    except (OSError, SDKError, ValueError):
+            if walk is None:
+                return record['result']
+            if _walk_matches(record.get('os'), state, record.get('watched'), changes):
+                if record['os'] != state:
+                    write_json(path, dict(record, os=state), exclusive=False)
+                return record['result']
+    except (OSError, SDKError, ValueError, TypeError, AttributeError):
         pass
     result = compute()
-    if inputs() == before:
+    if inputs() == before and (walk is None or snapshot() == state):
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, dict(material=before, result=result), exclusive=False)
+        record = dict(material=before, result=result)
+        if walk is not None:
+            record.update(os=state, watched=sorted(watched))
+        write_json(path, record, exclusive=False)
     return result
 
 
@@ -266,7 +322,7 @@ def _producer_objects(checkouts, wanted, known):
 def _git_paths(checkout, repository, paths):
     """Return the selected Git files, trees or gitlinks and their worktree status."""
     paths = set(paths)
-    entries = _git(checkout['root'], 'ls-tree', '-z', 'HEAD', '--', *sorted(paths))
+    entries = _git(checkout['root'], 'ls-tree', '-z', checkout['tree'], '--', *sorted(paths))
     objects = {}
     for entry in entries.split('\0'):
         if entry:
@@ -282,9 +338,8 @@ def _git_paths(checkout, repository, paths):
             for path in sorted(objects.keys() | dirty)]
 
 
-def _sdk_files(checkout, modules, scripts=()):
-    paths = [*scripts, *(f'src/emberbsd_sdk/{name}.py' for name in modules)]
-    return _git_paths(checkout, 'sdk', paths)
+def _sdk_paths(modules, scripts=()):
+    return {*scripts, *(f'src/emberbsd_sdk/{name}.py' for name in modules)}
 
 
 def read_shared_sources(os_root):
@@ -543,11 +598,59 @@ class _Planner:
         self.nodes, self.recipes, self.export = {}, {}, []
         self.producers = {}
         self.source_helpers = None
+        self.sdk_entries = None
+        self.walk_deltas = {}
+        self.file_keys = {}
+        self.make_context = {}
 
     def checkouts(self, name):
         if name not in self.found:
             self.found[name] = checkout(self.sdk_root)
         return self.found[name]
+
+    def sdk_files(self, modules, scripts=()):
+        if self.sdk_entries is None:
+            paths = _sdk_paths((*SOURCE_MODULES, *OS_MODULES, *SETS_MODULES), OS_SCRIPTS)
+            self.sdk_entries = _git_paths(self.checkouts('sdk'), 'sdk', paths)
+        selected = _sdk_paths(modules, scripts)
+        return [dict(entry) for entry in self.sdk_entries if entry['path'] in selected]
+
+    def file_key(self, path):
+        # Share only identical regular files within one plan. A replaced
+        # executable or a concurrent edit must invalidate the saved key.
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return _file_key(path)
+        if not stat.S_ISREG(info.st_mode):
+            return _file_key(path)
+        key = (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if key not in self.file_keys:
+            self.file_keys[key] = _file_key(path)
+        return self.file_keys[key]
+
+    def walk_state(self):
+        os_id = self.found['os']
+        root, dirty = os_id['root'], os_id['dirty']
+        units = [name for name in dirty if name.endswith(prepared_sources.TRANSLATION_UNITS)]
+        tracked = set()
+        if units:
+            entries = _git(root, 'ls-tree', '-z', os_id['tree'], '--', *units)
+            tracked = {entry.split('\t', 1)[1] for entry in entries.split('\0')
+                       if entry.startswith('100644 blob ')}
+        files = {}
+        for name in dirty:
+            path = os.path.join(root, name.rstrip('/'))
+            key = self.file_key(path)
+            files[name] = dict(key=key, tracked=name in tracked and isinstance(key, str)
+                               and key.startswith('file:') and not os.access(path, os.X_OK))
+        return dict(tree=os_id['tree'], dirty=files)
+
+    def walk_changes(self, previous, current):
+        pair = previous, current
+        if pair not in self.walk_deltas:
+            self.walk_deltas[pair] = _walk_changes(self.found['os']['root'], previous, current)
+        return self.walk_deltas[pair]
 
     def walk(self, traversals, flags):
         """Return the sources that the bmake guards of TRAVERSALS under FLAGS need.
@@ -555,6 +658,7 @@ class _Planner:
         The result depends on the OS files, the flags, the directories, the
         target and the host make only; the plan cache keeps it."""
         os_identity = self.found['os']
+        watched = set()
 
         def compute():
             with tempfile.TemporaryDirectory(prefix='emberbsd-plan-') as objects:
@@ -562,16 +666,18 @@ class _Planner:
                     self.native, self.rows, os_identity['root'], objects=objects,
                     tools=os.path.join(objects, 'tools'), machine=self.target['machine'], arch=self.target['arch'],
                     timestamp=os_identity['time'], traversals=traversals, flags=flags,
-                    env=process.sanitized_environment())
+                    env=process.sanitized_environment(), context=self.make_context, watched=watched,
+                    empty_objects=True)
                 return prepared_sources.required_sources(os_identity['root'], query, traversals, jobs=self.jobs)
         make = self.native.tool('make')
 
         def material():
-            return dict(os=content_key(os_identity), root=os_identity['root'], time=os_identity['time'],
+            return dict(root=os_identity['root'], host=dict(self.native.host), release=os.uname().release,
                         flags=list(flags), traversals=[[path, sorted(targets)] for path, targets in traversals],
                         machine=self.target['machine'], arch=self.target['arch'],
-                        make=[make, _file_key(os.path.realpath(make))], rows=self.rows)
-        return _cached(self.cache, 'walk', material, compute)
+                        make=[make, self.file_key(os.path.realpath(make))], rows=self.rows)
+        return _cached(self.cache, 'walk', material, compute, files=self.file_key,
+                       walk=(self.walk_state, watched, self.walk_changes))
 
     def ports_tool(self, script, *arguments):
         """Return the output of a Ports tool. It reads the Ports and SDK files and
@@ -583,14 +689,15 @@ class _Planner:
         def material():
             # These Ports tools import the source-preparation API only. Keep
             # diagnostic and unrelated client modules out of this query key.
-            sdk_api = _sdk_files(sdk, SOURCE_MODULES)
+            sdk_api = self.sdk_files(SOURCE_MODULES)
             for entry in sdk_api:
                 if entry['dirty']:
                     entry['worktree'] = _file_key(os.path.join(sdk['root'], entry['path']))
             return dict(script=script, arguments=list(arguments), ports=content_key(ports), sdk=sdk_api,
-                        roots=[ports['root'], sdk['root']], gpatch=[gpatch, _file_key(os.path.realpath(gpatch))])
+                        roots=[ports['root'], sdk['root']], gpatch=[gpatch, self.file_key(os.path.realpath(gpatch))])
         return _cached(self.cache, 'ports-tool', material,
-                       lambda: ports_tool(ports['root'], sdk['root'], self.prefix, script, *arguments))
+                       lambda: ports_tool(ports['root'], sdk['root'], self.prefix, script, *arguments),
+                       files=self.file_key)
 
     def add(self, node_id, kind, identity, inputs, dependencies, outputs, reason, ready=None):
         nodes = self.nodes
@@ -665,7 +772,7 @@ class _Planner:
                             [variable], reason, ready=build_diagnostics.SELECTED_SOURCE)
         recipe = self.recipes[entry['package']]
         if self.source_helpers is None:
-            self.source_helpers = _sdk_files(self.checkouts('sdk'), SOURCE_MODULES)
+            self.source_helpers = self.sdk_files(SOURCE_MODULES)
         git_inputs = [self.producers[item] for item in producer] + self.source_helpers
         # The producer selects its archives in the distfiles directory and
         # names a missing one; the plan does not.
@@ -830,9 +937,8 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
                    dict(inputs_sha256=hashlib.sha256(record.read_bytes()).hexdigest()), [], [],
                    'needed by os:tools (EMBER_HOST_BFD_CONFIG)')
 
-    sdk = planner.checkouts('sdk')
     os_inputs = dict(git=[dict(repository='os', path='.', object=os_identity['tree'],
-                               dirty=bool(os_identity['dirty'])), *_sdk_files(sdk, OS_MODULES, OS_SCRIPTS)],
+                               dirty=bool(os_identity['dirty'])), *planner.sdk_files(OS_MODULES, OS_SCRIPTS)],
                      target=dict(name=profile['platform']['target'], **target),
                      mk=profile['os']['mk'], repro_timestamp=os_identity['time'])
 
@@ -878,7 +984,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         # The release builder also reads the Ports producers and names the OS commit.
         ports_identity = planner.checkouts('ports')
         sets_inputs = dict(os_inputs, os_commit=os_identity['commit'], git=[*os_inputs['git'],
-            *_sdk_files(sdk, SETS_MODULES),
+            *planner.sdk_files(SETS_MODULES),
             *_git_paths(ports_identity, 'ports', PORTS_RELEASE_PATHS)])
         sets_needed = planner.required(prepared_sources.RELEASE_TRAVERSALS, flags)
         sources = set(sets_needed) | set(shared['release']['select'])

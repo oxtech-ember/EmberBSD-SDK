@@ -142,18 +142,24 @@ Git's built-in file system monitor and untracked cache can speed up status
 on supported hosts. A multi-pack index speeds up Git object lookup in a
 partial clone with many small pack files.
 
-The plan keeps the results of its slow queries in `CACHE_DIR/plan`: the walks
-of the OS make guards and the output of the Ports tools (recipe identities and
-the export fingerprint). The key of a result is all of its inputs: the Git
-tree of each checkout that the query reads and its changed paths, the make
-flags and directories, the target, the host make or gpatch, and the SDK code
-and Python of the plan. The Ports tools use the SDK source-preparation API;
-their cache key includes those SDK modules, not diagnostic or client modules.
-A changed file has the hash of its bytes in the key; an
-untracked directory has the size and time of its files; a changed submodule
-has its commit. Ignored files are not in the key: a query that reads an
-ignored file can give a result of the earlier file. A result is kept only if
-its inputs did not change while the query ran. Remove the directory to remove
+The plan keeps source guard walks and Ports queries in `CACHE_DIR/plan`.
+A guard walk depends on make, the host and target, the traversal roots,
+the selected flags, and the SDK code. The planner compares the current
+OS files with the last walk. An edit to an existing tracked C, C++, or
+assembly implementation can reuse the graph. An added or removed path,
+a mode change, a make input, or an unknown change requires a new walk.
+Makefiles must keep source selection independent of compilation text and
+the release timestamp. Declare data used during parsing in a makefile or
+a separate data file. The planner tracks included makefiles even when
+they have a compiler source suffix. Product keys still include the OS
+tree and the release timestamp.
+
+A query uses the object mapping of `build.sh -O`. The empty plan tree
+has no objects. Real builds retain their own object paths. The first
+make query supplies the host type for the remaining directories.
+Ports queries use the Ports tree, local changes, and the SDK source
+preparation API. Git ignores do not provide inputs to the planner.
+Remove the directory to remove
 old results. `build-sysroot.py` and `build-os-release.py` keep the cache of
 their source plans in `SDK/obj/plan-cache`.
 
