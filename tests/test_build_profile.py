@@ -210,6 +210,46 @@ class ProducerContractTests(unittest.TestCase):
                     self.assertEqual(missing, set(), 'declare the invoked SDK module in its producer group')
 
 
+class RecordDecisionTests(TemporaryCase):
+    def write_record(self, record):
+        path = build_profile.result_path(self.root, 'os:sets')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding='utf-8')
+
+    def test_changed_parameter_is_named_without_its_value(self):
+        output = self.write('artifacts/base.tar.xz', 'base')
+        identity = {'stage': 'sets'}
+        old_inputs = {'flags': {'MKCXX': 'no'}}
+        old_reason = build_profile.record_reason_inputs(identity, old_inputs, {})
+        record = dict(id='os:sets', input_key='old', outputs={'base.tar.xz': str(output)},
+                      reason_inputs=old_reason)
+        self.write_record(record)
+        decision = {}
+        explain = (identity, {'flags': {'MKCXX': 'yes'}}, {})
+        self.assertIsNone(build_profile._record(
+            self.root, 'os:sets', 'new', {'base.tar.xz': str(output)}, decision=decision,
+            explain=explain))
+        self.assertEqual(decision['why'], 'the recorded input key changed: inputs.flags')
+        self.assertNotIn('yes', decision['why'])
+
+    def test_ready_record_never_fingerprints_for_explanations(self):
+        path = self.write('artifacts/base.tar.xz', 'base')
+        self.write_record(dict(id='os:sets', input_key='same', outputs={'base.tar.xz': str(path)}))
+        with patch.object(build_profile, 'record_reason_inputs', side_effect=AssertionError):
+            self.assertIsNotNone(build_profile._record(
+                self.root, 'os:sets', 'same', ['base.tar.xz'], decision={}, explain=({}, {}, {})))
+
+    def test_missing_output_names_the_logical_output(self):
+        reason_inputs = build_profile.record_reason_inputs({'stage': 'sets'}, {'flags': {}}, {})
+        record = dict(id='os:sets', input_key='same', outputs={'base.tar.xz': str(self.root / 'missing')},
+                      reason_inputs=reason_inputs)
+        self.write_record(record)
+        decision = {}
+        self.assertIsNone(build_profile._record(
+            self.root, 'os:sets', 'same', {'base.tar.xz': str(self.root / 'missing')}, decision=decision))
+        self.assertEqual(decision['why'], 'missing output: base.tar.xz')
+
+
 class BuildProfileTests(ProfileFixture):
     def test_kernel_profile_plans_tools_sources_and_kernel_in_order(self):
         plan = self.plan()

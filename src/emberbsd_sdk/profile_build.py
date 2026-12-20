@@ -116,10 +116,14 @@ def _run(argv, env=None):
         raise SDKError('producer failed: ' + ' '.join(argv[:3]))
 
 
-def _write_record(work, node, outputs, **details):
+def _write_record(work, node, outputs, *, dependency_keys=None, **details):
     path = Path(work, record_name(node['id']))
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, dict(id=node['id'], input_key=node['input_key'], outputs=outputs, **details), exclusive=False)
+    reason_inputs = build_profile.record_reason_inputs(node['identity'], node.get('inputs', {}),
+                                                       dependency_keys or {})
+    record = dict(id=node['id'], input_key=node['input_key'], outputs=outputs,
+                  reason_inputs=reason_inputs, **details)
+    write_json(path, record, exclusive=False)
 
 
 def _source_path(work, config, variable, node):
@@ -158,7 +162,7 @@ def prepare_shared_source(prefix, variable, key, produce):
     return output
 
 
-def _publish_source(work, node, prefix, produce):
+def _publish_source(work, node, prefix, produce, dependency_keys=None):
     """Prepare once per key. Never expose an incomplete source to another reader."""
     variable = node['identity']['variable']
     if node['input_key'] is None:
@@ -169,7 +173,7 @@ def _publish_source(work, node, prefix, produce):
         produce(output)
     else:
         output = prepare_shared_source(prefix, variable, node['input_key'], produce)
-    _write_record(work, node, {variable: str(output)})
+    _write_record(work, node, {variable: str(output)}, dependency_keys=dependency_keys)
 
 
 def prepare_sources(plan, work, config, jobs):
@@ -339,6 +343,7 @@ def run_node(work, node_id, key, config):
     _require(node_id in nodes, f'the plan has no node {node_id}')
     node = nodes[node_id]
     _require((node['input_key'] or 'changed') == key, f'{node_id}: the plan changed; run profile-build again')
+    dependency_keys = {item: nodes[item]['input_key'] for item in node['dependencies']}
     # The plan keys the export with the gpatch of the resolved host prefix.
     prefix = os.path.realpath(config['host_prefix'])
     # A producer can remove the outputs of an earlier result, so that result is
@@ -349,9 +354,9 @@ def run_node(work, node_id, key, config):
         state = config.get('sets_work', work)
 
     def save(outputs, **details):
-        _write_record(state, node, outputs, **details)
+        _write_record(state, node, outputs, dependency_keys=dependency_keys, **details)
         if Path(state) != Path(work):
-            _write_record(work, node, outputs, **details)
+            _write_record(work, node, outputs, dependency_keys=dependency_keys, **details)
 
     Path(state, record_name(node_id)).unlink(missing_ok=True)
     if Path(state) != Path(work):
@@ -383,7 +388,7 @@ def run_node(work, node_id, key, config):
                 env = {name: value for name, value in os.environ.items() if name not in ('MAKEFLAGS', 'MFLAGS')}
                 _run(argv, env=env)
 
-        _publish_source(work, node, prefix, produce)
+        _publish_source(work, node, prefix, produce, dependency_keys)
     elif node['kind'] == 'export':
         # Keep the fingerprinted export outside project/target object work so
         # package builds and standalone OS release builds can share it.
@@ -406,7 +411,7 @@ def run_node(work, node_id, key, config):
                  f'{node_id}: the Ports export inputs changed; run profile-build again')
         _require(Path(result['directory']) == Path(stage),
                  f'{node_id}: Ports returned an export outside the shared root')
-        _write_record(work, node, {'pkgsrc-export': result['directory']})
+        _write_record(work, node, {'pkgsrc-export': result['directory']}, dependency_keys=dependency_keys)
     elif node_id == 'os:tools':
         # build.sh of each consumer builds or reuses the tools in its object tree.
         save({})

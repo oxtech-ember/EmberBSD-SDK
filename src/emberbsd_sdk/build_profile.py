@@ -420,7 +420,16 @@ def result_path(state, node_id):
     return Path(state, 'results', node_id.replace(':', '_') + '.json')
 
 
-def _record(state, node_id, key, outputs, *, decision=None):
+def record_reason_inputs(identity, inputs, dependency_keys):
+    """Store field fingerprints for explanations. Do not copy paths or values."""
+    result = {group + '.' + name: _key(value)
+              for group, fields in (('identity', identity), ('inputs', inputs))
+              for name, value in fields.items()}
+    result.update({'dependency.' + name: key for name, key in dependency_keys.items()})
+    return result
+
+
+def _record(state, node_id, key, outputs, *, decision=None, explain=None):
     """Return the record of NODE_ID if it has KEY and its outputs exist."""
     if state is None or not result_path(state, node_id).is_file():
         return None
@@ -430,21 +439,34 @@ def _record(state, node_id, key, outputs, *, decision=None):
     if record.get('input_key') != key:
         if decision is not None:
             decision['why'] = 'the recorded input key changed'
+            previous = record.get('reason_inputs')
+            if explain and isinstance(previous, dict):
+                current = record_reason_inputs(*explain)
+                names = sorted(name for name in previous.keys() | current.keys()
+                               if previous.get(name) != current.get(name)
+                               and re.fullmatch(r'[A-Za-z0-9_.:-]+', name))
+                if names:
+                    decision['why'] += ': ' + ', '.join(names[:8])
         return None
-    if decision is not None:
-        decision['why'] = 'a recorded output is missing or incomplete'
     # os:tools is a virtual dependency. Each OS producer owns its actual tools.
     expected = set() if node_id == 'os:tools' else set(outputs)
     paths = record['outputs']
-    if set(paths) != expected or not all(isinstance(path, str) and os.path.exists(path) for path in paths.values()):
-        return None
-    if node_id.startswith('source:'):
-        for path in map(Path, paths.values()):
-            if path.parent.name == 'prepared-sources':
-                if not prepared_ready(path):
-                    return None
-            elif prepared_stamp(path) is None:
+    for name in sorted(expected):
+        path = paths.get(name)
+        if not isinstance(path, str) or not os.path.exists(path):
+            if decision is not None:
+                decision['why'] = 'missing output: ' + name
+            return None
+        if node_id.startswith('source:'):
+            tree = Path(path)
+            if not (prepared_ready(tree) if tree.parent.name == 'prepared-sources' else prepared_stamp(tree)):
+                if decision is not None:
+                    decision['why'] = 'incomplete output: ' + name
                 return None
+    if set(paths) != expected:
+        if decision is not None:
+            decision['why'] = 'recorded output names changed'
+        return None
     return record
 
 
@@ -588,15 +610,16 @@ class _Planner:
         elif changed:
             decision = dict(action='build', why='changed dependencies: ' + ', '.join(changed))
         else:
-            key = _key(dict(id=node_id, identity=identity, inputs=inputs,
-                            dependencies={item: nodes[item]['input_key'] for item in sorted(dependencies)}))
+            dependency_keys = {item: nodes[item]['input_key'] for item in sorted(dependencies)}
+            key = _key(dict(id=node_id, identity=identity, inputs=inputs, dependencies=dependency_keys))
             decision = dict(action='build', why='no recorded result has this input key')
             if ready is not None:
                 decision = dict(action='ready', why=ready)
             elif kind == 'source' and prepared_ready(prepared_tree(self.prefix, identity['variable'], key)):
                 decision = dict(action='ready', why='shared prepared source has this input key')
             elif _record(self.sets_state if in_sets_workspace(node_id, identity) else self.state,
-                         node_id, key, outputs, decision=decision) is not None:
+                         node_id, key, outputs, decision=decision,
+                         explain=(identity, inputs, dependency_keys)) is not None:
                 decision = dict(action='ready', why='recorded result has this input key')
             elif kind == 'runtime':
                 decision = dict(action='ready', why='installed outside the build plan')

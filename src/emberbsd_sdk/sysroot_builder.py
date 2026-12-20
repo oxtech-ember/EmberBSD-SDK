@@ -2026,7 +2026,12 @@ class SysrootBuilder:
         started = time.monotonic()
         row = dict(argv=argv, status='running')
         self.commands.append(row)
-        self.save_receipt()
+        # One cleanup can run hundreds of short commands. Keep its rows in
+        # order and checkpoint the batch at the next producer. run() saves
+        # the incomplete receipt on any exception, including interruption.
+        cleaning = argv[-1] == 'cleandir'
+        if not cleaning or len(self.commands) == 1 or self.commands[-2]['argv'][-1] != 'cleandir':
+            self.save_receipt()
         group = process.OwnedProcessGroup(argv, cwd=self.paths['os'], env=self.command_environment(argv),
                                           stdout=self.log, stderr=self.log, inspector=self.process_inspector)
         cleanup_attempted = False
@@ -2054,7 +2059,8 @@ class SysrootBuilder:
             if status < 0:
                 row['signal'] = -status
             row['status'] = 'passed' if status == 0 else 'failed'
-            self.save_receipt()
+            if not cleaning or status != 0:
+                self.save_receipt()
             if status != 0:
                 raise SDKError(f'build command failed; inspect {os.path.join(self.paths["destination"], self.LOG)}')
         except KeyboardInterrupt:

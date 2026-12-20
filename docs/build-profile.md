@@ -230,9 +230,18 @@ configuration; the OS kernel build stops when the kernel reads other sources.
 
 A node with local changes in a keyed input path, or with such a dependency,
 has a null `input_key`. The planner schedules it on each run. When a producer
-succeeds, `profile-build` records the node ID, input key and output paths in
-`work/results/<id>.json`, replacing `:` in the ID with `_`. Reuse requires
-a matching non-null key and all expected outputs.
+succeeds, `profile-build` stores the node ID, input key, output paths and
+small field fingerprints in the result record. The file is
+`results/<id>.json` in the workspace that owns the result. Replace `:`
+with `_` in the ID. Reuse requires a matching non-null key and all expected
+outputs. The planner names missing outputs and reports changed fields or
+dependency keys when the previous record has fingerprints. A matching
+record needs no new fingerprints for this explanation.
+
+During source cleanup the builder records the start of the first
+`cleandir`. It saves the ordered batch with the next producer or on
+failure. A hard stop can lose intermediate progress. The incomplete
+receipt cannot qualify a build.
 The virtual `os:tools` edge records completion with an empty outputs map.
 Runtime nodes are
 `ready`: the plan does not install them. Downloads from signed

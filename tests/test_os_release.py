@@ -543,6 +543,29 @@ def retarget_runtime_amd64(runtime):
 
 
 class BuilderReleaseTests(TemporaryCase):
+    def test_cleanup_checkpoints_preserve_order_and_failures(self):
+        builder = object.__new__(ProductionReleaseBuilder)
+        builder.paths = dict(os='/os', destination='/out')
+        builder.commands = []
+        builder.environment = {}
+        builder.log = builder.process_inspector = None
+        builder.interrupted = lambda: None
+        writes = []
+        builder.save_receipt = lambda: writes.append([row['status'] for row in builder.commands])
+        with patch('emberbsd_sdk.sysroot_builder.process.OwnedProcessGroup') as group:
+            group.return_value.poll.return_value = 0
+            group.return_value.alive.return_value = False
+            for name in ('one', 'two', 'three'):
+                builder.dispatch(['nbmake', '-C', name, 'cleandir'])
+            self.assertEqual(writes, [['running']])
+            builder.dispatch(['build.sh', 'libs'])
+            self.assertEqual(writes[1], ['passed'] * 3 + ['running'])
+            self.assertEqual(writes[2], ['passed'] * 4)
+            group.return_value.poll.return_value = 1
+            with self.assertRaisesRegex(SDKError, 'build command failed'):
+                builder.dispatch(['nbmake', '-C', 'four', 'cleandir'])
+            self.assertEqual(writes[-1], ['passed'] * 4 + ['failed'])
+
     def test_refresh_wrapper_matches_each_canonical_release_operation_layout(self):
         from types import SimpleNamespace
         from emberbsd_sdk.os_release_builder import source_refresh_commands
