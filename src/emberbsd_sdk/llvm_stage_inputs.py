@@ -56,7 +56,48 @@ def _relative(path, root):
     return path[len(root) + 1:]
 
 
-def dependency_files(directory, root):
+def traced_headers(trace_path, sysroot):
+    """Collect target headers from Clang's append-only CC_PRINT_HEADERS_FILE.
+
+    The driver emits system includes even for failed configure probes. A
+    symlink in the sysroot or the tool directory can give a file two names.
+    Retain the physical file and the include spelling. Unknown input cannot
+    authorize a narrower comparison.
+    """
+    try:
+        if not stat.S_ISREG(os.lstat(trace_path).st_mode):
+            return []
+        root = os.path.realpath(sysroot, strict=True)
+        aliases = {os.path.abspath(sysroot), root}
+        result = set()
+        with open(trace_path, encoding='utf-8') as stream:
+            names = set()
+            for line in stream:
+                if not line.endswith('\n') or '\0' in line:
+                    return []
+                name = line[:-1]
+                if '/usr/include/' in name:
+                    names.add(name)
+        for name in names:
+            if not os.path.isabs(name):
+                return []
+            actual = os.path.realpath(name)
+            physical = _relative(actual, root)
+            spelling = next((p for alias in aliases if (p := _relative(name, alias))), None)
+            if spelling and spelling.startswith('usr/include/'):
+                if not physical or not physical.startswith('usr/include/'):
+                    return []
+                result.add(spelling)
+            if physical and physical.startswith('usr/include/'):
+                if not os.path.isfile(actual):
+                    return []
+                result.add(physical)
+        return sorted(result)
+    except (OSError, UnicodeError, ValueError):
+        return []
+
+
+def dependency_files(directory, root, headers=None):
     """Return OS-relative files named by the dependency files of one directory."""
     found = set()
     for name in sorted(os.listdir(directory)):
@@ -69,6 +110,8 @@ def dependency_files(directory, root):
             text = handle.read().decode('utf-8', 'surrogateescape')
         for token in text.replace('\\\n', ' ').split():
             token = token.rstrip(':')
+            if headers is not None and token.endswith('.h'):
+                headers.add(os.path.basename(token))
             if token.startswith('/'):
                 relative = _relative(token, root)
                 if relative is not None:
@@ -148,7 +191,7 @@ def _regular_files(directory):
             yield name, path, info
 
 
-def phase_inputs(objects, root, tools, log):
+def phase_inputs(objects, root, tools, log, headers=None):
     """Collect one phase's used directories from its object tree and log."""
     if paths.entry(objects) is None or paths.entry(log) is None:
         raise SDKError(f'LLVM stage inputs need the stage objects and build log: {objects}')
@@ -174,7 +217,7 @@ def phase_inputs(objects, root, tools, log):
             tool_dirs[relative] = (current, files)
             continue
         directories.add(relative)
-        directories.update(os.path.dirname(name) for name in dependency_files(current, root))
+        directories.update(os.path.dirname(name) for name in dependency_files(current, root, headers))
     for relative, (current, files) in sorted(tool_dirs.items()):
         used = relative in ALWAYS_TOOLS or relative in {tool for _, tool in WRAPPERS} or any(name.endswith('.a') for name, _, _ in files)
         for name, path, info in files:
@@ -193,7 +236,7 @@ def phase_inputs(objects, root, tools, log):
         used_tools = set(tool_dirs)
     unused = set()
     for relative, (current, _) in tool_dirs.items():
-        owned = {relative} | {os.path.dirname(name) for name in dependency_files(current, root)}
+        owned = {relative} | {os.path.dirname(name) for name in dependency_files(current, root, headers)}
         if relative in used_tools:
             directories.update(owned)
         else:
@@ -312,14 +355,27 @@ def selected_path(path, selected):
             (top in HEADER_ROOTS and name.endswith('.h') and path not in private_headers))
 
 
-def selected_inputs_changed(git, root, built, current, directories, private_headers=(), *, link_base=False):
+def selected_inputs_changed(git, root, built, current, directories, private_headers=(), *,
+                            link_base=False, unread_headers=()):
     """Return whether selected source paths differ between two commit trees."""
     if built == current:
         return False
     selected = selected_directories(directories, private_headers, link_base=link_base)
     output = git(root, 'diff-tree', '--no-commit-id', '--no-ext-diff', '--no-renames', '-r',
-                 '--name-only', '-z', built, current, '--')
-    return any(selected_path(path, selected) for path in output.split('\0') if path)
+                 '--raw', '-z', built, current, '--')
+    # Only content edits are eligible. Creation, removal, mode changes and
+    # link replacement can change include lookup, including __has_include.
+    unused = set(unread_headers) if link_base else set()
+    entries = iter(output.rstrip('\0').split('\0')) if output else iter(())
+    for meta in entries:
+        path = next(entries, None)
+        if not path or not meta.startswith(':'):
+            raise SDKError('invalid Git tree change for LLVM inputs')
+        if path in unused and meta.startswith(':100644 100644 ') and meta.endswith(' M'):
+            continue
+        if selected_path(path, selected):
+            return True
+    return False
 
 
 def inputs_digest(rows, directories, private_headers=(), *, link_base=False):
@@ -336,7 +392,34 @@ def stage_key(target, llvm_source, compiler, digest, *, libedit=None, libedit_so
     return hashlib.sha256(encoded).hexdigest()
 
 
-def make_record(receipts, git, target, *, link_base=False):
+def unread_system_headers(rows, headers, runtime_root):
+    """Narrow only the flat sys/sys tree installed by bsd.kinc.mk.
+
+    Account for the OS producers and both runtime builds. A duplicate basename
+    keeps all matching sources. Missing evidence retains the full header set.
+    """
+    if not runtime_root or not headers:
+        return []
+    used = set(headers)
+    for phase in ('bootstrap', 'full'):
+        trace = os.path.join(runtime_root, phase + '-work', 'clang-headers.json')
+        try:
+            if not stat.S_ISREG(os.lstat(trace).st_mode):
+                return []
+            names = jsonio.read_json(trace)
+            if (not isinstance(names, list) or not names or
+                    not all(isinstance(name, str) and name.startswith('usr/include/') and
+                            os.path.normpath(name) == name for name in names)):
+                return []
+            used.update(os.path.basename(name) for name in names)
+        except (SDKError, OSError, ValueError):
+            return []
+    return sorted(path for mode, kind, _, path in rows
+                  if mode == '100644' and kind == 'blob' and os.path.dirname(path) == 'sys/sys'
+                  and path.endswith('.h') and os.path.basename(path) not in used)
+
+
+def make_record(receipts, git, target, *, link_base=False, runtime_root=None):
     """Record the inputs of a completed stage set from its phase receipts."""
     if set(receipts) != set(PHASES):
         raise SDKError('LLVM stage inputs need the headers and base receipts')
@@ -351,11 +434,11 @@ def make_record(receipts, git, target, *, link_base=False):
             raise SDKError('LLVM stage phases were built from different OS commits')
     root = first['paths']['os']
     commit = first['sources']['os']['commit']
-    directories, phases = set(), {}
+    directories, phases, headers = set(), {}, set()
     for phase in PHASES:
         receipt = receipts[phase]
         log = os.path.join(receipt['paths']['destination'], '.prebuild-sdk-build.log')
-        found = phase_inputs(receipt['paths']['objects'], root, receipt['paths']['tools'], log)
+        found = phase_inputs(receipt['paths']['objects'], root, receipt['paths']['tools'], log, headers)
         directories |= found.pop('directories')
         phases[phase] = found
     directories = sorted(directories)
@@ -382,8 +465,9 @@ def make_record(receipts, git, target, *, link_base=False):
                          and os.path.basename(path) not in installed)
     else:
         private = private_driver_headers(rows, receipts, root)
+    unused = unread_system_headers(rows, headers, runtime_root) if link_base else []
     digest = inputs_digest(rows, directories, private, link_base=link_base)
-    return dict(format=FORMAT, version=VERSION, target=target, os_commit=commit,
+    return dict(format=FORMAT, version=VERSION, target=target, os_commit=commit, unread_headers=unused,
                 directories=directories, phases=phases, inputs=digest, private_headers=private, link_base=link_base,
                 key=stage_key(target, base['llvm_source'], base['compiler'], digest,
                               libedit=base.get('libedit'), libedit_source=first['paths'].get('libedit-source')))
@@ -394,6 +478,9 @@ def read_record(path):
     if (not isinstance(record, dict) or record.get('format') != FORMAT or
             type(record.get('version')) is not int or record['version'] != VERSION or
             type(record.get('link_base', False)) is not bool or
+            not isinstance(record.get('unread_headers', []), list) or
+            not all(isinstance(name, str) and re.fullmatch(r'sys/sys/[^/]+\.h', name)
+                    for name in record.get('unread_headers', [])) or
             not isinstance(record.get('directories'), list) or
             not all(isinstance(value, str) and value and not value.startswith('/') and
                     '..' not in value.split('/') for value in record['directories']) or

@@ -188,7 +188,8 @@ class LLVMPhaseBuilder(SysrootBuilder):
         if (self.stage_inputs['os_commit'] != built or
                 llvm_stage_inputs.selected_inputs_changed(
                     self.git, root, built, current, directories, self.stage_inputs.get('private_headers', ()),
-                    link_base=self.stage_inputs.get('link_base', False))):
+                    link_base=self.stage_inputs.get('link_base', False),
+                    unread_headers=self.stage_inputs.get('unread_headers', ()))):
             raise SDKError('LLVM stage OS inputs changed; build a new stage with compatible objects')
 
 
@@ -338,7 +339,7 @@ class LLVMCoordinator:
                         os_tree=selected.git(source['path'], 'rev-parse', source['commit'] + '^{tree}'),
                         llvm_source=selected.llvm_source_record, compiler=selected.compiler_record)
         if self.link_base:
-            material['scope'] = 'llvm-link'
+            material['scope'] = 'llvm-link-headers'
         encoded = json.dumps(material, sort_keys=True, separators=(',', ':')).encode('utf-8')
         return 'os-' + hashlib.sha256(encoded).hexdigest()[:20]
 
@@ -369,9 +370,12 @@ class LLVMCoordinator:
             record = llvm_stage_inputs.read_record(record)
             if record['target'] != self.options['target'] or record.get('link_base', False) != self.link_base:
                 continue
+            if self.link_base and 'unread_headers' not in record:
+                continue
             if llvm_stage_inputs.selected_inputs_changed(
                     selected.git, source['path'], record['os_commit'], source['commit'],
-                    record['directories'], record.get('private_headers', ()), link_base=self.link_base):
+                    record['directories'], record.get('private_headers', ()), link_base=self.link_base,
+                    unread_headers=record.get('unread_headers', ())):
                 continue
             if llvm_stage_inputs.stage_key(
                     self.options['target'], selected.llvm_source_record, selected.compiler_record,
@@ -385,7 +389,7 @@ class LLVMCoordinator:
         if self.stage_inputs is not None:
             return
         record = llvm_stage_inputs.make_record(receipts, self.headers.git, self.options['target'],
-                                                link_base=self.link_base)
+                                                link_base=self.link_base, runtime_root=self.runtime_root)
         llvm_stage_inputs.write_record(os.path.join(self.stage_root, llvm_stage_inputs.RECORD), record)
         self.stage_inputs = record
 
@@ -526,13 +530,16 @@ class LLVMCoordinator:
             base_builder.coordinator_tools_ready = tools_ready
             base = self.timed_stage('base', base_builder.run)
             tools_ready = tools_ready or base_builder.tools_built_this_run
-            self.record_inputs(dict(headers=headers, base=base))
+            if not self.link_base:
+                self.record_inputs(dict(headers=headers, base=base))
             if self.options.get('c-foundation'):
                 return dict(format='emberbsd-llvm-c-foundation', version=1,
                             scope='c-foundation', target=self.options['target'],
                             target_execution='not-run', headers=headers, base=base,
                             bootstrap_runtime=os.path.join(self.runtime_root, 'bootstrap-stage'))
             full = self.timed_stage('full', self.runtime, 'full', os.path.join(self.stage_root, 'base'))
+            if self.link_base:
+                self.record_inputs(dict(headers=headers, base=base))
             runtime, foundation = self.compiler_inputs(full)
             final_options = self.options | {'llvm-runtime-stage': os.path.join(runtime, 'full-stage'),
                                             'llvm-runtime-base': os.path.join(foundation, 'base'),

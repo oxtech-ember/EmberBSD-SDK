@@ -107,6 +107,53 @@ class StageInputTests(TemporaryCase):
         inputs.write_record(str(path), record)
         return str(path)
 
+    def test_clang_includes_follow_real_targets_and_reject_partial_traces(self):
+        root = self.root / 'headers'
+        trace = self.root / 'includes'
+        original = root / 'usr/include/arm/register.h'
+        alias = root / 'usr/include/machine'
+        write(original, '/* header */')
+        alias.symlink_to('arm')
+        self.assertEqual(inputs.traced_headers(trace, root), [])
+        write(trace, f'{alias}/register.h\n{original}\n{self.root}/llvm/project.h\n')
+        self.assertEqual(inputs.traced_headers(trace, root),
+                         ['usr/include/arm/register.h', 'usr/include/machine/register.h'])
+        write(trace, f'{original}\n{alias}/register.h')
+        self.assertEqual(inputs.traced_headers(trace, root), [])
+        write(trace, f'{original}\n{alias}/missing.h\n')
+        self.assertEqual(inputs.traced_headers(trace, root), [])
+
+    def test_link_header_delta_needs_two_traces_and_os_dependencies(self):
+        for name in ('first', 'second', 'direct', 'unused'):
+            write(self.os / f'sys/sys/{name}.h', '/* base */')
+        commit(self.os)
+        write(self.objects / 'lib/libc/gen/test.d', f'obj.o: {self.os}/sys/sys/direct.h\n')
+        receipts = self.receipts()
+        for phase, goal in (('headers', 'bootstrap-llvm-headers'), ('base', 'bootstrap-llvm')):
+            receipts[phase].update(plan=[[goal]], outputs={})
+        def record():
+            return inputs.make_record(receipts, git, 'aarch64', link_base=True, runtime_root=self.root)
+        write(self.root / 'bootstrap-work/clang-headers.json', '["usr/include/sys/first.h"]')
+        self.assertEqual(record()['unread_headers'], [])
+        write(self.root / 'full-work/clang-headers.json', '["usr/include/sys/second.h"]')
+        evidence = record()
+        self.assertEqual(inputs.read_record(self.write_record(evidence)), evidence)
+        self.assertIn('sys/sys/unused.h', evidence['unread_headers'])
+        for name in ('first', 'second', 'direct'):
+            self.assertNotIn(f'sys/sys/{name}.h', evidence['unread_headers'])
+        def changed():
+            return inputs.selected_inputs_changed(git, str(self.os), evidence['os_commit'],
+                git(self.os, 'rev-parse', 'HEAD'), evidence['directories'], link_base=True,
+                unread_headers=evidence['unread_headers'])
+        self.change('sys/sys/unused.h')
+        self.assertFalse(changed())
+        (self.os / 'sys/sys/unused.h').unlink()
+        commit(self.os)
+        self.assertTrue(changed())
+        self.change('sys/sys/unused.h', '/* base */')
+        self.change('sys/sys/second.h')
+        self.assertTrue(changed())
+
     def test_link_base_excludes_only_unread_driver_and_module_inputs(self):
         self.change('sys/arch/other/pci/local.h')
         self.change('sys/arch/other/pci/api.h')

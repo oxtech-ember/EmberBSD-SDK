@@ -274,6 +274,19 @@ class RuntimeRefreshTests(unittest.TestCase):
         manifest['bootstrap']['manifest_sha256'] = '1' * 64
         return old, new, root / 'new' / 'bootstrap'
 
+    def test_build_controller_change_needs_new_measurement_but_keeps_identical_objects(self):
+        for make, compare in ((self.bootstrap_contexts, runtime_refresh.bootstrap_update),
+                              (self.full_contexts, runtime_refresh.unchanged_full_update)):
+            old, new, _ = make()
+            a, b = (item['runtime']['manifest'] for item in (old, new))
+            controller = 'pkgsrc/lang/compiler-rt/files/build.py'
+            a['recipe']['files'][controller] = '2' * 64
+            b['recipe']['files'][controller] = '3' * 64
+            self.assertIsNotNone(compare(old, new))
+            self.assertNotEqual(runtime_refresh.full_payload(a), runtime_refresh.full_payload(b))
+            b['files'][b['artifacts']['builtins']] = '7' * 64
+            self.assertIsNone(compare(old, new))
+
     def test_compiler_reuse_requires_identical_headers_and_runtime(self):
         old, new, _ = self.full_contexts()
         a, b = (item['runtime']['manifest'] for item in (old, new))

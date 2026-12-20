@@ -241,6 +241,8 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
         source_flags += gettext_target_host_flags(native_selection)
         source_flags += ['GNU_TARGET_LIBTOOL=' + paths['tools'] + '/bin/target-libtool',
                          'EMBER_TARGET_TOOL_DIR=' + paths['tools'] + '/gettext-libtool/current/target-tools']
+        if compiler_family == 'clang':
+            source_flags.append('GNU_HEADER_TRACE=' + paths['tools'] + '/gettext-libtool/current/gnu-headers.trace')
     for command in commands:
         if command[0].startswith(paths['tools'] + '/bin/nbmake-'):
             command[-1:-1] = source_flags

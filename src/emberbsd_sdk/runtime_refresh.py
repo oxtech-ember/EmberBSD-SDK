@@ -65,6 +65,17 @@ def _changed_base_headers(old, new):
                  any(old[kind].get(name) != new[kind].get(name) for kind in ('files', 'symlinks')))
 
 
+def _producer_inputs(manifest):
+    """Compare outputs after both producers ran, never to skip a producer.
+
+    The Ports build controller can add instrumentation without changing
+    installed bytes. Keep its presence, all source inputs and all artifacts.
+    """
+    files = manifest['recipe']['files']
+    return dict(files={path: None if path == 'pkgsrc/lang/compiler-rt/files/build.py' else value
+                       for path, value in files.items()})
+
+
 def bootstrap_update(before, after):
     """Rebind an unchanged bootstrap payload, refreshing moved header consumers."""
     try:
@@ -85,8 +96,7 @@ def bootstrap_update(before, after):
         # identical. Refresh changed base header consumers below; compare the
         # runtime ABI, source, recipe files and complete produced payload here.
         def comparable(manifest):
-            return {key: ({k: v for k, v in value.items() if k != 'ports_revision'}
-                          if key == 'recipe' else value)
+            return {key: (_producer_inputs(manifest) if key == 'recipe' else value)
                     for key, value in manifest.items() if key != 'base'}
         if comparable(old) != comparable(new):
             return None
@@ -124,10 +134,13 @@ def bootstrap_update(before, after):
         return None
 
 
-def full_payload(manifest):
+def full_payload(manifest, *, rebuilt=False):
     """Compare verified runtime outputs independently of the producing OS tree."""
-    return {key: (dict(files=value['files']) if key in ('recipe', 'bootstrap') else value)
-            for key, value in manifest.items() if key != 'base'}
+    result = {key: (dict(files=value['files']) if key in ('recipe', 'bootstrap') else value)
+              for key, value in manifest.items() if key != 'base'}
+    if rebuilt:
+        result['recipe'] = _producer_inputs(manifest)
+    return result
 
 
 def same_compiler_inputs(old, new):
@@ -160,7 +173,7 @@ def unchanged_full_update(before, after):
             expected = (manifest['artifacts']['builtins'], manifest['artifacts']['libunwind']['static'])
             if set(bootstrap) != set(expected):
                 return None
-        if full_payload(old) != full_payload(new):
+        if full_payload(old, rebuilt=True) != full_payload(new, rebuilt=True):
             return None
         if ({key: value for key, value in before['runtime'].items() if key != 'manifest'} !=
                 {key: value for key, value in after['runtime'].items() if key != 'manifest'}):
