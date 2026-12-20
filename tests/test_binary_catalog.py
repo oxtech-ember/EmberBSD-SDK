@@ -5,7 +5,8 @@
 from copy import deepcopy
 from contextlib import redirect_stderr
 import gzip
-from io import StringIO
+import hashlib
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import struct
@@ -724,6 +725,89 @@ def elf_header(machine=62, *, osabi=0, elf_class=2, data=1):
     header[:8] = b'\x7fELF' + bytes([elf_class, data, 1, osabi])
     struct.pack_into('<HHIQQQIHH', header, 16, 3, machine, 1, 0, 0, 0, 0, 64, 0)
     return bytes(header)
+
+
+class QemuFirmwareInspectionTests(unittest.TestCase):
+    PACKAGE = ('emulators/qemu', 'qemu-11.1.4')
+    HPPA = 'share/qemu/hppa-firmware.img'
+    TARGET = {'arch': 'x86_64'}
+
+    def setUp(self):
+        from emberbsd_sdk.binary_release import _GUEST_FIRMWARE
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / 'qemu-11.1.4.tgz'
+        self.firmware = (b'\x7fELF\x01\x02\x01\x03' + bytes(8) +
+                         struct.pack('>HHI3II6H', 2, 15, 1, 0, 52, 0, 0, 52, 32, 0, 40, 0, 0) +
+                         b'/builder/tree/bootstrap')
+        fingerprint = (len(self.firmware), hashlib.sha256(self.firmware).hexdigest())
+        allow_firmware = patch.dict(_GUEST_FIRMWARE[self.PACKAGE], {self.HPPA: fingerprint})
+        allow_firmware.start()
+        self.addCleanup(allow_firmware.stop)
+
+    def build(self, files=(), links=()):
+        with tarfile.open(self.path, 'w:gz') as archive:
+            for name, data, mode in files:
+                member = tarfile.TarInfo(name)
+                member.size, member.mode = len(data), mode
+                archive.addfile(member, BytesIO(data))
+            for name, destination, kind in links:
+                member = tarfile.TarInfo(name)
+                member.linkname, member.type = destination, kind
+                archive.addfile(member)
+
+    def inspect(self, **kwargs):
+        from emberbsd_sdk.binary_release import inspect_package
+        kwargs.setdefault('package', self.PACKAGE)
+        return inspect_package(self.path, self.TARGET, **kwargs)
+
+    def test_checks_both_guest_firmware_and_target_elf(self):
+        self.build([('./' + self.HPPA, self.firmware, 0o644),
+                    ('bin/qemu-system-hppa', elf_header(), 0o755)])
+        self.assertEqual(self.inspect(), len(self.firmware) + 64)
+        with self.assertRaisesRegex(SDKError, 'package member contains a producer path'):
+            self.inspect(forbidden_prefixes=['/builder/tree'])
+        self.build([(self.HPPA, self.firmware, 0o644),
+                    ('bin/qemu-system-hppa', elf_header(machine=183), 0o755)])
+        with self.assertRaisesRegex(SDKError, 'target header: bin/qemu-system-hppa'):
+            self.inspect()
+
+    def test_does_not_infer_firmware_from_an_archive_name_or_elf_header(self):
+        self.build([(self.HPPA, self.firmware, 0o644)])
+        for package in (None, ('other/qemu', 'qemu-11.1.4'), ('emulators/qemu', 'qemu-11.1.5')):
+            with self.subTest(package=package), self.assertRaisesRegex(SDKError, 'target header'):
+                self.inspect(package=package)
+        self.build([('share/qemu/later.img', self.firmware, 0o644)])
+        with self.assertRaisesRegex(SDKError, 'target header: share/qemu/later.img'):
+            self.inspect()
+
+    def test_requires_exact_firmware_bytes_mode_and_path(self):
+        good = (self.HPPA, self.firmware, 0o644)
+        for files, error in (
+                ([(self.HPPA, self.firmware[:-1] + b'X', 0o644)], 'differs from its release'),
+                ([(self.HPPA, self.firmware[:-1], 0o644)], 'invalid guest firmware member'),
+                ([(self.HPPA, self.firmware, 0o755)], 'invalid guest firmware member'),
+                ([('share/./qemu/hppa-firmware.img', self.firmware, 0o644)], 'invalid guest firmware member'),
+                ([good, good], 'invalid guest firmware member')):
+            with self.subTest(error=error), self.assertRaisesRegex(SDKError, error):
+                self.build(files)
+                self.inspect()
+
+    def test_refuses_firmware_links_and_link_aliases(self):
+        for files, link, error in (
+                ([], (self.HPPA, '../../bin/tool', tarfile.SYMTYPE), 'invalid guest firmware member'),
+                ([], (self.HPPA, 'bin/tool', tarfile.LNKTYPE), 'invalid guest firmware member'),
+                ([(self.HPPA, self.firmware, 0o644)],
+                 ('bin/tool', '../' + self.HPPA, tarfile.SYMTYPE), 'link aliases guest firmware'),
+                ([(self.HPPA, self.firmware, 0o644)],
+                 ('bin/tool', '/usr/pkg/' + self.HPPA, tarfile.SYMTYPE), 'link aliases guest firmware'),
+                ([(self.HPPA, self.firmware, 0o644)],
+                 ('bin/tool', self.HPPA, tarfile.LNKTYPE), 'link aliases guest firmware'),
+                ([(self.HPPA, self.firmware, 0o644)],
+                 ('share/qemu', '../somewhere', tarfile.SYMTYPE), 'link aliases guest firmware')):
+            with self.subTest(link=link), self.assertRaisesRegex(SDKError, error):
+                self.build(files, [link])
+                self.inspect()
 
 
 class ExactPrefixInspectionTests(unittest.TestCase):

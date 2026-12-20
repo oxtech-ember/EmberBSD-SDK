@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import time
 
-from .binary_catalog import node_root, parse_catalog, runtime_projection
+from .binary_catalog import load_release_catalogs, node_root, parse_catalog, runtime_projection
 from .binary_release import (compose, inspect_package, load_catalogs, _crypto_host_prefix,
                              _publication_prefixes,
                              _matches, _newer_than, _statistics)
@@ -352,9 +352,13 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
             # checked. Inspect the signed additions without changing their bytes.
             if set(effective_prefixes).difference(map(str, forbidden_prefixes)):
                 existing = {(item['path'], item['sha256']) for item in previous['artifacts']}
+                packages = {package['artifact']: (package['root'], package['pkgname'])
+                            for catalog in load_release_catalogs(release, output)
+                            for package in catalog['packages']}
                 for item in release['artifacts']:
                     if item['kind'] in ('host-package', 'target-package') and (item['path'], item['sha256']) not in existing:
-                        inspect_package(output / item['path'], item['target'], forbidden_prefixes=effective_prefixes)
+                        inspect_package(output / item['path'], item['target'], forbidden_prefixes=effective_prefixes,
+                                        package=packages.get(item['id']))
             statistics = _statistics(previous, release)
         switched = publish_release(crypto, store, public, output / 'release.p7m', identity, trust,
                                    prefix=prefix, ttl=ttl, expected_current=expected_current,

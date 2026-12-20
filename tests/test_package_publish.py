@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_release_s3 as http_fixture
 from test_binary_catalog import BinaryReleaseFixture, graph
-from emberbsd_sdk.binary_release import load_catalogs
+from emberbsd_sdk.binary_release import inspect_package, load_catalogs
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.jsonio import json_bytes, read_json
 from emberbsd_sdk.package_publish import (check_package_names, follow_completions,
@@ -719,8 +719,11 @@ class PackagePublishTests(BinaryReleaseFixture):
         manifest = workdir / 'release/release.p7m'
         prepared = manifest.read_bytes()
         with patch.object(Path, 'home', return_value=self.work.resolve()), \
+                patch('emberbsd_sdk.package_publish.inspect_package', wraps=inspect_package) as inspect, \
                 patch.object(self.crypto, 'sign_package', side_effect=AssertionError('signed again')):
             self.update(workdir)
+        inspect.assert_called_once()
+        self.assertEqual(inspect.call_args.kwargs['package'], ('net/new', 'new-1.0'))
         self.assertEqual(manifest.read_bytes(), prepared)
 
     def test_new_home_check_refuses_a_prepared_leak_before_delivery(self):

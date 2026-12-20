@@ -46,6 +46,31 @@ _NETBSD_LOADERS = (b'/libexec/ld.elf_so', b'/usr/libexec/ld.elf_so')
 _NETBSD_IDENT = struct.pack('<III', 7, 4, 1) + b'NetBSD\0\0'
 _MACHO = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xfe\xed\xfa\xce'}
 
+# QEMU installs these ELF files in its data directory for guest loaders.
+# Take the sizes and SHA256 digests from pc-bios in the QEMU release tarball.
+# For Alpha, the Ports recipe replaces palcode-clipper with the NetBSD
+# palcode-clipper-qemu-5.2.0nb8 distfile. Check both distfiles against distinfo.
+_GUEST_FIRMWARE = {
+    ('emulators/qemu', 'qemu-11.1.4'): {
+        'share/qemu/hppa-firmware.img':
+            (633992, '04f20553e93b723cdfc252ca098c50ed4d950920d0e26b4ae50fadee26b1a98d'),
+        'share/qemu/hppa-firmware64.img':
+            (666392, 'ae9ddea11aad5c059625fd52e123f5d285b62b92ef7b810087bb467b3786e4a1'),
+        'share/qemu/openbios-ppc':
+            (673104, '032884eab588cd8d45903ed7be718f7a23fecaa4fc45c2dbf18c1220f13218ef'),
+        'share/qemu/openbios-sparc32':
+            (382048, 'bf6e231eeea72b17f97055a20de1195005cf79cbd6c118b7ca89287b4a77fd1f'),
+        'share/qemu/openbios-sparc64':
+            (1593408, '0f9a2ef7db57d9c4ece8e94fdc1a35c7e127288034001f149192c4c9a0cef23f'),
+        'share/qemu/palcode-clipper':
+            (159808, '9884528c6ea1e4794a892cdaa22956b935ff7db78314e17c5fb88a15791252b4'),
+        'share/qemu/s390-ccw.img':
+            (104216, '9c2fcdee7d89d7804f5711c20af352aeb17bb5bdb67618bdbecb03666533dfc4'),
+        'share/qemu/u-boot.e500':
+            (421720, 'f0250e391566bca7b5e643c43b761ab9629a0b82427792a772e80c8b97836425'),
+    },
+}
+
 
 def _artifact(repository, identity, path, kind, *, size=0, depends=(), licenses=('2-clause-bsd',)):
     return dict(id=identity, path=path, kind=kind, host=repository['host'], target=repository['target'],
@@ -331,11 +356,13 @@ def _netbsd_gnu_elf(data):
 
 
 def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=(),
-                    exact_prefix=None, host=None, hooks=None):
+                    exact_prefix=None, host=None, hooks=None, package=None):
     """Inspect producer tar payloads without extracting or executing them.
 
     Header checks catch foreign dynamic payloads. They do not replace the recipe's
     target linkage/ABI checks or inspect objects nested in static archives.
+    For a target package, package is the checked (PKGPATH, PKGNAME) pair.
+    Known guest firmware must be plain data files with the exact release bytes.
 
     A native package normally declares prefix independence or text relocation.
     With exact_prefix it must instead be built for that prefix and for the
@@ -352,6 +379,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     hooks = [] if hooks is None else hooks
     info_seen = False
     unchecked, links = set(), []
+    firmware = _GUEST_FIRMWARE.get(package, {}) if target else {}
+    firmware_seen = set()
     prefixes = local_producer_prefixes(forbidden_prefixes, [path])
     scanner = _ProducerPathScanner(prefixes)
     handle, before = open_regular(path)
@@ -387,6 +416,15 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     links.append((name, posixpath.normpath(
                         posixpath.join(posixpath.dirname(name), member.linkname) if member.issym()
                         else member.linkname.removeprefix('./'))))
+                firmware_name = posixpath.normpath(name) if firmware else name
+                firmware_entry = firmware.get(firmware_name)
+                if firmware_entry is not None:
+                    size, digest = firmware_entry
+                    if (name != firmware_name or name in firmware_seen or
+                            member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or
+                            member.mode != 0o644 or member.size != size):
+                        raise SDKError(f'invalid guest firmware member: {name}')
+                    firmware_seen.add(name)
                 if not member.isfile():
                     continue
                 stream = archive.extractfile(member)
@@ -415,7 +453,11 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                             raise SDKError(f'package redistribution restriction: {path}: {key}')
                 elif not name.startswith('+'):
                     payload_size += member.size
-                    if platform:
+                    if firmware_entry is not None:
+                        initial = stream.read()
+                        if hashlib.sha256(initial).hexdigest() != digest:
+                            raise SDKError(f'guest firmware differs from its release: {name}')
+                    elif platform:
                         header = stream.read(64)
                         initial = header
                         if exact_prefix is not None and _never_loaded(name, header):
@@ -441,6 +483,10 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     except (tarfile.TarError, UnicodeError) as exc:
         raise SDKError(f'expected a pkg_tools producer archive: {path}: {exc}') from exc
     for name, destination in links:
+        if firmware and (posixpath.normpath(name) in ('share', 'share/qemu') or
+                         destination in firmware or
+                         (destination.startswith('/') and '/'.join(destination.split('/')[-3:]) in firmware)):
+            raise SDKError(f'link aliases guest firmware: {name}')
         if destination in unchecked and name not in unchecked:
             raise SDKError(f'link to a file that is not checked for the host: {name}')
     if require_native_relocation and not contents_seen:
@@ -650,7 +696,7 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
         try:
             payload_size = inspect_package(path, spec['target'], require_native_relocation=role == 'host',
                                            forbidden_prefixes=forbidden_prefixes, exact_prefix=exact,
-                                           host=spec['host'], hooks=hooks)
+                                           host=spec['host'], hooks=hooks, package=(pkgpath, name))
         except SDKError as exc:
             root = node['root'].removesuffix('@native')
             raise SDKError(f'{root} {name}: {exc}') from exc
