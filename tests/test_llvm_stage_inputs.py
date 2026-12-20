@@ -170,6 +170,31 @@ class StageInputTests(TemporaryCase):
         self.change('sys/sys/second.h')
         self.assertTrue(changed())
 
+    def test_installed_headers_only_select_borrowed_kernel_sources(self):
+        for directory in ('net', 'built', 'unknown'):
+            write(self.os / f'sys/{directory}/api.h', '/* header */')
+            write(self.os / f'sys/{directory}/unused.c', 'int unused;')
+        write(self.os / 'sys/net/shared.c', 'int shared;')
+        write(self.os / 'sys/net/logged.c', 'int logged;')
+        commit(self.os)
+        write(self.objects / 'sys/built/local.o', 'object')
+        write(self.objects / 'lib/libc/gen/net.d',
+              f'net.o: {self.os}/sys/net/api.h {self.os}/sys/net/shared.c\n')
+        self.log_lines.append(f'cc -c {self.os}/sys/net/logged.c')
+        self.write_log()
+        receipts = self.receipts()
+        for phase, goal in (('headers', 'bootstrap-llvm-headers'), ('base', 'bootstrap-llvm')):
+            receipts[phase].update(plan=[[goal]], outputs={
+                'usr/include/net/api.h': dict(kind='file', sha256='1' * 64),
+                'usr/include/built/api.h': dict(kind='file', sha256='2' * 64)})
+        for phase in ('bootstrap', 'full'):
+            write(self.root / (phase + '-work/clang-headers.json'), '["usr/include/net/api.h"]')
+        record = inputs.make_record(receipts, git, 'aarch64', link_base=True, runtime_root=self.root)
+        self.assertEqual(inputs.read_record(self.write_record(record)), record)
+        self.assertIn('sys/net/unused.c', record['unread_files'])
+        for name in ('net/shared.c', 'net/logged.c', 'net/api.h', 'built/unused.c', 'unknown/unused.c'):
+            self.assertNotIn('sys/' + name, record['unread_files'])
+
     def test_profile_phases_grow_after_a_competing_build_finishes(self):
         from emberbsd_sdk import jobserver
         coordinator = LLVMCoordinator(dict(sdk=str(self.root), target='aarch64',

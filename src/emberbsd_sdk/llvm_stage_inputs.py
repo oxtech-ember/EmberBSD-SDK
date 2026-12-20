@@ -429,24 +429,38 @@ def unread_system_files(rows, observed, runtime_root, receipts):
             used.update(os.path.basename(name) for name in names)
         except (SDKError, OSError, ValueError):
             return []
-    borrowed = any(os.path.dirname(path) == 'sys/kern' and path.endswith('.c') for path in observed)
+    # An installed header selects its whole source directory. Without an
+    # object directory, only individual C files can enter through .PATH or
+    # an include. Keep every dependency and ambiguous basename in that case.
+    includes = receipts['headers']['outputs']
+    base = receipts['base']['outputs']
+    header_dirs = set()
+    candidates = []
     unused = []
     for mode, kind, _, path in rows:
         if mode != '100644' or kind != 'blob' or not path.startswith('sys/'):
             continue
         parent, name = os.path.split(path)
-        if name in used:
+        if not re.fullmatch(r'sys/[a-zA-Z0-9_-]+', parent):
+            continue
+        if name.endswith('.c') and name not in used:
+            candidates.append((parent, path))
+        if not name.endswith('.h'):
             continue
         installed = 'usr/include/' + path[4:]
-        if (name.endswith('.h') and re.fullmatch(r'sys/[a-zA-Z0-9_-]+', parent)
-                and parent != 'sys/sys'):
-            header = receipts['headers']['outputs'].get(installed)
-            if (header and header.get('kind') == 'file' and
-                    header == receipts['base']['outputs'].get(installed)):
-                unused.append(path)
-        elif ((parent == 'sys/sys' and name.endswith('.h')) or
-                (borrowed and parent == 'sys/kern' and name.endswith('.c'))):
+        header = includes.get(installed)
+        if header and header.get('kind') == 'file' and header == base.get(installed):
+            header_dirs.add(parent)
+        elif parent != 'sys/sys':
+            continue
+        if name not in used:
             unused.append(path)
+    borrowed = {directory for directory in header_dirs
+                if all(not os.path.lexists(os.path.join(receipt['paths']['objects'], directory))
+                       for receipt in receipts.values())}
+    if any(os.path.dirname(path) == 'sys/kern' and path.endswith('.c') for path in observed):
+        borrowed.add('sys/kern')
+    unused.extend(path for parent, path in candidates if parent in borrowed)
     return sorted(unused)
 
 
@@ -510,7 +524,7 @@ def read_record(path):
             type(record.get('version')) is not int or record['version'] != VERSION or
             type(record.get('link_base', False)) is not bool or
             not isinstance(record.get('unread_files', []), list) or
-            not all(isinstance(name, str) and re.fullmatch(r'sys/(?:[a-zA-Z0-9_-]+/[^/]+\.h|kern/[^/]+\.c)', name)
+            not all(isinstance(name, str) and re.fullmatch(r'sys/[a-zA-Z0-9_-]+/[^/]+\.[ch]', name)
                     for name in record.get('unread_files', [])) or
             not isinstance(record.get('directories'), list) or
             not all(isinstance(value, str) and value and not value.startswith('/') and

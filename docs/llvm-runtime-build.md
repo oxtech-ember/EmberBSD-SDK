@@ -22,6 +22,9 @@ same regular file at `usr/include/<directory>/<name>`. A matching basename
 in any compiler input keeps the dependency.
 The C base also reads individual C files from `sys/kern` through `.PATH`.
 The SDK records those dependencies so an unrelated kernel edit can keep LLVM.
+A directory that supplies installed headers can also contain kernel C files.
+If neither phase builds objects there, retain C files named in dependency
+records or build commands. Keep ambiguous basenames in the input key.
 If a prepared source changes, the SDK checks the make targets of a completed
 link stage before it discards the stage. It keeps the stage only if these
 targets do not use the changed sources and all other inputs still match.
