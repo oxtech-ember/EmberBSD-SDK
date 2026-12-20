@@ -2569,6 +2569,33 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
             query.assert_not_called()
             self.assertEqual(builder.completed['paths']['tdb-source'], '/prepared/old')
 
+    def test_link_stage_selection_checks_moved_sources_and_base_goals(self):
+        builder, _ = self.builder()
+        builder.preflight()
+        builder.options['llvm-link-base'] = True
+        builder.paths['tdb-source'] = '/prepared/old'
+        builder.signature['common_sources']['tdb'] = {'tree_sha256': 'a' * 64}
+        builder.signature['flags'].append('EMBER_TDB_SOURCE=/prepared/old')
+        saved = dict(signature=copy.deepcopy(builder.signature), paths=dict(builder.paths))
+        inputs = dict(link_base=True, key='a' * 64)
+        class Release(OSReleaseBuilder):
+            LLVM_LINK_BASE = True
+        coordinator = LLVMCoordinator(builder.options, Release)
+        self.assertTrue(coordinator.link_base)
+        old = coordinator.stage_key(builder)
+        builder.paths['tdb-source'] = '/prepared/new'
+        builder.signature['flags'][-1] = 'EMBER_TDB_SOURCE=/prepared/new'
+        self.assertNotEqual(old, coordinator.stage_key(builder))
+        goals = (('lib/libc', frozenset(('all',))),)
+        with patch.object(builder, 'require_prepared_sources', return_value={'EMBER_TDB_SOURCE': 'lib/libc'}) as query:
+            self.assertFalse(LLVMPhaseBuilder.compatible_stage(
+                builder, saved=saved, inputs=inputs, traversals=goals))
+            # A second candidate has a different stage key and the same graph.
+            self.assertFalse(LLVMPhaseBuilder.compatible_stage(
+                builder, saved=saved, inputs=dict(inputs, key='b' * 64), traversals=goals))
+            query.assert_called_once_with(builder.flags, goals)
+        self.assertEqual(saved['paths']['tdb-source'], '/prepared/old')
+
     def test_tdb_selection_changes_headers_but_not_native_tools(self):
         builder, _ = self.builder()
         builder.preflight()

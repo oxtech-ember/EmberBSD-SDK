@@ -22,6 +22,10 @@ The SDK records those dependencies so an unrelated kernel edit can keep LLVM.
 If a prepared source changes, the SDK checks the make targets of a completed
 link stage before it discards the stage. It keeps the stage only if these
 targets do not use the changed sources and all other inputs still match.
+The selector checks the goals of both phases, including native tools. It
+chooses another stage when a required source changes or moves. This also
+applies when the OS commit stays the same. A fresh directory keeps the
+previous stage intact.
 The plan cache stores the source list for the selected OS revision and flags.
 The final distribution still checks its own sources.
 New files, removals, type changes and missing dependency records keep the full

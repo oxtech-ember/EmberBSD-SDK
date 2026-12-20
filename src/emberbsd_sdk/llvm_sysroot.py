@@ -174,14 +174,14 @@ class LLVMPhaseBuilder(SysrootBuilder):
         self.tools_built_this_run = self.builds_native_tools
         return result
 
-    def compatible_stage(self):
+    def compatible_stage(self, *, saved=None, inputs=None, traversals=None):
         """Check a completed link stage against only the source trees it uses."""
         path = self.paths['objects']
-        saved = self.completed
+        if saved is None:
+            saved, inputs = self.completed, self.stage_inputs
         if self.compatible_context(saved, path):
             return True
-        if not (self.options.get('llvm-link-base') and self.stage_inputs and
-                self.stage_inputs.get('link_base')):
+        if not (self.options.get('llvm-link-base') and inputs and inputs.get('link_base')):
             return False
         # Only a changed prepared source can justify a graph query. Most
         # runs take the exact match above. Keep all other inputs strict.
@@ -191,7 +191,8 @@ class LLVMPhaseBuilder(SysrootBuilder):
         after = current.get('common_sources', {})
         if not isinstance(before, dict) or not isinstance(after, dict) or before.keys() != after.keys():
             return False
-        changes = {name for name in after if before[name] != after[name]}
+        changes = {name for name in after if before[name] != after[name] or
+                   saved['paths'].get(name + '-source') != self.paths.get(name + '-source')}
         if not changes or not changes <= dict(self.COMMON_SOURCES).keys():
             return False
         flags = list(previous['flags'])
@@ -215,12 +216,13 @@ class LLVMPhaseBuilder(SysrootBuilder):
         if not self.compatible_context(candidate, path):
             return False
         from . import build_profile
-        traversals = self.prepared_source_traversals()
+        if traversals is None:
+            traversals = self.prepared_source_traversals()
 
         def material():
-            # The phase must also pass require_unchanged_inputs before reuse.
-            # The stage key covers its OS makefiles and compiled inputs.
-            return dict(stage=self.stage_inputs['key'], root=self.paths['os'],
+            # All candidate stages query the same selected OS checkout.
+            # Each still needs its own OS input check before reuse.
+            return dict(root=self.paths['os'],
                         os_commit=self.sources['os']['commit'], query=build_profile._file_key(__file__),
                         target=self.target['arch'], flags=self.flags,
                         traversals=[[directory, sorted(goals)] for directory, goals in traversals],
@@ -406,6 +408,12 @@ class LLVMCoordinator:
                         llvm_source=selected.llvm_source_record, compiler=selected.compiler_record)
         if self.link_base:
             material['scope'] = 'llvm-link-headers'
+            # Name a new directory only after the existing stages fail the
+            # consumer check. Never collide with an incompatible stage built
+            # from the same OS commit and a different prepared source.
+            material['prepared'] = {
+                name: (record, selected.paths[name + '-source'])
+                for name, record in selected.signature['common_sources'].items()}
         encoded = json.dumps(material, sort_keys=True, separators=(',', ':')).encode('utf-8')
         return 'os-' + hashlib.sha256(encoded).hexdigest()[:20]
 
@@ -480,6 +488,14 @@ class LLVMCoordinator:
                     record['inputs'], libedit=selected.libedit_record,
                     libedit_source=selected.paths['libedit-source'],
                     unread_files=record.get('unread_files', ())) == record['key']:
+                if self.link_base:
+                    # The OS Git tree does not cover separately prepared trees.
+                    # Both phases share their source bindings. Check both sets
+                    # of goals before committing to an immutable stage.
+                    saved = jsonio.read_json(os.path.join(stage, 'headers', selected.RECEIPT))
+                    goals = prepared_sources.TOOLS_TRAVERSALS + prepared_sources.LLVM_LINK_TRAVERSALS
+                    if not selected.compatible_stage(saved=saved, inputs=record, traversals=goals):
+                        continue
                 return name
         return None
 
