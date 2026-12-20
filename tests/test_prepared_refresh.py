@@ -383,6 +383,43 @@ class PreparedRefreshTests(unittest.TestCase):
                 self.assertEqual(prepared_refresh.plan(self.os, self.obj, set(),
                                                        extra_headers=headers), expect)
 
+    def test_waf_archives_require_probes_and_complete_local_dependencies(self):
+        owner = 'unknown/generated'
+        self.contract['nested_object_owners'] = {owner + '/waf-build': owner}
+        self.write_contract()
+        tree = self.obj / owner / 'waf-build'
+        directory = tree / 'default'
+        common = directory / 'common'
+        common.mkdir(parents=True)
+        obj = common / 'unit.c.1.o'
+        obj.write_bytes(b'unit')
+        dep = obj.with_suffix('.d')
+        dep.write_text(f'{obj}: input.c /stage/usr/include/used.h\n')
+        marker = tree / '.configured'
+        marker.write_text('/stage/usr/include/probe.h\n')
+        payload = b'!<arch>\n' + b'unit.c.1.o/'.ljust(16) + b'0'.ljust(12) + b'0'.ljust(6) * 2
+        payload += b'100644'.ljust(8) + b'4'.ljust(10) + b'\x60\nunit'
+        for parent in (tree.parent, directory):
+            (parent / 'libunit.a').write_bytes(payload)
+
+        def selected(name='other.h'):
+            return owner in prepared_refresh.plan(self.os, self.obj, set(),
+                extra_headers=('usr/include/' + name,))
+
+        self.assertFalse(selected())
+        self.assertTrue(selected('used.h'))
+        self.assertTrue(selected('probe.h'))
+        obj.write_bytes(b'edit')
+        self.assertTrue(selected())
+        obj.write_bytes(b'unit')
+        marker.write_bytes(b'')
+        self.assertTrue(selected())
+        marker.write_text('/stage/usr/include/probe.h\n')
+        dep.write_text(f'{obj}: input.c\n')
+        self.assertTrue(selected())
+        dep.write_text('wrong.o: input.c /stage/usr/include/used.h\n')
+        self.assertTrue(selected())
+
     def test_linked_and_uncovered_archive_are_cleaned(self):
         (self.obj / 'other/consumer/libx.so.1').write_bytes(b'\x7fELF....libcbor.so.1\0')
         (self.obj / 'unknown/generated/libx.a').write_bytes(b'archive')

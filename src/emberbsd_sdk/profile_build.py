@@ -502,7 +502,8 @@ def _compile_environment(builder, argv):
     identity = ':'.join([compiler['version'], compiler['triplet'],
                          *(compiler['binaries'][role]['sha256'] for role in ('cc', 'cxx'))])
     return workspace.os_compile_environment(builder.native, env, builder.paths['os'],
-                                            'os-' + compiler['triplet'], compiler_check='string:' + identity)
+                                            'os-' + compiler['triplet'], objects=builder.paths['objects'],
+                                            compiler_check='string:' + identity)
 
 
 def _release(work, node, nodes, plan, config, prefix):

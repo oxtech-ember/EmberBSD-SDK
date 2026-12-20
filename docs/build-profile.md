@@ -330,10 +330,15 @@ its incremental builder on each run.
   immutable LLVM stages also bind the libedit source and its receipt
   because the bootstrap installs libedit headers.
   When `devel/ccache` is installed in the host prefix, the development
-  distribution uses it for direct Clang C and C++ object rules. The cache
-  keeps the source path spelling for debug information. Host tool rules,
-  links and header traces use the compiler directly. The standalone release
-  command has no compiler cache requirement.
+  distribution uses it for Clang C and C++ objects, including GNU targets.
+  With an explicit object root, the SDK selects the source and object
+  roots for `CCACHE_BASEDIR`. Reproducible builds map these paths to
+  `/usr/src` and `/usr/obj`. The cache checks the logical working directory.
+  Host generators, configuration probes and links keep their selected tools.
+  GNU targets record headers during configuration and the first successful
+  build. That build runs the preprocessor even on a cache hit. Waf uses
+  the configure trace and per-object dependencies to check changed headers.
+  The standalone release command has no compiler cache requirement.
   The builder rejects incompatible object records.
   Keep `SETS_SDK/obj/os-<ctx>`, `tools-<ctx>`, `llvm-<ctx>` and
   `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below

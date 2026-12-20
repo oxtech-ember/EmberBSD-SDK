@@ -119,8 +119,29 @@ def _automake_object(path, tree, header_pattern):
     return found
 
 
+def _waf_configuration(tree, header_pattern):
+    """Check Clang's successful Waf configure trace before retaining its archives."""
+    marker = tree / '.configured'
+    if marker.is_symlink() or not marker.is_file():
+        return False
+    data = marker.read_bytes()
+    return (data.endswith(b'\n') and b'\0' not in data and b'/usr/include/' in data
+            and not (header_pattern and header_pattern.search(data)))
+
+
+def _waf_object(dep, data):
+    """Bind a Waf depfile to its adjacent object, including system headers."""
+    target, sep, inputs = data.partition(b':')
+    path = dep.with_suffix('.o')
+    if (sep and target == os.fsencode(path) and data.endswith(b'\n') and
+            b'\0' not in data and b'/usr/include/' in inputs and
+            not path.is_symlink() and path.is_file()):
+        return path
+    return None
+
+
 def _covered_archive(archive, objects):
-    """Verify archive members against tracked objects in this GNU tree."""
+    """Verify archive members against tracked objects in one producer tree."""
     covered = True
 
     def check(name, handle, size):
@@ -285,10 +306,18 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
         # evidence in the existing walk. Archives can precede their objects.
         gnu = {obj / name: {} for name in nested
                if mapped is None and name.endswith('/gnu-build') and '*' not in name}
+        # Waf puts objects in subdirectories and copies its archive to the
+        # owner. Verify both archives against the same local object set.
+        waf = {obj / name: {} for name in nested
+               if mapped is None and name.endswith('/waf-build') and '*' not in name}
+        waf_owners = {tree.parent: tree for tree in waf}
         archives = []
         for directory, subdirs, files in walk:
             base = Path(directory)
             tree = None
+            waf_tree = waf_owners.get(base)
+            if 'waf-build' in base.parts:
+                waf_tree = next((p for p in (base, *base.parents) if p in waf), None)
             if 'gnu-build' in base.parts:
                 tree = next((p for p in (base, *base.parents) if p in gnu), None)
             subdirs[:] = [name for name in subdirs if base / name not in nested_prune]
@@ -328,6 +357,8 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
                     independent = any(len(relpath.parts) == len(PurePosixPath(p).parts) and relpath.match(p) for p in archive_patterns)
                     if not independent and tree is not None:
                         archives.append((tree, path))
+                    elif not independent and waf_tree is not None:
+                        archives.append((waf_tree, path))
                     elif not independent:
                         if archive_members is None:
                             raise ValueError('archive inspection unavailable')
@@ -346,6 +377,10 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
                     if path.is_symlink():
                         raise ValueError('symlink dependency file')
                     data = path.read_bytes()
+                    if waf_tree is not None and base != waf_tree.parent:
+                        member = _waf_object(path, data)
+                        if member is not None:
+                            waf[waf_tree].setdefault(member.name, []).append(member)
                     if b':' not in data or (header_pattern and header_pattern.search(data)):
                         dirs.add(base.relative_to(obj).as_posix())
                 elif path.suffix in ('.o', '.pico', '.po', '.go', '.ln') and not path.with_suffix('.d').exists() and not Path(str(path) + '.d').exists():
@@ -361,8 +396,13 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
                             file_outputs.append(rel)
                         else:
                             dirs.add(base.relative_to(obj).as_posix())
+        for tree in waf:
+            if (header_pattern and tree not in nested_prune and tree.exists() and
+                    not _waf_configuration(tree, header_pattern)):
+                dirs.add(tree.relative_to(obj).as_posix())
         for tree, archive in archives:
-            if not _covered_archive(archive, gnu[tree]):
+            members = waf[tree] if tree in waf else gnu[tree]
+            if not _covered_archive(archive, members):
                 dirs.add(tree.relative_to(obj).as_posix())
         result = []
         missing = []

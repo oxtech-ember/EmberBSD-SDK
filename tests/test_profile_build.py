@@ -68,14 +68,16 @@ class CompileEnvironmentTests(unittest.TestCase):
     def test_only_development_object_commands_use_the_selected_cache(self):
         compiler = dict(version='1.2.3', triplet='aarch64--netbsd',
                         binaries={role: dict(sha256=role * 4) for role in ('cc', 'cxx')})
-        builder = SimpleNamespace(paths={'os': '/src', 'tools': '/tools'}, environment={}, native=object(),
+        builder = SimpleNamespace(paths={'os': '/src', 'tools': '/tools', 'objects': '/work/obj'},
+                                  environment={}, native=object(),
                                   compiler_family=lambda: 'clang', compiler_record=compiler)
         argv = ['sh', '/src/build.sh', 'distribution']
         cache = ('/host/bin/ccache', {'CCACHE_DIR': '/cache', 'CCACHE_NOHASHDIR': 'true'})
         with mock.patch.object(workspace, 'compile_cache', return_value=cache) as select:
             env = profile_build._compile_environment(builder, argv)
             self.assertEqual(env['EMBER_CCACHE'], cache[0])
-            self.assertEqual(env['CCACHE_BASEDIR'], '')
+            self.assertEqual(env['CCACHE_BASEDIR'], '/src:/work/obj')
+            self.assertEqual(env['EMBER_CCACHE_SRC_FROM_OBJ'], '../../src')
             self.assertNotIn('CCACHE_NOHASHDIR', env)
             self.assertEqual(builder.environment, {})
             original = select.call_args.kwargs['compiler_check']

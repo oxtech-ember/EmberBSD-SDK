@@ -81,14 +81,21 @@ def compile_cache(native, base, namespace, *, compiler_check='content'):
     return str(launcher), env
 
 
-def os_compile_environment(native, env, source, namespace, *, compiler_check='content'):
-    """Keep source names and DWARF paths byte-identical to direct Clang."""
+def os_compile_environment(native, env, source, namespace, *, objects=None, compiler_check='content'):
+    """Share target objects across reproducible builds of the same source tree."""
     cache = compile_cache(native, source, namespace, compiler_check=compiler_check)
     if cache is None:
         return env
     launcher, settings = cache
-    settings['CCACHE_BASEDIR'] = ''
+    # Keep ccache's directory check. Clang's debug maps identify the
+    # logical working directory. Do not rewrite unrelated host paths.
+    settings = dict(settings, CCACHE_BASEDIR='')
     settings.pop('CCACHE_NOHASHDIR', None)
+    if objects and os.path.isabs(objects) and os.path.isabs(source):
+        roots = (os.fspath(source), os.fspath(objects))
+        relative = os.path.relpath(source, objects)
+        if relative.split(os.sep)[0] == '..' and all(os.pathsep not in p and p != '/' for p in roots):
+            settings.update(CCACHE_BASEDIR=os.pathsep.join(roots), EMBER_CCACHE_SRC_FROM_OBJ=relative)
     return dict(env, EMBER_CCACHE=launcher, **settings)
 
 

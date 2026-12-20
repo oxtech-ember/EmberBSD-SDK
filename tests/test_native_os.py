@@ -72,11 +72,18 @@ class NativeOSRunnerTests(TemporaryCase):
             env = run.call_args.kwargs['env']
             self.assertEqual(env['EMBER_CCACHE'], '/sdk/bin/ccache')
             self.assertEqual(env['CCACHE_BASEDIR'], '')
+            self.assertNotIn('EMBER_CCACHE_SRC_FROM_OBJ', env)
+            objects = self.root / 'obj'
+            self.run_os('-m', 'evbarm', '-c', 'clang', '-O', str(objects), 'kernel=GENERIC',
+                        build_sh=True, log=self.root / 'build.log')
+            env = run.call_args.kwargs['env']
+            self.assertEqual(env['CCACHE_BASEDIR'], f'{self.source}:{objects}')
+            self.assertEqual(env['EMBER_CCACHE_SRC_FROM_OBJ'], os.path.relpath(self.source, objects))
             self.assertNotIn('CCACHE_NOHASHDIR', env)
             self.run_os('-m', 'evbarm', '-c', 'gcc', 'kernel=GENERIC',
                         build_sh=True, log=self.root / 'build.log')
             self.assertNotIn('EMBER_CCACHE', run.call_args.kwargs['env'])
-            cache.assert_called_once()
+            self.assertEqual(cache.call_count, 2)
 
     def test_environment_clears_target_flags_and_preserves_native_host_binding(self):
         with patch('emberbsd_sdk.native_os.process.run_logged') as run:
