@@ -26,6 +26,12 @@ Use [release index](os-release.md) for kit preparation, publication and private 
 
 ## Build inputs and commands
 
+The OS installer records public LLVM runtime permissions in `METALOG`.
+It installs directories and executables with mode `0755` and data files with
+mode `0644`. The build workspace can stay private. Kit verification checks
+these permissions in both `base` and `comp`. A regular user must be able to
+follow the C++ library links in `/usr/lib` to `/usr/pkg/llvm/lib`.
+
 For a development build of kernels and sets, use a [build profile](build-profile.md).
 The commands below build a release kit for verification and publication.
 

@@ -1826,6 +1826,49 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         self.assertEqual(inventory.snapshot_tree(destination / 'usr/pkg/llvm', machine=183),
                          builder.runtime_record['inventory'])
 
+    def test_os_install_does_not_publish_the_private_runtime_umask(self):
+        builder, _ = self.builder()
+        builder.options['base-cxx'] = True
+        builder.preflight()
+        destination = Path(builder.paths['destination']) / 'dest'
+        destination.mkdir(parents=True)
+        record = builder.runtime_record
+        record['root_mode'] = 0o700
+        for row in record['inventory'].values():
+            if row['kind'] == 'directory':
+                row['mode'] = 0o700
+            elif row['kind'] == 'file':
+                row['mode'] = 0o600
+        recorded = {}
+
+        class Installer:
+            root = str(destination)
+
+            def directory(self, path, mode):
+                recorded[path] = mode
+                Path(path).mkdir(exist_ok=True)
+
+            def file(self, source, path, mode):
+                recorded[path] = mode
+                shutil.copyfile(source, path)
+                os.chmod(path, mode)
+
+            def link(self, target, path, mode):
+                os.symlink(target, path)
+
+        previous = os.umask(0o077)
+        try:
+            builder.copy_runtime(destination=destination, installer=Installer())
+        finally:
+            os.umask(previous)
+        llvm = destination / 'usr/pkg/llvm'
+        for entry in (llvm, *llvm.rglob('*')):
+            if not entry.is_symlink():
+                expected = 0o755 if entry.is_dir() else 0o644
+                self.assertEqual(recorded[str(entry)], expected, entry)
+                self.assertEqual(entry.stat().st_mode & 0o777, expected, entry)
+        self.assertEqual(record['root_mode'], 0o700)
+
     def test_runtime_destination_cannot_escape_the_owned_output(self):
         builder, _ = self.builder()
         builder.preflight()

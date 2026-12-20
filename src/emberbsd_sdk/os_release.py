@@ -8,10 +8,13 @@ import argparse
 import gzip
 import hashlib
 import os
+import posixpath
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
+import tarfile
 
 from .errors import SDKError
 from .inventory import sha256_file
@@ -148,8 +151,24 @@ def seal(directory, manifest):
 
 
 def archive_names(path):
-    # bsdtar also reads the ISO filesystem; no files are extracted into a tree.
-    names = command('tar', '-tf', path).decode('utf-8').splitlines()
+    if Path(path).name in SYSROOT_SETS:
+        names = []
+        try:
+            with tarfile.open(path, 'r|xz', bufsize=512 * 1024) as archive:
+                for entry in archive:
+                    names.append(entry.name)
+                    name = posixpath.normpath(entry.name)
+                    if name in ('usr/pkg', 'usr/pkg/llvm') or name.startswith('usr/pkg/llvm/'):
+                        mode = stat.S_IMODE(entry.mode)
+                        if entry.isdir():
+                            check(mode == 0o755, 'Invalid LLVM directory mode: ' + name)
+                        elif entry.isfile():
+                            check(mode in (0o644, 0o755), 'Invalid LLVM file mode: ' + name)
+        except tarfile.TarError as exc:
+            raise SDKError(f'Cannot read release set {path}: {exc}') from exc
+    else:
+        # bsdtar also reads the ISO filesystem.
+        names = command('tar', '-tf', path).decode('utf-8').splitlines()
     check(names and all(not n.startswith('/') and '..' not in n.split('/') for n in names), 'Unsafe or empty release-set paths')
     return names
 
@@ -167,8 +186,8 @@ def extract_file(archive, member, destination):
     check(result.returncode == 0, f'Cannot extract {member}: {result.stderr.decode("utf-8", "replace")}')
 
 
-def check_native_compiler(archive):
-    names = [n.removeprefix('./') for n in archive_names(archive)]
+def check_native_compiler(names):
+    names = [n.removeprefix('./') for n in names]
     forbidden = {'usr/bin/cc', 'usr/bin/c++', 'usr/bin/gcc', 'usr/bin/g++', 'usr/bin/cpp',
                  'usr/bin/clang', 'usr/bin/clang++', 'usr/bin/clang-cpp'}
     check(not forbidden.intersection(names) and not any(re.fullmatch(r'usr/libexec/(?:gcc/.*?/)?cc1(?:plus|obj)?', n) for n in names),
@@ -196,7 +215,7 @@ def set_content_check(directory, target='aarch64'):
                 'usr/lib/crti.o usr/lib/crtn.o usr/lib/libc.a usr/lib/libm.a usr/lib/libpthread.a').split()
     normalized = {n.removeprefix('./'): n for n in comp_names}
     check(set(required).issubset(normalized), 'comp lacks required headers, startup objects or link libraries')
-    check_native_compiler(comp)
+    check_native_compiler(comp_names)
     check(elf_target(extract_bytes(comp, normalized['usr/lib/crt0.o']), target), f'Startup object is not {target} ELF little-endian')
     loader = next((n for n in base_names if n.removeprefix('./') == 'libexec/ld.elf_so'), None)
     check(loader and elf_target(extract_bytes(base, loader), target), f'Base lacks the {target} ELF loader')
@@ -391,7 +410,10 @@ def _verify(directory, profile, known=None):
         run = read_json(directory / 'build-run.json')
         check(run['headSha'] == sha and run['conclusion'] == 'success' and isinstance(run['url'], str) and
               re.fullmatch(r'https://github\.com/oxtech-ember/(?:EmberBSD|EmberBSD-SDK)/actions/runs/[0-9]+', run['url']), 'CI receipt belongs to another build')
-    if profile != 'amd64':
+    if profile == 'amd64':
+        archive_names(directory / 'base.tar.xz')
+        check_native_compiler(archive_names(directory / 'comp.tar.xz'))
+    else:
         target = 'earmv7hf' if profile == 'earmv7hf-sysroot' else 'aarch64'
         kernel_check(directory / kernel_name(target), sha, target)
         set_content_check(directory, target)
@@ -506,7 +528,6 @@ def prepare_amd64(build, directory, qualification, os_source):
         with open(directory / name, 'rb') as handle:
             check(hashlib.file_digest(handle, 'sha512').hexdigest() == sha512[name], 'ISO set checksum failed: ' + member)
     kernel = extract_bytes(directory / 'kern-GENERIC.tar.xz', './netbsd')
-    check_native_compiler(directory / 'comp.tar.xz')
     buildinfo = f'EmberBSD:{sha}'
     check((buildinfo + '\n\0').encode() in kernel, 'Installed kernel does not report the full build source')
     boot = extract_bytes(iso, 'netbsd')

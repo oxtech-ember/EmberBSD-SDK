@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import shlex
@@ -228,6 +229,35 @@ class HistoricalKitTests(TemporaryCase):
         (self.build / 'source.tar.gz').write_bytes(b'changed')
         with self.assertRaisesRegex(SDKError, 'Source export differs'):
             kit.prepare(self.build, self.root / 'changed-source', 'aarch64-sysroot')
+
+    def test_bsd_set_mode_includes_file_type(self):
+        # NetBSD pax includes the directory type in the octal mode field.
+        path = self.root / 'base.tar.xz'
+        item = tarfile.TarInfo('./usr/pkg/llvm')
+        item.type = tarfile.DIRTYPE
+        header = bytearray(item.tobuf())
+        header[100:108] = b'0040755\0'
+        header[148:156] = b' ' * 8
+        header[148:156] = b'%06o\0 ' % sum(header)
+        path.write_bytes(lzma.compress(header + bytes(1024)))
+        self.assertEqual(kit.archive_names(path), [item.name])
+
+    def test_private_llvm_paths_cannot_enter_os_sets(self):
+        for filename, member, kind, mode in (
+                ('base.tar.xz', './usr/pkg/llvm', tarfile.DIRTYPE, 0o700),
+                ('comp.tar.xz', './usr/pkg/llvm/include/c++', tarfile.DIRTYPE, 0o750),
+                ('base.tar.xz', './usr/pkg/llvm/lib/libc++.so.1.0', tarfile.REGTYPE, 0o600)):
+            with self.subTest(path=member):
+                path = self.root / filename
+                with tarfile.open(path, 'w:xz') as archive:
+                    private = tarfile.TarInfo('./etc/openssl/private')
+                    private.type, private.mode = tarfile.DIRTYPE, 0o700
+                    archive.addfile(private)
+                    item = tarfile.TarInfo(member)
+                    item.type, item.mode = kind, mode
+                    archive.addfile(item)
+                with self.assertRaisesRegex(SDKError, 'LLVM.*usr/pkg/llvm'):
+                    kit.archive_names(path)
 
     def test_archive_content_refusals(self):
         base, comp = set_files()
@@ -1627,7 +1657,9 @@ class Amd64KitTests(TemporaryCase):
         directory.mkdir()
         sha = 'a' * 40
         names = kit.images('1.0') + ['release-notes.md'] + [n + '.tar.xz' for n in kit.SETS]
-        for name in names: write(directory / name, b'abc')
+        for name in names:
+            data = tar_bytes({'./fixture': b'fixture'}) if name in kit.SYSROOT_SETS else b'abc'
+            write(directory / name, data)
         digest = hashlib.sha256(b'abc').hexdigest()
         components = {n: dict(source_commit=sha) for n in ('image', 'kernel', 'modules', 'base')}
         components['kernel'].update(buildinfo='EmberBSD:' + sha, sha256=digest)

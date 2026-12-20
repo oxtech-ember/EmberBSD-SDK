@@ -2108,6 +2108,10 @@ class SysrootBuilder:
         if base_cxx:
             alias_plan = llvm_runtime_install.preflight_base_aliases(
                 root, self.runtime_record['manifest'])
+        # A private build stage can have umask 077. Only the OS installer
+        # writes target modes to METALOG. Keep the source inventory intact.
+        release = clang and installer is not None
+        root_mode = 0o755 if release else self.runtime_record['root_mode']
         if installer is None:
             self.mkdirs(os.path.dirname(destination), root)
             os.mkdir(destination)
@@ -2116,18 +2120,21 @@ class SysrootBuilder:
             for name in os.path.relpath(os.path.dirname(destination), root).split(os.sep):
                 parent = os.path.join(parent, name)
                 installer.directory(parent, 0o755)
-            installer.directory(destination, self.runtime_record['root_mode'])
+            installer.directory(destination, root_mode)
         rows = self.runtime_record['inventory']
         for relative, row in rows.items():
             self.interrupted()
             src, dst = os.path.join(source, relative), os.path.join(destination, relative)
             if installer is not None:
                 if row['kind'] == 'directory':
-                    installer.directory(dst, row['mode'])
+                    installer.directory(dst, 0o755 if release else row['mode'])
                 elif row['kind'] == 'link':
                     installer.link(row['target'], dst, row['mode'])
                 else:
-                    installer.file(src, dst, row['mode'])
+                    mode = row['mode']
+                    if release:
+                        mode = 0o755 if mode & 0o100 else 0o644
+                    installer.file(src, dst, mode)
             elif row['kind'] == 'directory':
                 os.mkdir(dst)
             elif row['kind'] == 'link':
@@ -2139,14 +2146,14 @@ class SysrootBuilder:
         for relative, row in reversed(list(rows.items())):
             path = os.path.join(destination, relative)
             if row['kind'] == 'directory':
-                os.chmod(path, row['mode'])
+                os.chmod(path, 0o755 if release else row['mode'])
             elif row['kind'] == 'link' and stat.S_IMODE(os.lstat(path).st_mode) != row['mode']:
                 # Native install records the target mode in METALOG for the set writer.
                 if hasattr(os, 'lchmod'):
                     os.lchmod(path, row['mode'])
                 elif not isinstance(installer, NativeRuntimeInstaller):
                     raise SDKError('this host cannot preserve the audited symbolic-link mode')
-        os.chmod(destination, self.runtime_record['root_mode'])
+        os.chmod(destination, root_mode)
         # The preflight record identifies the runtime by its input key. The
         # copy and the runtime stage are not read or hashed again.
         if alias_plan is not None:
