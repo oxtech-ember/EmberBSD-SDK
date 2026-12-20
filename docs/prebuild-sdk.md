@@ -135,6 +135,11 @@ content to objects with checked dependencies. Missing evidence or an affected
 object causes the SDK to clean the owner. Unrelated GNU builds keep their
 configuration.
 
+The phases share installed native tools. Each phase keeps its own objects.
+When the source of a native generator changes, the SDK cleans its declared
+object directories even if another phase already installed the tool. This
+removes links to older inputs without opening their targets.
+
 ## Verification in a phased LLVM build
 
 The OS phases share a successful Ports recipe check for the same checkout,

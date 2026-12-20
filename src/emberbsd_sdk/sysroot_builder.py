@@ -1904,6 +1904,9 @@ class SysrootBuilder:
             self.dispatch(self.native_makewrapper_command())
         pending_written = False
         for directory in getattr(self, 'refresh_dirs', []):
+            # The pending native transaction cleans its own objects below.
+            if directory in native_dirs:
+                continue
             wrapper = os.path.join(self.paths['tools'], 'bin', 'nbmake-' + self.target['machine'])
             base = [wrapper, '-C', os.path.join(self.paths['os'], directory),
                     'DESTDIR=' + self.paths['destination'],

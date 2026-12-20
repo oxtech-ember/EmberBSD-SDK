@@ -213,6 +213,7 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
         headers = {relative(p) for p in extra_headers}
         linked = {relative(p) for p in extra_linked}
         recursive = set()
+        native_owners = set()
         for name in names:
             entry = sources['EMBER_' + name.upper().replace('-', '_') + '_SOURCE']
             required_entry = {'producer_dirs', 'consumer_dirs', 'header_prefixes', 'linked_names'}
@@ -226,6 +227,11 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
             if not roots <= declared:
                 raise ValueError('recursive producer is not declared')
             recursive.update(roots)
+            if scan_consumers and mapped is None:
+                native = entry.get('native_producer_dirs', [])
+                if not isinstance(native, list):
+                    raise ValueError('invalid native producers')
+                native_owners.update(relative(p) for p in native)
             dirs.update(relative(p) for p in entry['producer_dirs'] + entry['consumer_dirs'])
             headers.update(relative(p) for p in entry['header_prefixes'])
             linked.update(relative(p) for p in entry['linked_names'])
@@ -235,6 +241,19 @@ def plan(os_root, objects, names, archive_members=None, nested_outputs=None, *,
                            for producer in dirs)}
             recursive = set()
         nested_prune = {}
+        # TOOLDIR is shared, but each phase has its own native objects.
+        # A dormant copy can still link to a source older than both bindings.
+        # Clean the declared owner without following those stale file links.
+        for owner in native_owners:
+            built = obj / owner
+            if not built.exists() and not built.is_symlink():
+                continue
+            if (built.is_symlink() or not built.is_dir() or
+                    built.resolve() != obj_resolved / owner or
+                    not (root / owner / 'Makefile').is_file()):
+                raise ValueError('invalid native object owner: ' + owner)
+            dirs.add(owner)
+            nested_prune[built] = owner
         for subdir, owner in (() if mapped is not None else nested.items()):
             if owner not in dirs:
                 continue

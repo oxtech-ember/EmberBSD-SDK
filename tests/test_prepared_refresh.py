@@ -434,6 +434,31 @@ class PreparedRefreshTests(unittest.TestCase):
         with self.assertRaises(SDKError):
             prepared_refresh.plan_native(self.os, self.obj, {'libcbor'})
 
+    def test_dormant_phase_cleans_only_its_declared_native_owner(self):
+        owner = 'tools/example'
+        self.contract['sources']['EMBER_LIBCBOR_SOURCE']['native_producer_dirs'] = [owner]
+        self.write_contract()
+        (self.os / owner).mkdir(parents=True)
+        (self.os / owner / 'Makefile').touch()
+        built = self.obj / owner
+        built.mkdir(parents=True)
+        previous = Path(self.temp.name) / 'previous.h'
+        previous.write_text('old source')
+        (built / 'input.h').symlink_to(previous)
+        self.assertIn(owner, prepared_refresh.plan(self.os, self.obj, {'libcbor'}))
+        self.assertEqual(previous.read_text(), 'old source')
+        other = self.obj / 'tools/unrelated'
+        other.mkdir()
+        (other / 'input.h').symlink_to(previous)
+        with self.assertRaisesRegex(SDKError, 'unverified file alias'):
+            prepared_refresh.plan(self.os, self.obj, {'libcbor'})
+        (other / 'input.h').unlink()
+        (built / 'input.h').unlink()
+        built.rmdir()
+        built.symlink_to(other, target_is_directory=True)
+        with self.assertRaisesRegex(SDKError, 'invalid native object owner'):
+            prepared_refresh.plan(self.os, self.obj, {'libcbor'})
+
     def test_unknown_source_or_unsafe_path_is_refused(self):
         with self.assertRaises(SDKError):
             prepared_refresh.plan(self.os, self.obj, {'unknown'})
