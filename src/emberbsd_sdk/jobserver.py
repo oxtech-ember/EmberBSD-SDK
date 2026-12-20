@@ -19,6 +19,7 @@ from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import stat
 import tempfile
@@ -103,7 +104,7 @@ def _limited_pool(path, parent, limit, *, implicit=0):
     """Lend up to LIMIT parent tokens to a local FIFO while its jobs run.
 
     The child can ask for more CPUs after another client exits. Return idle
-    tokens on each tick. Preserve the exact parent bytes, even on cancellation.
+    tokens when the parent runs out of free slots. Preserve the exact parent bytes, even on cancellation.
     The caller must stop all child processes before leaving this context.
     """
     if limit == 0:
@@ -137,6 +138,11 @@ def _limited_pool(path, parent, limit, *, implicit=0):
             # Only a capped subtree needs a relay. Never remove a token in
             # use. Leave the implicit slot with its owner for the whole run.
             while not stop.wait(0.05):
+                # Keep idle slots ready for a synchronous slots() call while
+                # the parent still has spare capacity. Otherwise a phase can
+                # start serially just because it ran between relay ticks.
+                if borrowed and len(select.select([local, upstream], [], [], 0)[0]) == 2:
+                    continue
                 available = take(local, len(borrowed) + implicit)
                 if available:
                     count = min(len(available), len(borrowed))

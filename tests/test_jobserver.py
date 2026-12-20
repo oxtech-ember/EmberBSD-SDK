@@ -3,6 +3,7 @@
 """The FIFO jobserver of profile-build."""
 
 import os
+import time
 import signal
 import select
 import subprocess
@@ -74,6 +75,22 @@ class JobserverTests(TemporaryCase):
                     # Even a child that exits without returning its tokens
                     # cannot leak them from the shared host pool.
                 self.assertEqual(os.read(fd, 8), b'++++++')
+
+    def test_idle_limited_ninja_has_slots_for_synchronous_phases(self):
+        with jobserver.serve(self.root / 'p', 6) as parent:
+            with jobserver.budget(self.root / 'c', 3, parent) as child:
+                for _ in range(5):
+                    time.sleep(.06)
+                    with jobserver.slots(child, 3) as slots:
+                        self.assertEqual(slots, 3)
+                # When another client drains the parent, the idle client yields.
+                with jobserver.slots(parent, 4) as taken:
+                    self.assertEqual(taken, 4)
+                    fd = os.open(self.root / 'p', os.O_RDWR | os.O_NONBLOCK)
+                    self.addCleanup(os.close, fd)
+                    self.assertTrue(select.select([fd], [], [], 3)[0])
+                    self.assertEqual(os.read(fd, 2), b'++')
+                    os.write(fd, b'++')
 
     def test_limited_worker_returns_idle_tokens_before_exit(self):
         with jobserver.serve(self.root / 'p', 4) as parent:
