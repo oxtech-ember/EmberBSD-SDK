@@ -40,7 +40,6 @@ def main(argv=None):
     parser.add_argument('--packages', type=Path, help='archive directory for that role, e.g. target PACKAGES/All')
     parser.add_argument('--url', required=True, help='public HTTPS base URL')
     parser.add_argument('--prefix', default='')
-    parser.add_argument('--channel', default='current', help='signed channel to extend (default: current)')
     parser.add_argument('--trust-root', required=True, type=Path)
     parser.add_argument('--signer-directory', required=True, type=Path)
     parser.add_argument('--endpoint', help='defaults to EMBERBSD_S3_ENDPOINT')
@@ -83,12 +82,11 @@ def main(argv=None):
                 for event in follow_completions(crypto, store, public, spec, args.ports_root,
                         args.workdir, identity, args.trust_root, args.state, args.packages,
                         held=args.hold_root, prefix=args.prefix, ttl=args.ttl, receipt=args.receipt,
-                        channel=args.channel,
                         forbidden_prefixes=args.forbid_prefix, interval=30 if args.interval is None else args.interval):
                     print(json.dumps(event, sort_keys=True), flush=True)
                 return 0
             result = update_packages(crypto, store, public, spec, args.ports_root, args.workdir,
-                                     identity, args.trust_root, prefix=args.prefix, ttl=args.ttl, channel=args.channel,
+                                     identity, args.trust_root, prefix=args.prefix, ttl=args.ttl,
                                      checksums=checksums, forbidden_prefixes=args.forbid_prefix,
                                      expected_parent=args.expected_current)
         counts = result['statistics']

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
-"""Keep one signed repository per channel, replacing obsolete packages after publication."""
+"""Keep one signed current repository, replacing obsolete packages after publication."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
@@ -40,20 +40,6 @@ def _key(prefix, path):
         _relative(prefix)
     _relative(path)
     return '/'.join(item for item in (prefix, path) if item)
-
-
-def channel_name(value):
-    """A channel name selects the pointer NAME.p7m and the object tree NAME/."""
-    _pattern(value, _SLUG, 'channel name')
-    # These are the object trees of a channel. A prefix repository that has the
-    # name of a channel must not find its keys inside the trees of that channel.
-    if value in ('host', 'metadata', 'target'):
-        raise SDKError('channel name is reserved: ' + value)
-    return value
-
-
-def pointer_key(prefix, channel=CHANNEL):
-    return _key(prefix, channel_name(channel) + '.p7m')
 
 
 def _digest(data):
@@ -96,7 +82,7 @@ def _immutable(store, public, key, body, size, sha256, content_type):
         public.verify(key, size, sha256)
 
 
-def package_object_directory(artifact, channel=CHANNEL):
+def package_object_directory(artifact):
     """Return the immutable object directory for the signed platform."""
     if artifact['host']:
         host = artifact['host']
@@ -105,14 +91,14 @@ def package_object_directory(artifact, channel=CHANNEL):
     else:
         platform, role = artifact['target']['arch'], 'target'
     _pattern(platform, _SLUG, 'repository platform')
-    return channel_name(channel) + '/' + role + '/' + platform
+    return 'current/' + role + '/' + platform
 
 
-def artifact_key(artifact, metadata_base, channel=CHANNEL):
+def artifact_key(artifact, metadata_base):
     """Ordinary versioned package names; only metadata needs a temporary snapshot."""
     if artifact['kind'] == 'package-index':
         return metadata_base + '/' + artifact['path']
-    return package_object_directory(artifact, channel) + '/' + artifact['path'].split('/')[-1]
+    return package_object_directory(artifact) + '/' + artifact['path'].split('/')[-1]
 
 
 @contextmanager
@@ -169,25 +155,18 @@ def _publisher_lock(store, prefix, release_sha256, interval=None):
         time.sleep(interval)
 
 
-def _clean_current(store, prefix, keep, channel=CHANNEL):
+def _clean_current(store, prefix, keep):
     # Collect before deleting, so pagination stays stable even for stores using
-    # positional continuation tokens. The root channel owns all of current/.
-    # A named channel owns only its three trees: a key prefix may share its
-    # name and keep its own pointer and objects below NAME/.
-    trees = ((CHANNEL,) if channel == CHANNEL else
-             tuple(channel_name(channel) + '/' + name for name in ('host', 'metadata', 'target')))
-    found = set()
-    for tree in trees:
-        found.update(store.list_keys(_key(prefix, tree) + '/'))
-    for key in sorted(found - keep):
+    # positional continuation tokens. Never inspect or delete outside current/.
+    obsolete = set(store.list_keys(_key(prefix, 'current') + '/')) - keep
+    for key in sorted(obsolete):
         store.delete(key)
 
 
 def publish_release(crypto, store, public, envelope_path, identity, trust,
                     *, prefix='', ttl=7 * 86400, refresh=False, previous_channel_time=None,
                     expected_current=None, reuse_current=False, withdrawals=None, publisher_lock_interval=None,
-                    retire_os_sets=None, channel=CHANNEL):
-    channel_name(channel)
+                    retire_os_sets=None):
     if type(ttl) is not int or ttl <= 0:
         raise SDKError('channel lifetime must be a positive number of seconds')
     if expected_current is not None and expected_current != 'absent':
@@ -207,8 +186,8 @@ def publish_release(crypto, store, public, envelope_path, identity, trust,
     else:
         release, catalogs = verify_release_with_catalogs(crypto, envelope, envelope_path.parent, trust)
     release_sha256 = hashlib.sha256(envelope).hexdigest()
-    base = channel + '/metadata/' + release_sha256
-    keys = [artifact_key(item, base, channel) for item in release['artifacts']]
+    base = 'current/metadata/' + release_sha256
+    keys = [artifact_key(item, base) for item in release['artifacts']]
     if len({key.casefold() for key in keys}) != len(keys):
         raise SDKError('multiple artifacts have the same current path')
     packages = set()
@@ -224,16 +203,15 @@ def publish_release(crypto, store, public, envelope_path, identity, trust,
     with _publisher_lock(store, prefix, release_sha256, publisher_lock_interval):
         return _publish_current(crypto, store, public, envelope_path, envelope, release,
                                 base, identity, trust, prefix, ttl, refresh, previous_channel_time,
-                                expected_current, reuse_current, withdrawals, catalogs, retire_os_sets,
-                                channel)
+                                expected_current, reuse_current, withdrawals, catalogs, retire_os_sets)
 
 
 def _publish_current(crypto, store, public, envelope_path, envelope, release, base,
                      identity, trust, prefix, ttl, refresh, previous_channel_time, expected_current,
-                     reuse_current, withdrawals, catalogs, retire_os_sets, channel):
+                     reuse_current, withdrawals, catalogs, retire_os_sets):
     release_key = _key(prefix, base + '/release.p7m')
     reference = dict(id=release['release_id'], path=base + '/release.p7m', **_digest(envelope))
-    channel_key = pointer_key(prefix, channel)
+    channel_key = _key(prefix, 'current.p7m')
     old_envelope, old_headers = _optional_read(store, channel_key)
     now, previous = int(time.time()), None
     if previous_channel_time is not None and (type(previous_channel_time) is not int or
@@ -243,7 +221,7 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
         content = crypto.verify_cms(old_envelope, trust, now=previous_channel_time)
         # A publisher can refresh an expired pointer; clients still check current time.
         raw = loads_json(content)
-        previous = parse_channel(content, channel, now=raw.get('issued_at') if isinstance(raw, dict) else None)
+        previous = parse_channel(content, CHANNEL, now=raw.get('issued_at') if isinstance(raw, dict) else None)
         if previous['issued_at'] > now:
             raise SDKError('existing channel is from the future; check the publisher clock')
         if previous_channel_time is not None and previous_channel_time < previous['issued_at']:
@@ -278,7 +256,7 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
             raise SDKError('current channel and authenticated release identities differ')
         old_base = old['path'].rsplit('/', 1)[0]
         def read_previous_index(artifact):
-            key = _key(prefix, artifact_key(artifact, old_base, channel))
+            key = _key(prefix, artifact_key(artifact, old_base))
             return public.read(key, MAX_ENVELOPE)[0]
         inherited = _withdrawal_history(previous_release, read_previous_index, index_cache)
     def read_local_index(artifact):
@@ -316,7 +294,7 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
     for artifact in sorted(release['artifacts'], key=lambda item: item['kind'] == 'package-index'):
         if artifact['id'] in withdrawn_ids:
             continue
-        key = _key(prefix, artifact_key(artifact, base, channel))
+        key = _key(prefix, artifact_key(artifact, base))
         keep.add(key)
         path = _local_if_present(envelope_path.parent, artifact['path'])
         if path is None:
@@ -342,17 +320,17 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
         raise SDKError('publisher clock moved behind the existing channel')
     if previous and previous['release'] == reference and previous['expires_at'] > now and not refresh:
         public.verify(channel_key, **_digest(old_envelope))
-        _clean_current(store, prefix, keep, channel)
+        _clean_current(store, prefix, keep)
         return previous
     if stale_current:
         # Payload verification can outlive the pointer. A retry with an old
         # snapshot must never turn into an unguarded expiry refresh.
         raise SDKError(f'current changed: expected {expected_current}, found {current_digest}; '
                        'current expired during retry; read current before refreshing')
-    pointer = dict(schema=CHANNEL_SCHEMA, channel=channel,
+    pointer = dict(schema=CHANNEL_SCHEMA, channel=CHANNEL,
                    issued_at=now, expires_at=now + ttl, release=reference)
     data = json_bytes(pointer)
-    parse_channel(data, channel)
+    parse_channel(data, CHANNEL)
     signed = crypto.sign_cms(data, identity, trust)
     try:
         store.put(channel_key, signed, **_digest(signed), etag=old_headers.get('etag'),
@@ -362,7 +340,7 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
             raise SDKError('channel changed during publication; inspect it and retry explicitly') from exc
         raise
     public.verify(channel_key, **_digest(signed))
-    _clean_current(store, prefix, keep, channel)
+    _clean_current(store, prefix, keep)
     return pointer
 
 
@@ -555,12 +533,9 @@ def _older_than(path, seconds):
 
 @contextmanager
 def release_snapshot(crypto, public, trust, directory, *, prefix='', repositories=(), cache=None,
-                     require_all=True, channel=CHANNEL):
-    """Hold authenticated metadata in an owned private directory until exit.
-
-    The snapshot keeps the channel pointer as current.p7m for every channel.
-    """
-    channel_bytes, _ = public.read(pointer_key(prefix, channel), MAX_ENVELOPE,
+                     require_all=True):
+    """Hold authenticated metadata in an owned private directory until exit."""
+    channel_bytes, _ = public.read(_key(prefix, 'current.p7m'), MAX_ENVELOPE,
                                   headers={'cache-control': 'no-cache'})
     for attempt in range(2):
         with tempfile.TemporaryDirectory(prefix='.release-metadata-', dir=directory) as work:
@@ -569,12 +544,12 @@ def release_snapshot(crypto, public, trust, directory, *, prefix='', repositorie
             try:
                 release = _fetch_snapshot(crypto, public, trust, snapshot, prefix,
                                           repositories, channel_bytes, cache,
-                                          require_all=require_all, channel=channel)
+                                          require_all=require_all)
             except HTTPStatusError as exc:
                 # Public S3 readers without ListBucket receive 403 for removed keys.
                 if exc.status not in (403, 404) or attempt:
                     raise
-                newer, _ = public.read(pointer_key(prefix, channel), MAX_ENVELOPE,
+                newer, _ = public.read(_key(prefix, 'current.p7m'), MAX_ENVELOPE,
                                       headers={'cache-control': 'no-cache'})
                 if newer == channel_bytes:
                     raise
@@ -584,21 +559,21 @@ def release_snapshot(crypto, public, trust, directory, *, prefix='', repositorie
             return
 
 
-def fetch_release(crypto, public, trust, output, *, prefix='', repositories=(), cache=None, channel=CHANNEL):
+def fetch_release(crypto, public, trust, output, *, prefix='', repositories=(), cache=None):
     """Export one authenticated snapshot without replacing a destination entry."""
     output = Path(output).absolute()
     if output.exists() or output.is_symlink():
         raise SDKError('metadata destination already exists; select a new snapshot directory')
     with release_snapshot(crypto, public, trust, output.parent, prefix=prefix,
-                          repositories=repositories, cache=cache, channel=channel) as (release, snapshot):
+                          repositories=repositories, cache=cache) as (release, snapshot):
         publish_directory_noreplace(snapshot, output)
         return release
 
 
 def _fetch_snapshot(crypto, public, trust, snapshot, prefix, repositories, channel_bytes, cache=None,
-                    *, require_all=True, channel=CHANNEL):
+                    *, require_all=True):
     content = crypto.verify_cms(channel_bytes, trust)
-    pointer = parse_channel(content, channel)
+    pointer = parse_channel(content, CHANNEL)
     reference = pointer['release']
 
     def fetch_envelope():
@@ -683,18 +658,18 @@ def _artifact_destination(output):
         yield output, parent, directory, info
 
 
-def fetch_artifact(crypto, public, trust, output, artifact_id, *, prefix='', channel=CHANNEL):
+def fetch_artifact(crypto, public, trust, output, artifact_id, *, prefix=''):
     """Download one artifact from authenticated current and atomically replace output."""
     _pattern(artifact_id, _SLUG, 'artifact id')
     # Metadata uses a private temporary directory.
-    with release_snapshot(crypto, public, trust, None, prefix=prefix, channel=channel) as (release, snapshot):
+    with release_snapshot(crypto, public, trust, None, prefix=prefix) as (release, snapshot):
         selected = [item for item in release['artifacts'] if item['id'] == artifact_id]
         if len(selected) != 1:
             raise SDKError('artifact id is absent or ambiguous in current')
         artifact = selected[0]
-        current = parse_channel(crypto.verify_cms((snapshot / 'current.p7m').read_bytes(), trust), channel)
+        current = parse_channel(crypto.verify_cms((snapshot / 'current.p7m').read_bytes(), trust), CHANNEL)
         base = current['release']['path'].removesuffix('/release.p7m')
-        return _download_artifact(public, artifact, _key(prefix, artifact_key(artifact, base, channel)), output)
+        return _download_artifact(public, artifact, _key(prefix, artifact_key(artifact, base)), output)
 
 
 def _reuse_index(release, snapshot):
@@ -703,14 +678,14 @@ def _reuse_index(release, snapshot):
     return index
 
 
-def fetch_reused_package(crypto, public, trust, snapshot, reuse_key, output, *, prefix='', channel=CHANNEL):
+def fetch_reused_package(crypto, public, trust, snapshot, reuse_key, output, *, prefix=''):
     """Download the available target archive that a signed catalog records for
     a Ports reuse key; None when no catalog of the snapshot records the key.
 
     SNAPSHOT is a `fetch` result; its signed release is verified again here."""
     _pattern(reuse_key, _SHA256, 'reuse key')
     snapshot = Path(snapshot)
-    pointer = parse_channel(crypto.verify_cms(read_bytes(snapshot / 'current.p7m'), trust), channel)
+    pointer = parse_channel(crypto.verify_cms(read_bytes(snapshot / 'current.p7m'), trust), CHANNEL)
     envelope = read_bytes(snapshot / 'release.p7m')
     _check(envelope, pointer['release'])
     release = parse_release(crypto.verify_cms(envelope, trust))
@@ -720,7 +695,7 @@ def fetch_reused_package(crypto, public, trust, snapshot, reuse_key, output, *, 
     if found is None:
         return None
     artifact = next(item for item in release['artifacts'] if item['id'] == found['artifact'])
-    _download_artifact(public, artifact, _key(prefix, artifact_key(artifact, None, channel)), output)
+    _download_artifact(public, artifact, _key(prefix, artifact_key(artifact, None)), output)
     return dict(pkgname=found['pkgname'], sha256=artifact['sha256'])
 
 
@@ -765,14 +740,14 @@ def _download_artifact(public, artifact, key, output):
         return artifact
 
 
-def fetch_os_update(crypto, public, trust, output, profile, after, target, *, prefix='', channel=CHANNEL):
+def fetch_os_update(crypto, public, trust, output, profile, after, target, *, prefix=''):
     """Stage all OS set roles from one authenticated generation without activation."""
     _pattern(profile, _SLUG, 'OS update profile')
     if type(after) is not int or not 0 <= after <= os_update.MAX_GENERATION:
         raise SDKError('OS update --after must be a nonnegative 63-bit integer')
     name = os_update.PREFIX + profile
     with release_snapshot(crypto, public, trust, None, prefix=prefix,
-                          repositories=None, channel=channel) as (release, snapshot):
+                          repositories=None) as (release, snapshot):
         artifacts = {a['id']: a for a in release['artifacts']}
         record = artifacts.get(name)
         if record is None or record['target'] != target:
@@ -780,7 +755,7 @@ def fetch_os_update(crypto, public, trust, output, profile, after, target, *, pr
         os_update.descriptor_generation(record)
         # OS sets have versioned payload paths independent of the metadata directory.
         data = io.BytesIO()
-        public.verify(_key(prefix, artifact_key(record, '', channel)), record['size'], record['sha256'], sink=data)
+        public.verify(_key(prefix, artifact_key(record, '')), record['size'], record['sha256'], sink=data)
         raw = data.getvalue()
         descriptor = os_update.read_descriptor(raw, record, artifacts)
         if descriptor['generation'] <= after:
@@ -793,8 +768,7 @@ def fetch_os_update(crypto, public, trust, output, profile, after, target, *, pr
                 for role, member in descriptor['sets'].items():
                     item = artifacts[member]
                     with (staged / (role + '.tar.xz')).open('xb') as stream:
-                        public.verify(_key(prefix, artifact_key(item, '', channel)), item['size'], item['sha256'],
-                                      sink=stream)
+                        public.verify(_key(prefix, artifact_key(item, '')), item['size'], item['sha256'], sink=stream)
                         stream.flush()
                         os.fsync(stream.fileno())
                 write_new(staged / 'update.json', raw)

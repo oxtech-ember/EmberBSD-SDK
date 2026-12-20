@@ -7,7 +7,6 @@ import os
 import platform
 from pathlib import Path, PurePosixPath
 import posixpath
-import re
 import subprocess
 import tarfile
 import tempfile
@@ -22,17 +21,11 @@ from . import package_relocation, prefix_lock
 from .release_signing import read_bytes
 
 PORTABLE_PREFIX = package_relocation.INDEPENDENT
-_TRUNK_RELEASE = re.compile(r'[0-9]+\.99\.[0-9]+')
 
 
 def native_abi(release):
-    """ABI label of a running NetBSD release.
-
-    A stable release uses netbsd-<major>. NetBSD trunk reports <major>.99.<N>
-    and changes ABI between N values, so its label keeps the exact version.
-    """
-    trunk = _TRUNK_RELEASE.match(release)
-    return 'netbsd-' + (trunk.group(0) if trunk else release.split('.', 1)[0])
+    """ABI label of a running NetBSD release: netbsd-<major>, also for trunk."""
+    return 'netbsd-' + release.split('.', 1)[0]
 
 
 def _native_target(config):
@@ -42,7 +35,7 @@ def _native_target(config):
     release = platform.release()
     # pkg_tools os_version stays on the package ABI (11.0) while uname -r
     # can be a later kernel in the same major release (11.1). The ABI field
-    # still has to be netbsd-<major>, or the exact trunk version for 11.99.N.
+    # still has to be netbsd-<major>.
     if (platform.system() != 'NetBSD' or _arch(native_cpu()) != _arch(target['arch']) or
             len(definitions) != 1 or target['triplet'] != definitions[0]['triplet'] or
             str(config.get('os_version', '')).split('.', 1)[0] != release.split('.', 1)[0] or

@@ -423,30 +423,6 @@ class PackagePublishTests(BinaryReleaseFixture):
         self.assertEqual(run()[0]['roots'], [])
         self.assertEqual(self.public.read('current.p7m', 1024 * 1024)[0], committed)
 
-    def test_follow_extends_a_named_channel_and_leaves_current_unchanged(self):
-        _, archive, workdir = self.prepare_addition()
-        publish_release(self.crypto, self.store, self.public, self.work / 'baseline/release.p7m',
-                        self.leaf, self.ca.certificate, channel='trunk')
-        state = self.work / 'follow-state'
-        state.mkdir()
-        (state / 'packages').write_text('net/new new-1.0\n')
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        (state / 'packaged').write_text('net/new new-1.0 ' + digest + '\n')
-        archive_dir = self.work / 'follow-packages'
-        archive_dir.mkdir()
-        (archive_dir / 'new-1.0.tgz').write_bytes(archive.read_bytes())
-        current = self.public.read('current.p7m', 1024 * 1024)[0]
-        trunk = self.public.read('trunk.p7m', 1024 * 1024)[0]
-        event, = follow_completions(self.crypto, self.store, self.public, self.spec, self.ports,
-            workdir, self.leaf, self.ca.certificate, state, archive_dir, interval=1, channel='trunk')
-        self.assertEqual(event['roots'], ['net/new'])
-        self.assertEqual(self.public.read('current.p7m', 1024 * 1024)[0], current)
-        self.assertNotEqual(self.public.read('trunk.p7m', 1024 * 1024)[0], trunk)
-        self.assertTrue(any(key.startswith('/bucket/trunk/target/') and key.endswith('new-1.0.tgz')
-                            for key in self.server.objects))
-        self.assertFalse(any(key.startswith('/bucket/current/') and key.endswith('new-1.0.tgz')
-                             for key in self.server.objects))
-
     def test_follow_waits_for_a_concurrent_publisher_before_the_final_batch(self):
         _, archive, workdir = self.prepare_addition()
         state = self.work / 'completed'
@@ -532,7 +508,7 @@ class PackagePublishTests(BinaryReleaseFixture):
         shutil.copyfile(archive, packages / 'new-1.0.tgz')
         batches = []
 
-        def publish_batch(*_args, **_kwargs):
+        def publish_batch(*_args):
             batches.append(True)
             if len(batches) == 1:
                 with (state / 'packaged').open('a') as output:

@@ -813,7 +813,7 @@ class QemuFirmwareInspectionTests(unittest.TestCase):
 class ExactPrefixInspectionTests(unittest.TestCase):
     """The exact-prefix checks read plain tar files, so they need no pkg_tools."""
 
-    HOST = dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+    HOST = dict(os='NetBSD', arch='amd64', abi='netbsd-11', runtime='libc++')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -932,8 +932,8 @@ class ExactPrefixInspectionTests(unittest.TestCase):
 
     def test_build_info_needs_one_os_version_that_gives_the_host_abi(self):
         base = 'PKGPATH=devel/tool\nOPSYS=NetBSD\nMACHINE_ARCH=x86_64\nLOCALBASE=/usr/pkg\n'
-        for label, info in (('missing', base), ('older release', base + 'OS_VERSION=11.0\n'),
-                            ('other trunk', base + 'OS_VERSION=11.99.12\n'),
+        for label, info in (('missing', base), ('older release', base + 'OS_VERSION=10.1\n'),
+                            ('other major', base + 'OS_VERSION=12.0\n'),
                             ('duplicate', base + 'OS_VERSION=11.99.11\nOS_VERSION=11.99.11\n'),
                             ('conflict', base + 'OS_VERSION=11.99.11\nOS_VERSION=11.0\n')):
             with self.subTest(label), self.assertRaisesRegex(SDKError, 'OS_VERSION'):
@@ -1011,7 +1011,7 @@ class ExactPrefixCatalogTests(unittest.TestCase):
         catalog.summary_conflicts(self.summary(None), {'tool0-1.0'})
 
     def release(self, os_name='NetBSD'):
-        host = dict(os=os_name, arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+        host = dict(os=os_name, arch='amd64', abi='netbsd-11', runtime='libc++')
         return host, dict(artifacts=[dict(id='summary', kind='package-index', host=host, target=None)])
 
     def test_the_catalog_key_is_optional_and_checked(self):
@@ -1040,7 +1040,7 @@ class ExactPrefixCatalogTests(unittest.TestCase):
 class ExactPrefixTests(BinaryReleaseFixture):
     """A NetBSD ELF host package is built for one prefix and says so."""
 
-    HOST = dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+    HOST = dict(os='NetBSD', arch='amd64', abi='netbsd-11', runtime='libc++')
 
     def exact(self, *, prefix='/usr/pkg', localbase='/usr/pkg', marker='', payload=b'fixture data\n',
               name='devel/generator', declared='/usr/pkg', os_version='11.99.11', extra=''):
@@ -1069,8 +1069,8 @@ class ExactPrefixTests(BinaryReleaseFixture):
         self.assertEqual(host['exact_prefix'], '/usr/pkg')
 
     def test_requires_the_os_version_of_the_host_abi(self):
-        for label, kwargs, message in (('older release', dict(os_version='11.0'), 'OS_VERSION'),
-                                       ('other trunk', dict(os_version='11.99.12'), 'OS_VERSION'),
+        for label, kwargs, message in (('older release', dict(os_version='10.1'), 'OS_VERSION'),
+                                       ('other major', dict(os_version='12.0'), 'OS_VERSION'),
                                        ('duplicate LOCALBASE', dict(extra='LOCALBASE=/usr/pkg\n'), 'LOCALBASE')):
             with self.subTest(label), patch.object(self.crypto, 'sign_package') as sign:
                 self.spec['repositories'].clear()

@@ -74,9 +74,9 @@ class HostIdentityTests(unittest.TestCase):
                 with self.assertRaises(SDKError):
                     sdk_client.validate_config(host_config)
 
-    def test_native_abi_label_pins_the_trunk_version(self):
+    def test_native_abi_label_is_the_major_release_also_on_trunk(self):
         for release, label in (('11.0', 'netbsd-11'), ('11.1', 'netbsd-11'), ('11.0_RC1', 'netbsd-11'),
-                               ('11.99.11', 'netbsd-11.99.11'), ('12.99.3_x', 'netbsd-12.99.3')):
+                               ('11.99.11', 'netbsd-11'), ('12.99.3_x', 'netbsd-12')):
             with self.subTest(release=release):
                 self.assertEqual(package_install.native_abi(release), label)
 
@@ -85,9 +85,9 @@ class HostIdentityTests(unittest.TestCase):
             target = dict(arch='aarch64', triplet='aarch64--netbsd', abi=label, runtime='libc++')
             return dict(prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb', target=target,
                         install_mode='native', os_version=version)
-        for release, accepted, rejected in (('11.99.11', 'netbsd-11.99.11', 'netbsd-11'),
-                                            ('11.1', 'netbsd-11', 'netbsd-11.99.11'),
-                                            ('11.99.12', 'netbsd-11.99.12', 'netbsd-11.99.11')):
+        for release, accepted, rejected in (('11.99.11', 'netbsd-11', 'netbsd-11.99.11'),
+                                            ('11.2', 'netbsd-11', 'netbsd-12'),
+                                            ('12.99.1', 'netbsd-12', 'netbsd-11')):
             with self.subTest(release=release), \
                  patch('emberbsd_sdk.package_install.platform.release', return_value=release):
                 package_install.install_paths(config(accepted, release))
@@ -96,8 +96,8 @@ class HostIdentityTests(unittest.TestCase):
 
     def test_exact_prefix_repository_must_match_the_running_abi_label(self):
         self.run.return_value.stdout = b'amd64\n'
-        for release, accepted, rejected in (('11.99.11', 'netbsd-11.99.11', 'netbsd-11'),
-                                            ('11.1', 'netbsd-11', 'netbsd-11.99.11')):
+        for release, accepted, rejected in (('11.99.11', 'netbsd-11', 'netbsd-11.99.11'),
+                                            ('11.2', 'netbsd-11', 'netbsd-12')):
             def repository(label):
                 host = dict(os='NetBSD', arch='amd64', abi=label, runtime='libc++')
                 return dict(prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb', host=host)
@@ -120,7 +120,7 @@ class HostIdentityTests(unittest.TestCase):
                 sdk_client.require_exact_repository(catalog, dict(host=host))
 
     def test_the_plan_and_the_index_refuse_an_exact_catalog_for_another_prefix(self):
-        host = dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++')
+        host = dict(os='NetBSD', arch='amd64', abi='netbsd-11', runtime='libc++')
         catalogs = [dict(repository='netbsd-amd64-host', exact_prefix='/usr/pkg', packages=[], sets={})]
         config = dict(repositories={'netbsd-amd64-host': dict(prefix='/opt/pkg', pkgdb='/opt/pkg/pkgdb', host=host)})
         release = dict(artifacts=[])

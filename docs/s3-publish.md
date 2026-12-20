@@ -45,45 +45,6 @@ The manifest keeps producer paths for local files; `artifact_key()` maps payload
 above. Repository IDs in metadata remain those selected by the producer.
 
 
-## Channels
-
-A channel is one signed pointer `NAME.p7m` with its objects below `NAME/`.
-The default channel is `current`. Its keys are `current.p7m` and `current/`.
-`--channel NAME` selects another channel with the same signer and bucket.
-The pointer records the channel name. A client refuses a pointer of another channel.
-
-The name has lowercase letters, digits, `.`, `_` and `-`.
-`host`, `metadata` and `target` are reserved.
-
-Target object paths contain the CPU architecture, not the ABI.
-Two ABIs of one architecture therefore cannot share a channel.
-The publisher refuses them with `multiple artifacts have the same current path`.
-
-Select the channel from the target ABI:
-
-| Target ABI | Channel | Publisher option | SDK client | Base `ember-update` |
-|---|---|---|---|---|
-| `netbsd-11.0` | `current` | none | none | default |
-| `netbsd-11.99.11` (trunk) | `trunk` | `--channel trunk` | `"channel": "trunk"` | `ember_update_channel=trunk` in `rc.conf` |
-
-One machine takes its OS sets and packages from the same channel with `ember-update`.
-The `trunk` channel is temporary. When the `netbsd-11.0` packages retire,
-publish trunk in the `current` channel and remove `trunk`.
-
-Create a new channel with `binary-catalog.py compose` without `--current`.
-Publish that release with `s3-release.py publish --channel NAME --expected-current absent`.
-After that, `publish-additions.py --channel NAME` adds packages.
-
-Publication deletes only obsolete objects of its own channel.
-The `current` channel owns all of `current/`.
-A named channel owns `NAME/host/`, `NAME/metadata/` and `NAME/target/`.
-All channels of one prefix share the publisher lock.
-
-A channel expires after its lifetime, seven days by default. Publish or refresh each channel.
-
-`--prefix` is a key namespace for a separate repository, with its own channels.
-Source builds of the SDK client still search reuse archives in the `current` channel.
-
 ## Publish
 
 Provide credentials only to the publishing process, outside Git:

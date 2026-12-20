@@ -35,7 +35,7 @@ class PackingListPrefixTests(unittest.TestCase):
 
     def inspect(self, contents):
         config = dict(prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb',
-                      host=dict(os='NetBSD', arch='amd64', abi='netbsd-11.99.11', runtime='libc++'))
+                      host=dict(os='NetBSD', arch='amd64', abi='netbsd-11', runtime='libc++'))
         return inspect_install_paths(self.build(contents), config)
 
     def test_a_package_for_the_configured_prefix_passes(self):

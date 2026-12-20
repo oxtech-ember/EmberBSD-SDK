@@ -12,7 +12,7 @@ import tempfile
 
 from . import application_toolchain, inventory, jsonio, prefix_lock, publication, sysroot_package, sysroot_transfer
 from .errors import SDKError
-from .release_delivery import CHANNEL, _key, artifact_key
+from .release_delivery import _key, artifact_key
 from .release_s3 import HTTPStatusError
 from .paths import relative_inside
 from .package_cache import check_space, directory_lock
@@ -224,8 +224,7 @@ def apply(plan, config, installer, cache, store, release_digest):
     item = selected['artifact']
     check_space(old.parent, plan['unpacked_size'])
     try:
-        key = artifact_key(item, '', config.get('channel', CHANNEL))
-        archive = cache.fetch(store, _key(config.get('url_prefix', ''), key), item)
+        archive = cache.fetch(store, _key(config.get('url_prefix', ''), artifact_key(item, '')), item)
     except HTTPStatusError as exc:
         if exc.status not in (403, 404):
             raise

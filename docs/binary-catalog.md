@@ -77,7 +77,7 @@ packages are built for:
 ```json
 {
   "id": "netbsd-amd64-host",
-  "host": {"os": "NetBSD", "arch": "amd64", "abi": "netbsd-11.99.11", "runtime": "libc++"},
+  "host": {"os": "NetBSD", "arch": "amd64", "abi": "netbsd-11", "runtime": "libc++"},
   "target": null,
   "exact_prefix": "/usr/pkg",
   "graph": "/work/native-runtime-graph.json",
@@ -95,10 +95,8 @@ these checks. A package that fails one of them is not signed:
   only, as `pkg_install` does. A tab, a trailing space, a second prefix or a
   Unicode line separator in a `@cwd` line is an error.
 - `+BUILD_INFO` is present once. It has one `LOCALBASE` equal to the prefix
-  and one `OS_VERSION` whose label (`netbsd-<major>`, or the exact trunk
-  version) equals `host.abi`. A missing, repeated or different line is an
-  error. Without this check a package from another trunk build could be
-  signed under the label of the host.
+  and one `OS_VERSION` whose label `netbsd-<major>` equals `host.abi`. A
+  missing, repeated or different line is an error.
 - The packing list has no relocation or deferred-hook declaration.
 - The first 64 bytes of each regular file are read. An ELF header must have
   the host CPU, the host class (64 bit for `amd64`), little-endian byte order
@@ -154,8 +152,8 @@ package was built for. Prefix-independent packages keep their stricter rule:
 hooks need the deferred-hook declaration. `exact_prefix` does not apply to
 target repositories or other host systems.
 
-The host label follows the rule for a native target: `netbsd-<major>` on a
-release and the exact version, for example `netbsd-11.99.11`, on trunk.
+The host label follows the rule for a native target: `netbsd-<major>`, also
+on trunk.
 The configured `host` must equal the signed one. The repository `id` must not
 be the target repository `id` for the same CPU, for example `netbsd-amd64`.
 Use `netbsd-amd64-host`. The

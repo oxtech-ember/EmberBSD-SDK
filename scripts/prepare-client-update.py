@@ -87,7 +87,7 @@ def prepare_directory(args, output):
         raise SDKError('use a numeric client version with dots')
     crypto = ReleaseCrypto(load_host_prefix(args.host_prefix, required_roles=('openssl',)))
     channel = (args.snapshot / 'current.p7m').read_bytes()
-    pointer = parse_channel(crypto.verify_cms(channel, args.trust_root), args.channel)
+    pointer = parse_channel(crypto.verify_cms(channel, args.trust_root), CHANNEL)
     envelope = (args.snapshot / 'release.p7m').read_bytes()
     _check(envelope, pointer['release'])
     draft = parse_release(crypto.verify_cms(envelope, args.trust_root))
@@ -149,7 +149,6 @@ def main():
     parser.add_argument('--snapshot', type=Path, required=True, help='full signed s3-release.py fetch directory')
     parser.add_argument('--archive', type=Path, required=True, help='matching unmodified Darwin bootstrap archive')
     parser.add_argument('--version', required=True)
-    parser.add_argument('--channel', default=CHANNEL, help='signed channel of the snapshot (default: current)')
     parser.add_argument('--output', type=Path, required=True, help='new sparse release directory')
     parser.add_argument('--forbid-prefix', action='append', default=[], required=True)
     try:
