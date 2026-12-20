@@ -236,6 +236,9 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
         else:
             # Match the top-level OS release rule. Distribution has already
             # installed this DESTDIR. A second install can replace the runtime.
+            # Media consume etc/mtree before the set archives exist. Refresh
+            # those lists after the LLVM import, then check the installed tree.
+            check_sets.insert(-1, 'makesetfiles')
             commands = [base + ['tools', 'distribution'], check_sets,
                         [make, '-C', paths['os'] + '/etc', '-j' + jobs,
                          'DISTRIBUTION_DONE=1', overlay, 'release'],

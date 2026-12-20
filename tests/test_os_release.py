@@ -434,7 +434,7 @@ elif target == 'iso-image':
 else:
     raise SystemExit('unexpected fixture make target: '+target)
 with (output/'observed-argv.jsonl').open('a') as handle:
-    handle.write(json.dumps([target])+'\\\\n')
+    handle.write(json.dumps(args)+'\\\\n')
 """)
     wrapper.write_text('#!/bin/sh\\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(checkscript)) + ' "$@"\\n')
     wrapper.chmod(0o755)
@@ -821,6 +821,8 @@ class BuilderReleaseTests(TemporaryCase):
         observed = [json.loads(line) for line in (output / 'observed-argv.jsonl').read_text().splitlines()]
         self.assertEqual([row[-1] for row in observed],
                          ['distribution', 'checkflist', 'release', 'install_image', 'iso-image'])
+        self.assertIn('makesetfiles', observed[1][:-1])
+        self.assertIn('DISTRIBUTION_DONE=1', observed[2])
         manifest = kit.prepare(output, self.root / 'common-runtime-amd64-kit', 'amd64',
                                os_source=Path(builder.paths['os']))
         self.assertEqual(manifest['schema'], 'emberbsd.amd64.release.v4')

@@ -611,6 +611,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
         self.assertEqual(commands[2][:3],
                          ['/sdk/tools/bin/nbmake-amd64', '-C', '/sdk/os/etc'])
         self.assertEqual(commands[2][3:5], ['-j2', 'DISTRIBUTION_DONE=1'])
+        self.assertEqual(commands[1][-2:], ['makesetfiles', 'checkflist'])
         self.assertNotIn('DISTRIBUTION_DONE=1', commands[0])
         self.assertFalse(any('EMBER_SETS_SOURCE=' in word for word in commands[0]))
         for command in commands[1:3]:
