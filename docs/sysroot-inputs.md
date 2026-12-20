@@ -50,8 +50,10 @@ The script selects the shared sources of the OS build itself. It makes the
 the make flags of the build. The plan names each `EMBER_*_SOURCE` that the OS
 directories need, each source in the OS `release.select` list and libedit,
 which the builders read in all builds. An OS without `release.select` in
-`ember/shared-sources.json` is refused. The common
-Ports producers prepare the missing sources in `SDK/obj/prepared-sources` from
+`ember/shared-sources.json` is refused. The builder prepares the common export once. It runs independent source
+producers in parallel within the selected job budget. A retry selects
+only the missing or changed trees.
+The common Ports producers prepare the missing sources in `SDK/obj/prepared-sources` from
 the distfiles of `--distdir`. A source with the same input key is used again.
 The producers do not download archives; they name a missing archive.
 Fetch it into `--distdir` with the recipe's ordinary `bmake fetch` and the

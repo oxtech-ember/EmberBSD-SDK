@@ -537,6 +537,39 @@ class BuilderSourcesTests(ProfileFixture):
                 'sdk-source': str(self.sdk), 'host-prefix': self.native.bundle_root, 'target': 'aarch64',
                 'llvm-source': str(self.llvm), 'distdir': str(self.root / 'distfiles'), 'jobs': 2} | changes
 
+    def test_builder_runs_sources_together_after_one_export(self):
+        import threading
+        readers = threading.Barrier(2, timeout=15)
+        original = profile_build.run_node
+        prepared = []
+        counts = []
+        active = 0
+        lock = threading.Lock()
+
+        def run(work, node, key, config):
+            nonlocal active
+            if node == 'ports:pkgsrc-export':
+                original(work, node, key, config)
+                prepared.append(node)
+                return
+            self.assertEqual(prepared, ['ports:pkgsrc-export'])
+            with lock:
+                active += 1
+                counts.append(active)
+                first_pair = len(counts) <= 2
+            try:
+                if first_pair:
+                    readers.wait()
+                return original(work, node, key, config)
+            finally:
+                with lock:
+                    active -= 1
+
+        with mock.patch.object(profile_build, 'run_node', run):
+            self.select(self.options(jobs=2))
+        self.assertEqual(len(counts), 3)
+        self.assertEqual(max(counts), 2)
+
     def select(self, options):
         log = self.log
 

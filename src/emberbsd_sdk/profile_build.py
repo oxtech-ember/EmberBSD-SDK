@@ -11,6 +11,7 @@ succeeds. Every edge in the generated file is pending according to the
 planner, even if an old record has the same key and its artifact is missing.
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
 import json
@@ -125,8 +126,8 @@ def _source_path(work, config, variable):
     return selected or _record(work, 'source:' + variable)['outputs'][variable]
 
 
-def prepare_sources(plan, work, config):
-    """Prepare the source and export nodes of PLAN in order, without Ninja.
+def prepare_sources(plan, work, config, jobs):
+    """Prepare the shared export once, then the independent source trees.
 
     PLAN comes from build_profile.source_plan. A node whose record has its
     input key is ready and does not run again. CONFIG selects the shared
@@ -139,11 +140,36 @@ def prepare_sources(plan, work, config):
         except BlockingIOError as exc:
             raise SDKError(f'another build uses {work}') from exc
         write_json(work / PLAN_FILE, plan, exclusive=False)
+
+        def prepare(node):
+            run_node(work, node['id'], node['input_key'] or 'changed', config)
+
+        pending = []
         for node in plan['nodes']:
             _require(node['kind'] in ('source', 'export'), f'{node["id"]} is not a prepared source')
-            if node['decision']['action'] != 'ready':
-                _require(runnable(node) is None, f'{node["id"]}: {runnable(node)}')
-                run_node(work, node['id'], node['input_key'] or 'changed', config)
+            if node['decision']['action'] == 'ready':
+                continue
+            _require(runnable(node) is None, f'{node["id"]}: {runnable(node)}')
+            if node['kind'] == 'export':
+                prepare(node)
+            else:
+                _require(set(node['dependencies']) <= {'ports:pkgsrc-export'},
+                         f'{node["id"]} has a source dependency')
+                pending.append(node)
+        if len(pending) < 2 or jobs == 1:
+            for node in pending:
+                prepare(node)
+            return
+        # Each producer writes its own tree and result. Keep the lock until
+        # all active producers exit, including after the first failure.
+        with ThreadPoolExecutor(max_workers=min(len(pending), jobs)) as pool:
+            tasks = [pool.submit(prepare, node) for node in pending]
+            try:
+                for task in as_completed(tasks):
+                    task.result()
+            finally:
+                for task in tasks:
+                    task.cancel()
 
 
 # The prepared sources of build-sysroot.py and build-os-release.py, and the
@@ -187,12 +213,13 @@ def builder_sources(options, builder, **plan_options):
         flags += ['MKCXX=' + ('yes' if final else 'no'), 'MKLIBCXX=' + ('yes' if base_cxx else 'no')]
     selected = {'EMBER_LLVM_SOURCE': options['llvm-source']} if options.get('llvm-source') else {}
     work = Path(root, BUILDER_SOURCES)
+    jobs = resolve_jobs(options.get('jobs'))
     plan = build_profile.source_plan(
         os_root=options['os'], ports_root=options['ports'], sdk_root=options['sdk-source'],
         host_prefix=options['host-prefix'], host_compiler=options.get('host-compiler-family', 'clang'),
         target=options['target'], flags=flags, traversals=(*prepared_sources.TOOLS_TRAVERSALS, *traversals),
         read=('EMBER_LIBEDIT_SOURCE',), state=work, cache=Path(root, PLAN_CACHE), selected_sources=selected,
-        jobs=min(8, int(resolve_jobs(options.get('jobs')))), **plan_options)
+        jobs=min(8, jobs), **plan_options)
     pending = [node for node in plan['nodes'] if node['decision']['action'] != 'ready']
     # Refuse, before a producer runs, a source that the builder does not read
     # and a source that no common producer prepares.
@@ -218,7 +245,7 @@ def builder_sources(options, builder, **plan_options):
                   distfiles=options.get('distdir'), selected_sources=selected, workspace=root,
                   pkgsrc_export_root=export_root, source_pkgsrc=options.get('source-pkgsrc'))
     if pending:
-        prepare_sources(plan, work, config)
+        prepare_sources(plan, work, config, jobs)
     for node in plan['nodes']:
         if node['kind'] == 'source':
             variable = node['identity']['variable']
