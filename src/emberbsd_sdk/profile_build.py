@@ -136,30 +136,39 @@ def _source_path(work, config, variable, node):
     return path
 
 
+def prepare_shared_source(prefix, variable, key, produce):
+    """Return the immutable tree. PRODUCE must write a manifest in its root."""
+    output = build_profile.prepared_tree(prefix, variable, key)
+    _require(output is not None, 'a shared producer needs a complete input key')
+    if build_profile.prepared_ready(output):
+        return output
+    root = output.parent
+    root.mkdir(parents=True, exist_ok=True)
+    with process.ContextLocks([str(output)], str(root), wait=True):
+        if not build_profile.prepared_ready(output):
+            _require(not output.is_symlink(), f'unexpected prepared source link: {output}')
+            with tempfile.TemporaryDirectory(dir=root, prefix='.preparing-') as directory:
+                tree = Path(directory, 'source')
+                produce(tree)
+                _require(build_profile.prepared_stamp(tree), f'{variable}: producer wrote no manifest')
+                if output.exists():
+                    output.rename(Path(directory, 'incomplete'))
+                tree.rename(output)
+                write_json(output.with_suffix('.ready'), build_profile.prepared_stamp(output), exclusive=False)
+    return output
+
+
 def _publish_source(work, node, prefix, produce):
     """Prepare once per key. Never expose an incomplete source to another reader."""
     variable = node['identity']['variable']
-    output = build_profile.prepared_tree(prefix, variable, node['input_key'])
-    if output is None:
+    if node['input_key'] is None:
         output = Path(work, 'sources', variable + '-changed')
         if output.exists():
             shutil.rmtree(output)
         output.parent.mkdir(parents=True, exist_ok=True)
         produce(output)
     else:
-        root = output.parent
-        root.mkdir(parents=True, exist_ok=True)
-        with process.ContextLocks([str(output)], str(root), wait=True):
-            if not build_profile.prepared_ready(output):
-                _require(not output.is_symlink(), f'unexpected prepared source link: {output}')
-                with tempfile.TemporaryDirectory(dir=root, prefix='.preparing-') as directory:
-                    tree = Path(directory, 'source')
-                    produce(tree)
-                    _require(build_profile.prepared_stamp(tree), f'{variable}: producer wrote no manifest')
-                    if output.exists():
-                        output.rename(Path(directory, 'incomplete'))
-                    tree.rename(output)
-                    write_json(output.with_suffix('.ready'), build_profile.prepared_stamp(output), exclusive=False)
+        output = prepare_shared_source(prefix, variable, node['input_key'], produce)
     _write_record(work, node, {variable: str(output)})
 
 
@@ -469,7 +478,13 @@ def _target_version(source):
 def _compile_environment(builder, argv):
     """Cache only direct Clang object builds of the development distribution."""
     env = builder.environment
-    if (len(argv) < 2 or argv[1] != os.path.join(builder.paths['os'], 'build.sh') or
+    build_sh = len(argv) >= 2 and argv[1] == os.path.join(builder.paths['os'], 'build.sh')
+    # The distribution can continue directly with the wrapper from the libs stage.
+    distribution = (len(argv) >= 4 and argv[-1] == 'distribution' and
+                    argv[1:3] == ['-C', builder.paths['os']] and
+                    os.path.dirname(argv[0]) == os.path.join(builder.paths['tools'], 'bin') and
+                    os.path.basename(argv[0]).startswith('nbmake-'))
+    if (not (build_sh or distribution) or
             'CC_PRINT_HEADERS' in env or 'CC_PRINT_HEADERS_FILE' in env or
             builder.compiler_family() != 'clang'):
         return env

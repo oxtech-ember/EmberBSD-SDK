@@ -68,7 +68,7 @@ class CompileEnvironmentTests(unittest.TestCase):
     def test_only_development_object_commands_use_the_selected_cache(self):
         compiler = dict(version='1.2.3', triplet='aarch64--netbsd',
                         binaries={role: dict(sha256=role * 4) for role in ('cc', 'cxx')})
-        builder = SimpleNamespace(paths={'os': '/src'}, environment={}, native=object(),
+        builder = SimpleNamespace(paths={'os': '/src', 'tools': '/tools'}, environment={}, native=object(),
                                   compiler_family=lambda: 'clang', compiler_record=compiler)
         argv = ['sh', '/src/build.sh', 'distribution']
         cache = ('/host/bin/ccache', {'CCACHE_DIR': '/cache', 'CCACHE_NOHASHDIR': 'true'})
@@ -82,11 +82,16 @@ class CompileEnvironmentTests(unittest.TestCase):
             compiler['binaries']['cc']['sha256'] = 'changed'
             profile_build._compile_environment(builder, argv)
             self.assertNotEqual(original, select.call_args.kwargs['compiler_check'])
+            wrapper = ['/tools/bin/nbmake-evbarm', '-C', '/src', '-j6', 'distribution']
+            self.assertEqual(profile_build._compile_environment(builder, wrapper), env)
             select.reset_mock()
+            for other in (['/other/bin/nbmake-evbarm', *wrapper[1:]], [*wrapper[:-1], 'checkflist']):
+                self.assertIs(profile_build._compile_environment(builder, other), builder.environment)
             self.assertIs(profile_build._compile_environment(builder, ['python', 'prepare.py']), builder.environment)
             for key in ('CC_PRINT_HEADERS', 'CC_PRINT_HEADERS_FILE'):
                 builder.environment = {key: 'value'}
                 self.assertIs(profile_build._compile_environment(builder, argv), builder.environment)
+                self.assertIs(profile_build._compile_environment(builder, wrapper), builder.environment)
             select.assert_not_called()
             builder.environment = {}
             select.return_value = None
@@ -125,6 +130,24 @@ class SharedSourceTests(unittest.TestCase):
                 self.assertEqual(a.result(), b.result())
             self.assertEqual(len(calls), 1)
             self.assertTrue(build_profile.prepared_ready(tree))
+
+    def test_shared_llvm_inputs_reuse_only_the_selected_components(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+                os.environ, EMBERBSD_CACHE_ROOT=directory):
+            def extract(tree):
+                tree.mkdir()
+                (tree / 'llvm-source.json').write_text('{}')
+
+            def source(key, producer):
+                return profile_build.prepare_shared_source(
+                    directory, 'EMBER_LLVM_HOST_SOURCE', key, producer)
+
+            first = source('a' * 64, extract)
+            self.assertEqual(first, source('a' * 64, self.fail))
+            self.assertNotEqual(first, source('b' * 64, extract))
+            (first / 'llvm-source.json').unlink()
+            self.assertEqual(first, source('a' * 64, extract))
+            self.assertTrue(build_profile.prepared_ready(first))
 
     def test_incomplete_producer_does_not_publish(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
