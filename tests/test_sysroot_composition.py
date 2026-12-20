@@ -14,6 +14,7 @@ from test_llvm_runtime import LLVMRuntimeFixture
 from emberbsd_sdk import inventory, jsonio, llvm_runtime_install, sysroot_composition as composition
 from emberbsd_sdk import application_toolchain, sysroot_transfer
 from emberbsd_sdk.errors import SDKError
+from emberbsd_sdk.targets import target_definition
 
 
 class SysrootCompositionTests(LLVMRuntimeFixture):
@@ -104,7 +105,7 @@ class SysrootCompositionTests(LLVMRuntimeFixture):
     def build_receipt(self, **changes):
         record = dict(format='emberbsd-os-release-build', qualification='built-and-inspected',
             sources=dict(os=dict(commit=self.manifest['source_commit'])),
-            signature=dict(target=dict(machine='aarch64'),
+            signature=dict(target=target_definition('aarch64'),
                            runtime=self.manifest['build_profile']['sdk_receipt']['signature']['runtime']))
         record.update(changes)
         path = self.root / 'receipt.json'
@@ -132,8 +133,9 @@ class SysrootCompositionTests(LLVMRuntimeFixture):
         pins = {'base.tar.xz': '0' * 64, 'comp.tar.xz': inventory.sha256_file(self.kit / 'comp.tar.xz')}
         with self.assertRaisesRegex(SDKError, 'release set'):
             self.compose_build(self.build_receipt(), pins)
-        with self.assertRaisesRegex(SDKError, 'receipt of this target'):
-            self.compose_build(self.build_receipt(signature=dict(target=dict(machine='amd64'))))
+        for other in ('amd64', 'earmv7hf'):
+            with self.subTest(other=other), self.assertRaisesRegex(SDKError, 'receipt of this target'):
+                self.compose_build(self.build_receipt(signature=dict(target=target_definition(other))))
         (self.base / 'usr/pkg/llvm/include/c++/v1/vector').write_bytes(b'changed')
         with self.assertRaisesRegex(SDKError, 'installed inventory changed'):
             self.compose_build(self.build_receipt())

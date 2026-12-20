@@ -51,7 +51,7 @@ def build_inputs(sets, receipt, pins, target):
     try:
         if (record['format'] != 'emberbsd-os-release-build' or
                 record['qualification'] != 'built-and-inspected' or
-                record['signature']['target']['machine'] != target):
+                record['signature']['target'] != target_definition(target)):
             raise SDKError('select a completed OS build receipt of this target')
         revision = transfer._digest(record['sources']['os']['commit'], 40)
     except (KeyError, TypeError) as exc:
