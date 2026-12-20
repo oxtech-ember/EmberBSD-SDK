@@ -2,6 +2,7 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Check where release producers import the common base C++ runtime."""
 
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,11 +10,30 @@ from unittest.mock import patch
 from test_core import SDK_SOURCE
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.llvm_sysroot import LLVMCoordinator
-from emberbsd_sdk.os_release_builder import OSReleaseBuilder, producer_commands
+from emberbsd_sdk.os_release_builder import OSReleaseBuilder, compact_header_trace, producer_commands
 from emberbsd_sdk.sysroot_builder import SysrootBuilder
 
 
 class ReleaseRuntimeSequenceTests(unittest.TestCase):
+    def test_compact_trace_preserves_paths_and_later_appends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp, 'gettext-libtool/current/gnu-headers.trace')
+            trace.parent.mkdir(parents=True)
+            lines = b'/dest/usr/include/a.h\n/dest/usr/include/b.h\n'
+            trace.write_bytes(lines * 30000)
+            compact_header_trace(tmp)
+            self.assertEqual(trace.read_bytes(), lines)
+            with trace.open('ab') as stream:
+                stream.write(b'/dest/usr/include/c.h\n')
+            before = trace.stat()
+            compact_header_trace(tmp)
+            self.assertEqual(trace.stat().st_ino, before.st_ino)
+            self.assertEqual(trace.read_bytes(), lines + b'/dest/usr/include/c.h\n')
+            partial = lines * 30000 + b'/dest/usr/include/incomplete'
+            trace.write_bytes(partial)
+            compact_header_trace(tmp)
+            self.assertEqual(trace.read_bytes(), partial)
+
     def test_release_builder_releases_shared_export_lock_after_failure(self):
         from unittest import mock
         builder = OSReleaseBuilder.__new__(OSReleaseBuilder)

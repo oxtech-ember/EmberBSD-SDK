@@ -10,6 +10,9 @@ from test_core import TemporaryCase
 from test_builder import write, git, commit
 from emberbsd_sdk import llvm_stage_inputs as inputs
 from emberbsd_sdk.errors import SDKError
+from emberbsd_sdk.llvm_sysroot import LLVMCoordinator
+from emberbsd_sdk.sysroot_builder import SysrootBuilder
+from emberbsd_sdk.verification_receipts import RunReceipts
 
 M4 = b'#!/bin/sh\n# fixture m4 program\n'
 CONFIG = b'#!/bin/sh\n# fixture config program\n'
@@ -134,17 +137,17 @@ class StageInputTests(TemporaryCase):
         def record():
             return inputs.make_record(receipts, git, 'aarch64', link_base=True, runtime_root=self.root)
         write(self.root / 'bootstrap-work/clang-headers.json', '["usr/include/sys/first.h"]')
-        self.assertEqual(record()['unread_headers'], [])
+        self.assertEqual(record()['unread_files'], [])
         write(self.root / 'full-work/clang-headers.json', '["usr/include/sys/second.h"]')
         evidence = record()
         self.assertEqual(inputs.read_record(self.write_record(evidence)), evidence)
-        self.assertIn('sys/sys/unused.h', evidence['unread_headers'])
+        self.assertIn('sys/sys/unused.h', evidence['unread_files'])
         for name in ('first', 'second', 'direct'):
-            self.assertNotIn(f'sys/sys/{name}.h', evidence['unread_headers'])
+            self.assertNotIn(f'sys/sys/{name}.h', evidence['unread_files'])
         def changed():
             return inputs.selected_inputs_changed(git, str(self.os), evidence['os_commit'],
                 git(self.os, 'rev-parse', 'HEAD'), evidence['directories'], link_base=True,
-                unread_headers=evidence['unread_headers'])
+                unread_files=evidence['unread_files'])
         self.change('sys/sys/unused.h')
         self.assertFalse(changed())
         (self.os / 'sys/sys/unused.h').unlink()
@@ -153,6 +156,98 @@ class StageInputTests(TemporaryCase):
         self.change('sys/sys/unused.h', '/* base */')
         self.change('sys/sys/second.h')
         self.assertTrue(changed())
+
+    def test_matching_stage_reuses_only_proven_unread_sys_sys_headers(self):
+        for name in ('used', 'unused'):
+            write(self.os / f'sys/sys/{name}.h', '/* base */\n')
+        commit(self.os)
+        write(self.os / 'sys/kern/borrowed.c', 'int used;')
+        write(self.os / 'sys/kern/other.c', 'int unused;')
+        commit(self.os)
+        base = git(self.os, 'rev-parse', 'HEAD')
+        write(self.objects / 'lib/libc/gen/borrowed.d', f'borrowed.o: {self.os}/sys/kern/borrowed.c\n')
+        write(self.objects / 'lib/libc/gen/sys.d',
+              f'obj.o: {self.os}/sys/sys/used.h\n')
+        receipts = self.receipts()
+        for phase, goal in (('headers', 'bootstrap-llvm-headers'), ('base', 'bootstrap-llvm')):
+            receipts[phase].update(plan=[[goal]], outputs={})
+        write(self.root / 'bootstrap-work/clang-headers.json',
+              '["usr/include/sys/types.h"]')
+        write(self.root / 'full-work/clang-headers.json',
+              '["usr/include/sys/types.h"]')
+        record = inputs.make_record(receipts, git, 'aarch64', link_base=True,
+                                    runtime_root=str(self.root))
+        self.assertIn('sys/sys/unused.h', record['unread_files'])
+        self.assertNotIn('sys/sys/used.h', record['unread_files'])
+
+        stages = self.root / 'matching-stages'
+        write(stages / 'os-recorded' / inputs.RECORD, json.dumps(record))
+
+        class LinkBaseBuilder(SysrootBuilder):
+            LLVM_LINK_BASE = True
+
+        coordinator = LLVMCoordinator({'sdk': str(self.root),
+                                       'runtime-work': str(self.root / 'runtime'),
+                                       'target': 'aarch64'}, LinkBaseBuilder)
+        coordinator.stage_root = str(stages)
+        selected = type('Selected', (), {
+            'sources': {'os': {'path': str(self.os), 'commit': base}},
+            'llvm_source_record': receipts['base']['signature']['llvm_source'],
+            'compiler_record': receipts['base']['signature']['compiler'],
+            'libedit_record': None, 'paths': {'libedit-source': None},
+        })()
+        selected.git = git
+        self.assertEqual(coordinator.matching_stage(selected), 'os-recorded')
+
+        self.change('sys/kern/other.c', 'int changed;')
+        selected.sources['os']['commit'] = git(self.os, 'rev-parse', 'HEAD')
+        self.assertEqual(coordinator.matching_stage(selected), 'os-recorded')
+        self.change('sys/kern/borrowed.c', 'int changed;')
+        selected.sources['os']['commit'] = git(self.os, 'rev-parse', 'HEAD')
+        self.assertIsNone(coordinator.matching_stage(selected))
+        git(self.os, 'checkout', '-q', base, '-b', 'unused-header-edit')
+        self.change('sys/sys/unused.h')
+        selected.sources['os']['commit'] = git(self.os, 'rev-parse', 'HEAD')
+        self.assertEqual(coordinator.matching_stage(selected), 'os-recorded')
+
+        git(self.os, 'checkout', '-q', base, '-b', 'used-header-edit')
+        self.change('sys/sys/used.h')
+        selected.sources['os']['commit'] = git(self.os, 'rev-parse', 'HEAD')
+        self.assertIsNone(coordinator.matching_stage(selected))
+
+        git(self.os, 'checkout', '-q', base, '-b', 'unused-header-mode')
+        (self.os / 'sys/sys/unused.h').chmod(0o755)
+        commit(self.os)
+        selected.sources['os']['commit'] = git(self.os, 'rev-parse', 'HEAD')
+        self.assertIsNone(coordinator.matching_stage(selected))
+
+        # A modified exclusion list cannot authorize a match.
+        record['unread_files'].append('sys/sys/used.h')
+        write(stages / 'os-recorded' / inputs.RECORD, json.dumps(record))
+        selected.sources['os']['commit'] = base
+        self.assertIsNone(coordinator.matching_stage(selected))
+
+        missing = self.root / 'matching-missing'
+        (missing / 'empty-stage').mkdir(parents=True)
+        coordinator.stage_root = str(missing)
+        self.assertIsNone(coordinator.matching_stage(selected))
+        broken = self.root / 'matching-broken'
+        write(broken / 'broken-stage' / inputs.RECORD, '{}')
+        coordinator.stage_root = str(broken)
+        with self.assertRaisesRegex(SDKError, 'invalid LLVM stage input record'):
+            coordinator.matching_stage(selected)
+
+    def test_link_phases_share_the_git_delta_but_apply_their_own_inputs(self):
+        from unittest.mock import Mock
+        query = Mock(return_value=':100644 100644 aaa bbb M\0sys/sys/unread.h\0')
+        receipts = RunReceipts()
+        for unread in (['sys/sys/unread.h'], [], []):
+            changed = inputs.selected_inputs_changed(query, '/os', 'first', 'second', [],
+                unread_files=unread, link_base=True, receipts=receipts)
+            self.assertEqual(changed, not unread)
+        self.assertEqual(query.call_count, 1)
+        inputs.selected_inputs_changed(query, '/os', 'first', 'third', [], receipts=receipts)
+        self.assertEqual(query.call_count, 2)
 
     def test_link_base_excludes_only_unread_driver_and_module_inputs(self):
         self.change('sys/arch/other/pci/local.h')

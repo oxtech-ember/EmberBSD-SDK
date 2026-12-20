@@ -13,12 +13,23 @@ and `bootstrap-llvm`. The second step builds the CRT, libc, libm, libpthread
 and librt. Only the final OS build traverses all libraries. The full sysroot
 and the C foundation keep their own configurations.
 
-The LLVM link stages omit driver headers and modules. Directly read sources,
-shared rules and exported ABI headers still invalidate the stages. If new
-libraries yield the same verified runtime and headers, the SDK can keep the
-previous complete compiler pair. This preserves the paths in GNU Makefiles
-and libtool. Changes to runtime files, links, recipes or headers select the
-new pair. The SDK reports elapsed seconds for each phase on standard error.
+The link stages omit driver headers and modules. For a development profile,
+the SDK combines OS compiler dependencies with the headers read by both
+Clang runtime builds. The Clang records include CMake probes and link tests.
+A content edit to an unused regular header in `sys/sys` can keep these stages.
+The C base also reads individual C files from `sys/kern` through `.PATH`.
+The SDK records those dependencies so an unrelated kernel edit can keep LLVM.
+New files, removals, type changes and missing dependency records keep the full
+check. The final OS build installs the selected OS headers.
+
+The coordinator reads each Git tree delta once per run. The SDK also passes
+`GNU_HEADER_TRACE` to Clang builds that use the target libtool. After a
+successful distribution it removes duplicate paths from large records.
+
+A new foundation can produce the same verified runtime and headers.
+In this case the SDK keeps the previous compiler paths for GNU programs
+and libtool. After a producer change, the SDK checks the rebuilt outputs
+before it can keep objects. Each stage reports its time on standard error.
 
 The headers, C base and final target objects have separate configurations.
 They share the selected native tools tree. The first phase that actually runs

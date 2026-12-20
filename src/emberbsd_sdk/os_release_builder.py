@@ -83,6 +83,29 @@ def flags_for(target, compiler_family=None, x11=False, mk=()):
     return apply_os_make_options(flags, mk)
 
 
+def compact_header_trace(tools):
+    """Keep one copy of each Clang path after the GNU producers exit."""
+    trace = Path(tools, 'gettext-libtool/current/gnu-headers.trace')
+    # The next configure or compiler invocation appends to the same file.
+    # Leave small records alone on incremental builds.
+    if trace.is_symlink() or not trace.is_file() or trace.stat().st_size < 1024 * 1024:
+        return
+    before = stable_identity(regular_file(trace))
+    with trace.open('rb') as source:
+        names = dict.fromkeys(source)
+    if any(not name.endswith(b'\n') for name in names):
+        return
+    with tempfile.NamedTemporaryFile(dir=trace.parent, delete=False) as temp:
+        tmp = Path(temp.name)
+        try:
+            temp.writelines(names)
+            temp.close()
+            if stable_identity(regular_file(trace)) == before:
+                os.replace(tmp, trace)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 def gettext_libtool_command(paths, git, target, jobs, compiler_family, host_family):
     """Build the common cross-libtool in the selected OS tool context."""
     check('pkgsrc-export' in paths, 'gettext profile lacks the pkgsrc export stage')
@@ -742,6 +765,8 @@ class OSReleaseBuilder(SysrootBuilder):
                     self.dispatch(command)
                 finally:
                     marker.unlink(missing_ok=True)
+                if any(word.startswith('GNU_HEADER_TRACE=') for word in command):
+                    compact_header_trace(self.paths['tools'])
                 continue
             if base_cxx and command[-1] == ('sets' if continuation else 'checkflist'):
                 self.import_base_runtime()

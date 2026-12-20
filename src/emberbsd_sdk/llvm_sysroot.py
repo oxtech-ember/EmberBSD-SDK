@@ -189,7 +189,7 @@ class LLVMPhaseBuilder(SysrootBuilder):
                 llvm_stage_inputs.selected_inputs_changed(
                     self.git, root, built, current, directories, self.stage_inputs.get('private_headers', ()),
                     link_base=self.stage_inputs.get('link_base', False),
-                    unread_headers=self.stage_inputs.get('unread_headers', ()))):
+                    unread_files=self.stage_inputs.get('unread_files', ()), receipts=self.verification)):
             raise SDKError('LLVM stage OS inputs changed; build a new stage with compatible objects')
 
 
@@ -370,17 +370,18 @@ class LLVMCoordinator:
             record = llvm_stage_inputs.read_record(record)
             if record['target'] != self.options['target'] or record.get('link_base', False) != self.link_base:
                 continue
-            if self.link_base and 'unread_headers' not in record:
+            if self.link_base and 'unread_files' not in record:
                 continue
             if llvm_stage_inputs.selected_inputs_changed(
                     selected.git, source['path'], record['os_commit'], source['commit'],
                     record['directories'], record.get('private_headers', ()), link_base=self.link_base,
-                    unread_headers=record.get('unread_headers', ())):
+                    unread_files=record.get('unread_files', ()), receipts=self.receipts):
                 continue
             if llvm_stage_inputs.stage_key(
                     self.options['target'], selected.llvm_source_record, selected.compiler_record,
                     record['inputs'], libedit=selected.libedit_record,
-                    libedit_source=selected.paths['libedit-source']) == record['key']:
+                    libedit_source=selected.paths['libedit-source'],
+                    unread_files=record.get('unread_files', ())) == record['key']:
                 return name
         return None
 
