@@ -87,6 +87,7 @@ class ProfileFixture(TemporaryCase):
         super().setUp()
         table = ' \\\n    '.join(f'{name} /usr/src/external/x' for name in SOURCES)
         self.os = self.repository('os', {
+            'sys/sys/param.h': '#define\t__NetBSD_Version__\t1102000000\t/* NetBSD 11.2 */\n',
             'share/mk/bsd.own.mk': 'MKCXX?= yes\nMKLINT?= no\nMKNTP?= yes\nMKX11?= no\n',
             'share/mk/bsd.sys.mk': f'.for _var _path in {table} \\\n    EXTERNAL_TOOLCHAIN /usr/toolchain\n.if 1\n.endif\n',
             'ember/shared-sources.json': json.dumps({

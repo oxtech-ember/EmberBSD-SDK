@@ -130,8 +130,8 @@ class ReleaseNodeTests(ProfileFixture):
         self.assertIsInstance(options['jobs'], int)
         # The objects and tools of build.sh -u belong to the host and target tools.
         self.assertTrue(options['objects'].startswith(workspace + '/obj/os-'))
-        self.assertEqual(Path(options['llvm-objects']).name.removeprefix('llvm-'),
-                         Path(options['objects']).name.removeprefix('os-'))
+        key = Path(options['llvm-objects']).name.removeprefix('llvm-')
+        self.assertEqual(Path(options['objects']).name, f'os-{key}-1102000000')
         self.assertTrue(options['destination'].startswith(workspace + '/stages/os-sets-'))
         record = json.loads((self.work / profile_build.record_name('os:sets')).read_text())
         self.assertEqual(sorted(record['outputs']), ['base.tar.xz', 'comp.tar.xz', 'etc.tar.xz'])
@@ -161,10 +161,28 @@ class ReleaseNodeTests(ProfileFixture):
         with self.assertRaisesRegex(SDKError, 'does not belong'):
             context()
 
+    def test_only_final_objects_follow_the_numeric_os_version(self):
+        header = self.os / 'sys/sys/param.h'
+        self.run_sets()
+        initial = self.calls[-1][0]
+        header.write_text('#define __NetBSD_Version__ 1102000000 /* revised comment */\n')
+        self.run_sets()
+        self.assertEqual(self.calls[-1][0]['objects'], initial['objects'])
+        header.write_text('#define __NetBSD_Version__ 1103000000\n')
+        self.run_sets()
+        changed = self.calls[-1][0]
+        self.assertNotEqual(changed['objects'], initial['objects'])
+        for name in ('tools', 'llvm-objects', 'runtime-work', 'llvm-stage-root', 'destination'):
+            self.assertEqual(changed[name], initial[name], name)
+        for text in ('', '#define __NetBSD_Version__ 11.2\n', header.read_text() * 2):
+            header.write_text(text)
+            with self.assertRaisesRegex(SDKError, '__NetBSD_Version__'):
+                self.run_sets()
+
     def test_prepared_sources_use_the_existing_refresh_context(self):
         self.run_sets()
         before = self.calls[-1][0]
-        self.assertEqual(Path(before['llvm-stage-root']).name, 'llvm-' + Path(before['objects']).name.removeprefix('os-'))
+        self.assertEqual(Path(before['llvm-stage-root']).name, 'llvm-' + Path(before['tools']).name.removeprefix('tools-'))
         self.run_sets()
         self.assertEqual(self.calls[-1][0]['objects'], before['objects'])
         tree = self.root / 'sources/EMBER_BYACC_SOURCE'

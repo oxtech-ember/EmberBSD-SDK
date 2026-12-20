@@ -47,7 +47,10 @@ come from the client configuration. Start from an example:
   with other `MK*` options uses other object, tools and LLVM directories,
   because make does not see a changed option in the kept objects: the first
   build of a new set of options also builds the LLVM stages. The objects of
-  each set of options are kept for the next build. Its receipt is for this
+  each set of options are kept for the next build. A new numeric
+  `__NetBSD_Version__` selects separate final OS objects. Linked programs
+  can record this version without including `sys/sys/param.h` directly.
+  Native tools and LLVM keep their own reuse checks. The receipt is for this
   profile build only: release finalization and target acceptance refuse it.
   The kernel records `EmberBSD:` and the revision of its own OS Git checkout
   in `kern.buildinfo`; `ember/build-kernel.sh` derives it and refuses a

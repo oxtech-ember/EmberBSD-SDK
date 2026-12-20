@@ -383,6 +383,15 @@ def _source_option(variable):
     return variable.removeprefix('EMBER_').lower().replace('_', '-')
 
 
+def _target_version(source):
+    """Read the OS version that the linker writes to .note.netbsd.ident."""
+    header = Path(source, 'sys/sys/param.h')
+    versions = re.findall(r'^[ \t]*#[ \t]*define[ \t]+__NetBSD_Version__[ \t]+([0-9]+)(?=[ \t]*(?:$|/\*))',
+                          header.read_text(encoding='utf-8'), re.MULTILINE)
+    _require(len(versions) == 1, f'expected one numeric __NetBSD_Version__ in {header}')
+    return versions[0]
+
+
 def _release(work, node, nodes, plan, config, prefix):
     """Build the sets of NODE with the OS release builder; return the set files."""
     from .os_release_builder import OSReleaseBuilder
@@ -417,6 +426,9 @@ def _release(work, node, nodes, plan, config, prefix):
     # keys when the LLVM stage defaults already select the requested values.
     material += [flag if flag in SysrootBuilder.FLAGS else 'os+llvm:' + flag for flag in mk]
     tools_key = hashlib.sha256('\n'.join(material).encode()).hexdigest()[:16]
+    # Linked programs can embed the target version even without a direct
+    # dependency on param.h. Native tools and LLVM have their own contexts.
+    target_version = _target_version(config['os_source'])
     # The release of the kept objects has one directory: the compiler flags
     # name the install directory (--sysroot and the prefix maps), and other
     # flags would configure each GNU program of the OS again. A new release
@@ -432,7 +444,7 @@ def _release(work, node, nodes, plan, config, prefix):
                'runtime-work': os.path.join(root, 'obj', f'llvm-runtime-{tools_key}'),
                'llvm-stage-root': os.path.join(root, 'stages', f'llvm-{tools_key}'),
                'destination': str(destination),
-               'objects': os.path.join(root, 'obj', f'os-{tools_key}'),
+               'objects': os.path.join(root, 'obj', f'os-{tools_key}-{target_version}'),
                'tools': os.path.join(root, 'obj', f'tools-{tools_key}'),
                'llvm-objects': os.path.join(root, 'obj', f'llvm-{tools_key}'),
                'distdir': config['distfiles'], 'target': platform['target'],
