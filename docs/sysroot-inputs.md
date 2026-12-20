@@ -53,8 +53,9 @@ which the builders read in all builds. An OS without `release.select` in
 `ember/shared-sources.json` is refused. The builder prepares the common export once. It runs independent source
 producers in parallel within the selected job budget. A retry selects
 only the missing or changed trees.
-The common Ports producers prepare the missing sources in `SDK/obj/prepared-sources` from
-the distfiles of `--distdir`. A source with the same input key is used again.
+The producers use the archives from `--distdir`. The builder keeps the plan and
+local records in `SDK/obj/prepared-sources`. It reuses complete source trees by
+full input key in the [shared source cache](build-profile.md).
 The producers do not download archives; they name a missing archive.
 Fetch it into `--distdir` with the recipe's ordinary `bmake fetch` and the
 native MAKECONF, as for a [build profile](build-profile.md), then rerun.

@@ -22,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from . import build_profile, jobserver, prepared_sources, process
 from .errors import SDKError
@@ -121,9 +122,45 @@ def _write_record(work, node, outputs, **details):
     write_json(path, dict(id=node['id'], input_key=node['input_key'], outputs=outputs, **details), exclusive=False)
 
 
-def _source_path(work, config, variable):
+def _source_path(work, config, variable, node):
     selected = config['selected_sources'].get(variable)
-    return selected or _record(work, 'source:' + variable)['outputs'][variable]
+    if selected:
+        return selected
+    tree = build_profile.prepared_tree(config['host_prefix'], variable, node['input_key'])
+    if build_profile.prepared_ready(tree):
+        return str(tree)
+    record = _record(work, 'source:' + variable)
+    path = record['outputs'][variable]
+    _require(record['input_key'] == node['input_key'] and Path(path) != tree and Path(path).is_dir(),
+             f'{variable}: prepared source changed; run the build again')
+    return path
+
+
+def _publish_source(work, node, prefix, produce):
+    """Prepare once per key. Never expose an incomplete source to another reader."""
+    variable = node['identity']['variable']
+    output = build_profile.prepared_tree(prefix, variable, node['input_key'])
+    if output is None:
+        output = Path(work, 'sources', variable + '-changed')
+        if output.exists():
+            shutil.rmtree(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        produce(output)
+    else:
+        root = output.parent
+        root.mkdir(parents=True, exist_ok=True)
+        with process.ContextLocks([str(output)], str(root), wait=True):
+            if not build_profile.prepared_ready(output):
+                _require(not output.is_symlink(), f'unexpected prepared source link: {output}')
+                with tempfile.TemporaryDirectory(dir=root, prefix='.preparing-') as directory:
+                    tree = Path(directory, 'source')
+                    produce(tree)
+                    _require(build_profile.prepared_stamp(tree), f'{variable}: producer wrote no manifest')
+                    if output.exists():
+                        output.rename(Path(directory, 'incomplete'))
+                    tree.rename(output)
+                    write_json(output.with_suffix('.ready'), build_profile.prepared_stamp(output), exclusive=False)
+    _write_record(work, node, {variable: str(output)})
 
 
 def prepare_sources(plan, work, config, jobs):
@@ -185,7 +222,7 @@ def builder_sources(options, builder, **plan_options):
     names the make flags and directories of its OS build; the build plan
     finds the sources that they need, the sources of release.select and
     libedit, which the builder reads in all builds. The common producers
-    prepare them in SDK/obj/prepared-sources with the distfiles of --distdir;
+    prepare keyed trees in the shared cache with the distfiles of --distdir;
     a tree with the same input key is used again. With --plan nothing is
     prepared: when a source is not ready, return the plan of the sources that
     the build prepares. Otherwise return None, with the path of each source
@@ -249,7 +286,7 @@ def builder_sources(options, builder, **plan_options):
     for node in plan['nodes']:
         if node['kind'] == 'source':
             variable = node['identity']['variable']
-            options[_source_option(variable)] = _source_path(work, config, variable)
+            options[_source_option(variable)] = _source_path(work, config, variable, node)
     return None
 
 
@@ -257,6 +294,7 @@ def _sets_kernel(work, plan, sets, config):
     """Return the paths of the matching, inspected release kernel producer."""
     from .os_release_builder import OSReleaseBuilder
 
+    work = Path(config.get('sets_work', work))
     record = _record(work, 'os:sets')
     _require(record.get('input_key') == sets['input_key'] and sets['input_key'] is not None,
              'the sets result changed, run profile-build again')
@@ -296,7 +334,10 @@ def run_node(work, node_id, key, config):
     prefix = os.path.realpath(config['host_prefix'])
     # A producer can remove the outputs of an earlier result, so that result is
     # no longer valid. Remove its record before the producer starts.
-    Path(work, record_name(node_id)).unlink(missing_ok=True)
+    state = config.get('sets_work', work) if node_id == 'os:sets' else work
+    Path(state, record_name(node_id)).unlink(missing_ok=True)
+    if Path(state) != Path(work):
+        Path(work, record_name(node_id)).unlink(missing_ok=True)
     gpatch = os.path.join(prefix, 'bin/gpatch')
     git = shutil.which('git')
     _require(git is not None and os.path.isabs(git), 'install Git on the host')
@@ -304,30 +345,27 @@ def run_node(work, node_id, key, config):
         identity = node['identity']
         _require(runnable(node) is None and re.fullmatch(r'EMBER_[A-Z0-9_]+_SOURCE', identity['variable']),
                  f'{node_id}: {runnable(node)}')
-        output = Path(work, 'sources', f'{identity["variable"]}-{(node["input_key"] or "changed")[:16]}')
-        if output.exists():
-            # A failed or interrupted preparation leaves no record; start again.
-            shutil.rmtree(output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if identity['producer'] == build_profile.LIBEDIT:
-            from .libedit import prepare_source
-            _require(config.get('distfiles'), f'{node_id}: select the distfiles directory (--distdir)')
-            _require(len(identity['distfiles']) == 1, f'{node_id}: the libedit recipe must name one distfile')
-            prepare_source(config['ports_root'], os.path.join(config['distfiles'], identity['distfiles'][0]),
-                           str(output), patch_tool=gpatch)
-        else:
-            path = Path(config['ports_root'], identity['producer'].split(':', 1)[1])
-            export = _record(work, build_profile.EXPORT_NODE)['outputs']['pkgsrc-export']
-            argv = [sys.executable, '-B', str(path / 'source.py' if path.is_dir() else path),
-                    '--sdk-source', config['sdk_root'], '--git', git, 'prepare', '--output', str(output),
-                    '--patch', gpatch, '--pkgsrc-export', export, '--export-patch', gpatch]
-            if identity['distfiles']:
+        def produce(output):
+            if identity['producer'] == build_profile.LIBEDIT:
+                from .libedit import prepare_source
                 _require(config.get('distfiles'), f'{node_id}: select the distfiles directory (--distdir)')
-                argv += ['--distdir', config['distfiles']]
-            # A producer is one job; it does not take part in the jobserver.
-            env = {name: value for name, value in os.environ.items() if name not in ('MAKEFLAGS', 'MFLAGS')}
-            _run(argv, env=env)
-        _write_record(work, node, {identity['variable']: str(output)})
+                _require(len(identity['distfiles']) == 1, f'{node_id}: the libedit recipe must name one distfile')
+                prepare_source(config['ports_root'], os.path.join(config['distfiles'], identity['distfiles'][0]),
+                               str(output), patch_tool=gpatch)
+            else:
+                path = Path(config['ports_root'], identity['producer'].split(':', 1)[1])
+                export = _record(work, build_profile.EXPORT_NODE)['outputs']['pkgsrc-export']
+                argv = [sys.executable, '-B', str(path / 'source.py' if path.is_dir() else path),
+                        '--sdk-source', config['sdk_root'], '--git', git, 'prepare', '--output', str(output),
+                        '--patch', gpatch, '--pkgsrc-export', export, '--export-patch', gpatch]
+                if identity['distfiles']:
+                    _require(config.get('distfiles'), f'{node_id}: select the distfiles directory (--distdir)')
+                    argv += ['--distdir', config['distfiles']]
+                # A producer is one job; it does not take part in the jobserver.
+                env = {name: value for name, value in os.environ.items() if name not in ('MAKEFLAGS', 'MFLAGS')}
+                _run(argv, env=env)
+
+        _publish_source(work, node, prefix, produce)
     elif node['kind'] == 'export':
         # Keep the fingerprinted export outside project/target object work so
         # package builds and standalone OS release builds can share it.
@@ -374,7 +412,7 @@ def run_node(work, node_id, key, config):
                    if item.startswith('source:')]
         for item in sorted(set(sources)):
             variable = item.split(':', 1)[1]
-            env[variable] = _source_path(work, config, variable)
+            env[variable] = _source_path(work, config, variable, nodes[item])
         out.mkdir(parents=True, exist_ok=True)
         # bmake has its own job pool: take the free jobserver tokens for it.
         with jobserver.slots(os.environ.get('MAKEFLAGS'), config['jobs']) as jobs:
@@ -385,7 +423,9 @@ def run_node(work, node_id, key, config):
     elif node['identity'].get('stage') == 'sets':
         outputs = _release(work, node, nodes, plan, config, prefix)
         kernel_files = build_profile.sets_kernel_files(outputs, plan['profile']['platform']['target'])
-        _write_record(work, node, outputs, kernel_files=kernel_files)
+        _write_record(state, node, outputs, kernel_files=kernel_files)
+        if Path(state) != Path(work):
+            _write_record(work, node, outputs, kernel_files=kernel_files)
     else:
         raise SDKError(f'{node_id}: {runnable(node)}')
     return 0
@@ -434,7 +474,8 @@ def _release(work, node, nodes, plan, config, prefix):
 
     reason = runnable(node, plan['checkouts'])
     _require(reason is None, f'{node["id"]}: {reason}')
-    root = _workspace(work, plan)
+    stage_work = Path(config.get('sets_work', work))
+    root = _workspace(stage_work, plan)
     platform = plan['profile']['platform']
     sources = {}
     for item in sorted(set(nodes['os:tools']['dependencies'] + node['dependencies'])):
@@ -443,7 +484,7 @@ def _release(work, node, nodes, plan, config, prefix):
             # EMBER_TCP_WRAPPERS_SOURCE is the builder option tcp-wrappers-source.
             _require(_source_option(variable) in (*SOURCE_OPTIONS, 'llvm-source', 'libedit-source'),
                      f'{node["id"]}: the OS release builder does not read {variable}')
-            sources[variable] = _source_path(work, config, variable)
+            sources[variable] = _source_path(work, config, variable, nodes[item])
     # The object contexts own prepared-source validation and scoped refresh.
     # Do not switch every directory when one producer selects a new source.
     mk = [f'{name}={value}' for name, value in plan['profile']['os']['mk'].items()]
@@ -482,7 +523,7 @@ def _release(work, node, nodes, plan, config, prefix):
     for variable, path in sources.items():
         options[_source_option(variable)] = path
     # bmake has its own job pool: take the free jobserver tokens for it.
-    with process.ContextLocks([str(destination)], str(work)):
+    with process.ContextLocks([str(destination)], str(stage_work)):
         return _replace_sets(destination, Release, options, config['jobs'], node)
 
 
@@ -500,9 +541,10 @@ def _replace_sets(destination, builder, options, jobs, node):
     if destination.exists():
         destination.rename(previous)
     try:
-        with jobserver.slots(os.environ.get('MAKEFLAGS'), jobs) as available:
-            options['jobs'] = available
-            builder(options).run()
+        # The LLVM coordinator leases CPUs for each separate command group.
+        # Never hold tokens across preflight or between its build phases.
+        options['jobs'] = jobs
+        builder(options).run()
         sets = sorted(destination.glob('release/*/binary/sets'))
         _require(len(sets) == 1, f'{node["id"]}: the OS release has no binary/sets directory')
         outputs = {name: str(sets[0] / name) for name in node['outputs']}
@@ -532,7 +574,7 @@ def ninja_version(ninja):
         raise SDKError(f'cannot read the version of {ninja}') from exc
 
 
-def build(plan, *, work, command, ninja, jobs, explain=False, pass_fds=()):
+def build(plan, *, work, command, ninja, jobs, explain=False, pass_fds=(), sets_work=None):
     """Write the plan and build.ninja into WORK and run Ninja. Return its status.
 
     Ninja and its edges keep the descriptors of PASS_FDS open.
@@ -544,6 +586,15 @@ def build(plan, *, work, command, ninja, jobs, explain=False, pass_fds=()):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise SDKError(f'another profile-build uses {work}') from exc
+        if sets_work is not None and Path(sets_work) != work:
+            for node in plan['nodes']:
+                if node['id'] == 'os:sets' and node['decision']['action'] == 'ready':
+                    record = build_profile._record(sets_work, node['id'], node['input_key'], node['outputs'])
+                    _require(record is not None, 'the sets result changed; run profile-build again')
+                    path = Path(work, record_name(node['id']))
+                    path.parent.mkdir(exist_ok=True)
+                    if not path.is_file() or read_json(path) != record:
+                        write_json(path, record, exclusive=False)
         pending = [node['id'] for node in plan['nodes'] if node['decision']['action'] != 'ready']
         if not pending:
             write_json(work / PLAN_FILE, plan, exclusive=False)
@@ -555,9 +606,8 @@ def build(plan, *, work, command, ninja, jobs, explain=False, pass_fds=()):
         # option is given. Older Ninja would add its own -j budget.
         _require(ninja_version(ninja) >= NINJA_MINIMUM,
                  f'{ninja} is older than Ninja 1.13; install ninja in the host prefix again')
-        if any(node['kind'] == 'export' or node['identity'].get('stage') == 'sets'
-               for node in plan['nodes'] if node['decision']['action'] != 'ready'):
-            _workspace(work, plan, create=True)
+        if 'os:sets' in pending:
+            _workspace(sets_work or work, plan, create=True)
         write_json(work / PLAN_FILE, plan, exclusive=False)
         (work / NINJA_FILE).write_text(text + '\n', encoding='utf-8')
         argv = [ninja, '-C', str(work)] + (['-d', 'explain'] if explain else [])

@@ -111,6 +111,13 @@ class ClientTests(unittest.TestCase):
             explicit = build_options(config, 'aarch64')
         self.assertEqual(explicit['work'], config['build']['work'])
         self.assertEqual(explicit['distfiles'], config['build']['distfiles'])
+        self.assertEqual(explicit['sets_work'], options['work'])
+        config['build']['sets_work'] = str(self.root / 'existing-sets')
+        self.assertEqual(build_options(config, 'aarch64')['sets_work'], config['build']['sets_work'])
+        config['build']['sets_work'] = 'relative'
+        with self.assertRaisesRegex(SDKError, 'absolute sets_work'):
+            build_options(config, 'aarch64')
+        config['build'].pop('sets_work')
         config['source'].pop('pkgsrc')
         config['build'].pop('work')
         config['build'].pop('distfiles')

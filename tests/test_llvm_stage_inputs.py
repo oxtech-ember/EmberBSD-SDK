@@ -3,6 +3,7 @@
 """The LLVM stage key follows the OS files the stage build read."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -156,6 +157,35 @@ class StageInputTests(TemporaryCase):
         self.change('sys/sys/unused.h', '/* base */')
         self.change('sys/sys/second.h')
         self.assertTrue(changed())
+
+    def test_profile_phases_grow_after_a_competing_build_finishes(self):
+        from emberbsd_sdk import jobserver
+        coordinator = LLVMCoordinator(dict(sdk=str(self.root), target='aarch64',
+            **{'runtime-work': str(self.root / 'runtime')}), SysrootBuilder)
+        coordinator.link_base = True
+        options = {'jobs': 10}
+        with jobserver.serve(self.root / 'parent', 10) as flags, patch.dict(os.environ, MAKEFLAGS=flags):
+            with jobserver.slots(flags, 9):
+                with coordinator.phase_jobs(options):
+                    self.assertEqual(options['jobs'], 2)
+            with coordinator.phase_jobs(options):
+                self.assertEqual(options['jobs'], 10)
+            with jobserver.slots(flags, 10) as available:
+                self.assertEqual(available, 10)
+
+    def test_stage_hint_avoids_directory_walk_and_is_only_a_hint(self):
+        coordinator = LLVMCoordinator({'sdk': str(self.root), 'target': 'aarch64',
+            'runtime-work': str(self.root / 'runtime')}, SysrootBuilder)
+        stage = self.root / 'stages' / ('os-' + 'f' * 20)
+        stage.mkdir(parents=True)
+        coordinator.stage_root = str(stage)
+        coordinator.remember_stage()
+        coordinator.stage_root = str(stage.parent)
+        with patch('os.listdir', side_effect=AssertionError('unexpected directory scan')):
+            self.assertEqual(next(coordinator.stage_candidates()), stage.name)
+        (stage.parent / '.last-stage').write_text('"../other"')
+        self.assertNotIn('../other', coordinator.stage_candidates())
+        self.assertIn(stage.name, coordinator.stage_candidates())
 
     def test_matching_stage_reuses_only_proven_unread_sys_sys_headers(self):
         for name in ('used', 'unused'):

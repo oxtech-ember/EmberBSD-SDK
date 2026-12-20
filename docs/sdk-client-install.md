@@ -81,6 +81,8 @@ Use `update` to check for published updates.
 It reads the optional `build` section of the configuration and installs nothing.
 Set `build.work` separately for each project and target. Otherwise the client
 uses one workspace per target under `profile-work` in the shared cache.
+Project directories share clean source stages and the target sets workspace.
+See [profile storage and CPU limits](build-profile.md).
 The cache root is `EMBERBSD_CACHE_ROOT` or `$HOST_PREFIX/var/cache`. It holds
 `distfiles` and the default `pkgsrc-export` directory. If you set `source.pkgsrc`,
 the client derives the export root from that tree. An explicit

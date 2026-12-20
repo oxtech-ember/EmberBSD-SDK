@@ -9,12 +9,15 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from contextlib import redirect_stderr
 from unittest import mock
 
 from test_build_profile import KERNEL_OUTPUTS_SH, PROFILE, ProfileFixture, git
-from emberbsd_sdk import profile_build, workspace
+from emberbsd_sdk import build_profile, profile_build, workspace
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.jsonio import write_json
 from emberbsd_sdk.sysroot_builder import SysrootBuilder
@@ -58,6 +61,53 @@ tokens = os.read(descriptor, 64)
 os.write(descriptor, tokens)
 open(os.environ['FAKE_LOG'], 'w').write(' '.join(sys.argv[1:]) + ' tokens=%d' % len(tokens))
 '''
+
+
+class SharedSourceTests(unittest.TestCase):
+    def test_source_publication_is_atomic_and_waiters_recheck_the_key(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+                os.environ, EMBERBSD_CACHE_ROOT=directory):
+            root = Path(directory)
+            variable = 'EMBER_BYACC_SOURCE'
+            node = dict(id='source:' + variable, identity=dict(variable=variable), input_key='a' * 64)
+            tree = build_profile.prepared_tree(root, variable, node['input_key'])
+            started, release = threading.Event(), threading.Event()
+            calls = []
+
+            def producer(output):
+                calls.append(output)
+                output.mkdir()
+                (output / 'emberbsd-prepared-source.json').write_text('{}')
+                started.set()
+                self.assertTrue(release.wait(5))
+
+            def run(name):
+                work = root / name
+                profile_build._publish_source(work, node, root, producer)
+                return (work / profile_build.record_name(node['id'])).read_bytes()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                a = pool.submit(run, 'first')
+                self.assertTrue(started.wait(5))
+                b = pool.submit(run, 'second')
+                self.assertFalse(tree.exists())
+                release.set()
+                self.assertEqual(a.result(), b.result())
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(build_profile.prepared_ready(tree))
+
+    def test_incomplete_producer_does_not_publish(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+                os.environ, EMBERBSD_CACHE_ROOT=directory):
+            root = Path(directory)
+            variable = 'EMBER_BYACC_SOURCE'
+            node = dict(id='source:' + variable, identity=dict(variable=variable), input_key='b' * 64)
+            tree = build_profile.prepared_tree(root, variable, node['input_key'])
+            with self.assertRaisesRegex(SDKError, 'no manifest'):
+                profile_build._publish_source(root, node, root, lambda output: output.mkdir())
+            self.assertFalse(tree.exists())
+            self.assertFalse(tree.with_suffix('.ready').exists())
+            self.assertFalse(list(tree.parent.glob('.preparing-*')))
 
 
 class ReleaseNodeTests(ProfileFixture):
@@ -258,6 +308,22 @@ class ReleaseNodeTests(ProfileFixture):
         self.run_sets()
         self.assertEqual(self.calls[-1][0]['llvm-objects'], after['llvm-objects'])
 
+    def test_separate_work_uses_the_same_llvm_context_and_sets_receipt(self):
+        self.run_sets()
+        first = self.calls[-1][0]
+        other = self.root / 'other'
+        other.mkdir()
+        self.config['sets_work'] = str(self.work)
+        plan = self.plan(self.plan_data['profile'], state=other, sets_state=self.work,
+                         selected_sources=self.config['selected_sources'])
+        sets = self.nodes['os:sets']
+        node = next(n for n in plan['nodes'] if n['id'] == 'os:sets')
+        self.assertEqual(node['decision']['action'], 'ready')
+        self.assertEqual(node['input_key'], sets['input_key'])
+        paths = profile_build._sets_kernel(other, plan, node, self.config)
+        self.assertEqual(paths['EMBER_KERNEL_SETS_TOOLS'], first['tools'])
+        self.assertFalse((other / 'sdk').exists())
+
     def test_a_new_os_commit_installs_to_the_same_release_directory(self):
         # The compiler flags name the install directory: the same directory
         # keeps them, so make does not configure the GNU programs again.
@@ -382,7 +448,7 @@ class ProfileBuildTests(ProfileFixture):
     def test_build_runs_once_then_only_what_changed(self):
         status, plan, log = self.build()
         self.assertEqual(status, 0)
-        prepared = self.work / 'sources'
+        prepared = Path(workspace.cache_root(self.config['host_prefix'])) / 'prepared-sources'
         self.assertEqual(sorted(line for line in log if line.startswith('prepare')),
                          ['prepare byacc-1.tgz', 'prepare heimdal-7.tar.gz'])
         kernel = [line for line in log if line.startswith('kernel')]
@@ -439,6 +505,26 @@ class ProfileBuildTests(ProfileFixture):
         kernel = [line for line in self.log.read_text().splitlines() if line.startswith('kernel')]
         self.assertEqual([line.split()[1] for line in kernel], [str(trials / 'EMBER64_TRIAL')])
         self.assertTrue((self.work / 'kernels/netbsd-EMBER64_TRIAL.img').is_file())
+
+    def test_new_work_reuses_sources_and_repairs_only_a_missing_manifest(self):
+        self.assertEqual(self.build()[0], 0)
+        first = profile_build._record(self.work, 'source:EMBER_BYACC_SOURCE')
+        self.work = self.root / 'other'
+        self.command[-1] = str(self.work)
+        status, plan, log = self.build()
+        self.assertEqual(status, 0)
+        self.assertNotIn('ports:pkgsrc-export', self.nodes(plan))
+        self.assertEqual([line.split()[0] for line in log], ['kernel'])
+        tree = Path(first['outputs']['EMBER_BYACC_SOURCE'])
+        self.assertIn(str(tree), log[0])
+        marker = tree / 'emberbsd-prepared-source.json'
+        for break_tree in (marker.unlink, lambda: marker.write_text('changed manifest'),
+                           lambda: (tree / 'unexpected').touch()):
+            break_tree()
+            status, _, log = self.build()
+            self.assertEqual(status, 0)
+            self.assertEqual(log, ['prepare byacc-1.tgz'])
+            self.assertTrue(marker.is_file())
 
     def test_a_missing_output_runs_just_its_producer_with_the_same_key(self):
         status, plan, _ = self.build()
@@ -602,7 +688,7 @@ class BuilderSourcesTests(ProfileFixture):
                                         ('heimdal-source', 'emberbsd-prepared-source.json', 'heimdal-7.tar.gz'),
                                         ('libedit-source', 'libedit-source.json', 'libedit-1.tar.gz')):
             path = Path(options[name])
-            self.assertEqual(path.parent, prepared.resolve() / 'sources')
+            self.assertEqual(path.parent, Path(workspace.cache_root(options['host-prefix'])) / 'prepared-sources')
             self.assertEqual((path / manifest).read_text(), archive)
         self.assertEqual(options['llvm-source'], str(self.llvm))
         # The next build and its plan use the same trees and prepare nothing.

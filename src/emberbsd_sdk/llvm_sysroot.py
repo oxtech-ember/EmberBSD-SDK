@@ -2,6 +2,7 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """First-base LLVM ordering, using the common OS and Ports producers."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -408,6 +409,38 @@ class LLVMCoordinator:
         encoded = json.dumps(material, sort_keys=True, separators=(',', ':')).encode('utf-8')
         return 'os-' + hashlib.sha256(encoded).hexdigest()[:20]
 
+    def stage_candidates(self):
+        """Try the last completed stage first. The hint never authorizes reuse."""
+        hint = Path(self.stage_root, '.last-stage')
+        name = None
+        if hint.is_file() and not hint.is_symlink():
+            try:
+                value = jsonio.read_json(hint)
+                if isinstance(value, str) and re.fullmatch(r'os-[0-9a-f]{20}', value):
+                    name = value
+                    yield name
+            except (SDKError, OSError, ValueError):
+                pass
+        for candidate in sorted(os.listdir(self.stage_root)):
+            if candidate != name:
+                yield candidate
+
+    def remember_stage(self):
+        if self.keyed:
+            stage = Path(self.stage_root)
+            hint = stage.parent / '.last-stage'
+            if re.fullmatch(r'os-[0-9a-f]{20}', stage.name):
+                try:
+                    if hint.is_file() and not hint.is_symlink() and jsonio.read_json(hint) == stage.name:
+                        return
+                except (SDKError, OSError, ValueError):
+                    pass
+                try:
+                    jsonio.write_json(hint, stage.name, exclusive=False)
+                except (OSError, SDKError):
+                    # A read-only cache still provides usable receipts.
+                    pass
+
     def matching_stage(self, selected):
         """Return the name of a completed stage set whose recorded inputs match.
 
@@ -419,7 +452,7 @@ class LLVMCoordinator:
             return None
         paths.real_directory(self.stage_root)
         source = selected.sources['os']
-        for name in sorted(os.listdir(self.stage_root)):
+        for name in self.stage_candidates():
             stage = os.path.join(self.stage_root, name)
             info = paths.entry(stage)
             if info is None:
@@ -480,7 +513,7 @@ class LLVMCoordinator:
                     '--host-prefix', selected.paths['host-prefix'],
                     '--host-compiler-family', self.options.get('host-compiler-family', 'clang'),
                     '--target-prefix', selected.paths['compiler'], '--git', selected.git_command,
-                    '--jobs', str(selected.options['jobs']),
+                    '--jobs', str(self.options['jobs'] if self.link_base else selected.options['jobs']),
                     '--work', os.path.join(self.runtime_root, phase + '-work'), '--stage', stage]
         if phase == 'full':
             command += ['--bootstrap-stage', os.path.join(self.runtime_root, 'bootstrap-stage')]
@@ -552,6 +585,21 @@ class LLVMCoordinator:
         except (SDKError, KeyError, IndexError, ValueError, TypeError, OSError, RuntimeError):
             return current
 
+    @contextmanager
+    def phase_jobs(self, options):
+        """Acquire the available CPU slots again for each profile phase."""
+        if not self.link_base:
+            yield
+            return
+        from . import jobserver
+        original = options['jobs']
+        with jobserver.slots(os.environ.get('MAKEFLAGS'), int(original)) as count:
+            options['jobs'] = count
+            try:
+                yield
+            finally:
+                options['jobs'] = original
+
     def timed_stage(self, name, function, *args):
         if not self.link_base:
             return function(*args)
@@ -585,34 +633,41 @@ class LLVMCoordinator:
             return dict(format='emberbsd-llvm-build-plan', version=1, phases=phases)
         with self.lock():
             tools_ready = False
-            headers_builder = LLVMPhaseBuilder(self.stage_options('headers'), 'headers', receipts=self.receipts,
-                                               resume=self.resume, stage_inputs=self.stage_inputs)
-            headers_builder.coordinator_tools_ready = tools_ready
-            headers = self.timed_stage('headers', headers_builder.run)
+            with self.phase_jobs(self.options):
+                headers_builder = LLVMPhaseBuilder(self.stage_options('headers'), 'headers', receipts=self.receipts,
+                                                   resume=self.resume, stage_inputs=self.stage_inputs)
+                headers_builder.coordinator_tools_ready = tools_ready
+                headers = self.timed_stage('headers', headers_builder.run)
             tools_ready = tools_ready or headers_builder.tools_built_this_run
-            self.timed_stage('bootstrap', self.runtime, 'bootstrap', os.path.join(self.stage_root, 'headers'))
-            base_builder = LLVMPhaseBuilder(self.stage_options('base'), 'base', receipts=self.receipts,
-                                            resume=self.resume, stage_inputs=self.stage_inputs)
-            base_builder.coordinator_tools_ready = tools_ready
-            base = self.timed_stage('base', base_builder.run)
+            with self.phase_jobs(self.options):
+                self.timed_stage('bootstrap', self.runtime, 'bootstrap', os.path.join(self.stage_root, 'headers'))
+            with self.phase_jobs(self.options):
+                base_builder = LLVMPhaseBuilder(self.stage_options('base'), 'base', receipts=self.receipts,
+                                                resume=self.resume, stage_inputs=self.stage_inputs)
+                base_builder.coordinator_tools_ready = tools_ready
+                base = self.timed_stage('base', base_builder.run)
             tools_ready = tools_ready or base_builder.tools_built_this_run
             if not self.link_base:
                 self.record_inputs(dict(headers=headers, base=base))
             if self.options.get('c-foundation'):
+                self.remember_stage()
                 return dict(format='emberbsd-llvm-c-foundation', version=1,
                             scope='c-foundation', target=self.options['target'],
                             target_execution='not-run', headers=headers, base=base,
                             bootstrap_runtime=os.path.join(self.runtime_root, 'bootstrap-stage'))
-            full = self.timed_stage('full', self.runtime, 'full', os.path.join(self.stage_root, 'base'))
+            with self.phase_jobs(self.options):
+                full = self.timed_stage('full', self.runtime, 'full', os.path.join(self.stage_root, 'base'))
             if self.link_base:
                 self.record_inputs(dict(headers=headers, base=base))
+            self.remember_stage()
             runtime, foundation = self.compiler_inputs(full)
             final_options = self.options | {'llvm-runtime-stage': os.path.join(runtime, 'full-stage'),
                                             'llvm-runtime-base': os.path.join(foundation, 'base'),
                                             'llvm-bootstrap-stage': os.path.join(runtime, 'bootstrap-stage'),
                                             'tools': self.tools}
-            final = self.builder_type(final_options, receipts=self.receipts)
-            final.coordinator_tools_ready = tools_ready
-            if self.tools_new:
-                final.tools_new_in_run = True
-            return final.run()
+            with self.phase_jobs(final_options):
+                final = self.builder_type(final_options, receipts=self.receipts)
+                final.coordinator_tools_ready = tools_ready
+                if self.tools_new:
+                    final.tools_new_in_run = True
+                return final.run()

@@ -82,11 +82,15 @@ if the native compiler needs an explicit system SDK. For example, use a macOS SD
 with the selected Ports Clang. The plan records its resolved path. Kernel and
 set builds pass `-isysroot` only to native tools. The target keeps its own sysroot.
 
-`work` holds the plan, `build.ninja`, the node records and this project's build
-outputs. Give each project and target its own `work` directory. When omitted,
-the client uses one profile workspace per target under
-`${EMBERBSD_CACHE_ROOT:-$HOST_PREFIX/var/cache}/profile-work`. Set `build.work`
-to keep another project's outputs separate. `distfiles` holds
+Use `build.work` for project plans, Ninja files, kernel builds and result
+records. The default is `CACHE/profile-work/TARGET/profile-build`, where
+`CACHE` is `EMBERBSD_CACHE_ROOT` or the writable host cache. A separate
+project directory does not change the shared sources or the sets workspace.
+Sets builds for the same target wait for the current owner, then plan again.
+Different targets can build at the same time. To keep existing objects in
+place, set `build.sets_work` to the absolute path of the previous `build.work`
+for that target in all projects. Use a separate directory for each target.
+`distfiles` holds
 the archives of the Ports recipes. Its default is the shared
 `${EMBERBSD_CACHE_ROOT:-$HOST_PREFIX/var/cache}/distfiles` directory.
 
@@ -249,17 +253,14 @@ passes `-d explain` to Ninja.
 Ninja 1.13 or later receives a GNU make FIFO jobserver through `MAKEFLAGS`.
 The SDK joins an inherited FIFO directly when its advertised capacity fits
 the profile budget. Ninja receives no explicit `-j`. For a larger or
-unspecified parent capacity, the SDK borrows up to its local limit and runs
-a private FIFO with those slots until the profile exits. An explicit serial
-make budget, a pipe jobserver or a numeric make budget without FIFO
-authentication gives the profile its caller's one slot. Standalone profile and application
-builds use one per-user host FIFO for the detected CPU capacity. Each Ninja
-root takes one implicit slot before it starts. Ports workers use the same
-pool when the controller selects its automatic CPU budget. A nested Ports
-controller borrows the available parent slots for its workers. An OS stage borrows free
-tokens before starting bmake, passes the resulting count as `NETBSD2_JOBS`
-or the release builder's `jobs`, and returns those same bytes when it exits.
-This count is fixed for the stage. A source producer uses one slot.
+unspecified parent capacity, the SDK relays free slots up to the local limit.
+The relay returns idle slots and can take more while the client runs.
+A serial or unsupported parent jobserver gives the caller one slot.
+Standalone Ninja builds and Ports workers share the detected host capacity.
+Explicit job limits cap each client within that pool. Each Ninja root reserves
+one implicit slot. The OS builder takes free slots again at each LLVM phase
+and before the final sets build. Each bmake invocation keeps that count
+until it exits. A source producer uses one slot.
 SIGKILL can lose borrowed tokens for the lifetime of that jobserver.
 
 Only pending nodes appear in the generated Ninja file. Each has a phony
@@ -276,8 +277,12 @@ its incremental builder on each run.
   `scripts/source-inputs`: `prepare --distdir DISTFILES --pkgsrc-export STAGE`
   with `gpatch` of the host prefix; a recipe without distfiles gets no
   `--distdir`. The producer selects its archives and names a missing one.
-  The SDK prepares libedit itself. The output directory name contains the
-  input key.
+  The SDK prepares libedit itself. A single producer publishes a complete
+  tree at `CACHE/prepared-sources/VARIABLE-KEY` by atomic rename.
+  Other clients wait and check the completion stamp again. Treat the tree as
+  immutable. The fast check reads the root and manifest file identities.
+  It does not inspect nested files. Local edits with no input key stay
+  under the project directory.
 - `os:tools` has no command of its own: `build.sh` of each consumer builds
   or reuses the tools.
 - `os:kernel:<config>` runs `ember/build-kernel.sh WORK/kernels CONFIG` with
@@ -291,8 +296,8 @@ its incremental builder on each run.
   pool of depth 1; `build.sh` runs the jobs that the stage took from the
   jobserver.
 - `os:sets` runs the OS release builder (`OSReleaseBuilder`, the code of
-  `build-os-release.py`) in the Prebuild SDK workspace `work/sdk`, which
-  `profile-build` makes for the profile target before Ninja runs. It gives
+  `build-os-release.py`) in the stable Prebuild SDK workspace
+  `SETS_SDK=CACHE/profile-work/TARGET/profile-build/sdk`. It gives
   the builder the prepared sources of the plan, the host prefix as compiler
   and native tools, the Binutils directory of `host_bfd_config` and
   `build.distfiles`. The platform, toolchain, Binutils and make options
@@ -301,11 +306,11 @@ its incremental builder on each run.
   immutable LLVM stages also bind the libedit source and its receipt
   because the bootstrap installs libedit headers.
   The builder rejects incompatible object records.
-  Keep `work/sdk/obj/os-<ctx>`, `tools-<ctx>`, `llvm-<ctx>` and
+  Keep `SETS_SDK/obj/os-<ctx>`, `tools-<ctx>`, `llvm-<ctx>` and
   `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below
-  `work/sdk/stages/llvm-<ctx>` select compatible inputs. Changes to Markdown
+  `SETS_SDK/stages/llvm-<ctx>` select compatible inputs. Changes to Markdown
   documentation alone leave those bootstrap stages usable.
-  Each sets run installs into a fresh `work/sdk/stages/os-sets-<ctx>` at
+  Each sets run installs into a fresh `SETS_SDK/stages/os-sets-<ctx>` at
   the same path. This keeps the compiler flags stable and excludes obsolete
   files. The previous sets stay available for recovery until all new
   archives exist.

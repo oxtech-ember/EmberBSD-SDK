@@ -371,23 +371,75 @@ def _owners(prefix, paths):
         raise SDKError(f'cannot read the pkgdb of {prefix}: {exc}') from exc
 
 
+def prepared_tree(prefix, variable, key):
+    """Address a complete producer output. A dirty producer has no shared path."""
+    from . import workspace
+    if key is None:
+        return None
+    _require(re.fullmatch(r'EMBER_[A-Z0-9_]+_SOURCE', variable) and re.fullmatch(r'[0-9a-f]{64}', key),
+             'invalid prepared source identity')
+    return Path(workspace.cache_root(prefix, fallback=Path.home() / '.cache/emberbsd'),
+                'prepared-sources', f'{variable}-{key}')
+
+
+def prepared_stamp(tree):
+    """Track the root and its producer manifest without walking the payload."""
+    if tree is None or not tree.is_dir() or tree.is_symlink():
+        return None
+    for name in ('emberbsd-prepared-source.json', libedit.RECEIPT, 'llvm-source.json'):
+        manifest = tree / name
+        if manifest.is_file() and not manifest.is_symlink():
+            def stamp(path):
+                st = path.stat()
+                return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+            return [name, stamp(tree), stamp(manifest)]
+    return None
+
+
+def prepared_ready(tree):
+    """The producer writes the stamp only after a complete atomic publication."""
+    if tree is None:
+        return False
+    try:
+        marker = tree.with_suffix('.ready')
+        if not marker.is_file() or marker.is_symlink():
+            return False
+        stamp = prepared_stamp(tree)
+        return stamp is not None and read_json(marker) == stamp
+    except (OSError, SDKError, ValueError):
+        return False
+
+
 def result_path(state, node_id):
     """The record of a built node: STATE/results/<node id with ':' as '_'>.json."""
     return Path(state, 'results', node_id.replace(':', '_') + '.json')
 
 
-def _record(state, node_id, key, outputs):
+def _record(state, node_id, key, outputs, *, decision=None):
     """Return the record of NODE_ID if it has KEY and its outputs exist."""
     if state is None or not result_path(state, node_id).is_file():
         return None
     record = read_json(result_path(state, node_id))
-    if not isinstance(record, dict) or record.get('input_key') != key or not isinstance(record.get('outputs'), dict):
+    if not isinstance(record, dict) or not isinstance(record.get('outputs'), dict):
         return None
+    if record.get('input_key') != key:
+        if decision is not None:
+            decision['why'] = 'the recorded input key changed'
+        return None
+    if decision is not None:
+        decision['why'] = 'a recorded output is missing or incomplete'
     # os:tools is a virtual dependency. Each OS producer owns its actual tools.
     expected = set() if node_id == 'os:tools' else set(outputs)
     paths = record['outputs']
     if set(paths) != expected or not all(isinstance(path, str) and os.path.exists(path) for path in paths.values()):
         return None
+    if node_id.startswith('source:'):
+        for path in map(Path, paths.values()):
+            if path.parent.name == 'prepared-sources':
+                if not prepared_ready(path):
+                    return None
+            elif prepared_stamp(path) is None:
+                return None
     return record
 
 
@@ -448,6 +500,7 @@ class _Planner:
                  selected_sources, required_sources, native, jobs, cache=None, host_sysroot=None):
         from .native_os_routing import parse_native_os_contract
         self.state, self.cache, self.target_name = state, cache, target_name
+        self.sets_state = state
         self.target = target_definition(target_name, BUILD_TARGETS)
         self.selected_sources = dict(selected_sources or {})
         # Inspect independent worktrees concurrently, also for a plan with no build edges.
@@ -532,14 +585,16 @@ class _Planner:
         else:
             key = _key(dict(id=node_id, identity=identity, inputs=inputs,
                             dependencies={item: nodes[item]['input_key'] for item in sorted(dependencies)}))
+            decision = dict(action='build', why='no recorded result has this input key')
             if ready is not None:
                 decision = dict(action='ready', why=ready)
-            elif _record(self.state, node_id, key, outputs) is not None:
+            elif kind == 'source' and prepared_ready(prepared_tree(self.prefix, identity['variable'], key)):
+                decision = dict(action='ready', why='shared prepared source has this input key')
+            elif _record(self.sets_state if node_id == 'os:sets' else self.state,
+                         node_id, key, outputs, decision=decision) is not None:
                 decision = dict(action='ready', why='recorded result has this input key')
             elif kind == 'runtime':
                 decision = dict(action='ready', why='installed outside the build plan')
-            else:
-                decision = dict(action='build', why='no recorded result has this input key')
         nodes[node_id] = dict(id=node_id, kind=kind, identity=identity, input_key=key, inputs=inputs,
                               dependencies=sorted(dependencies), reasons=[reason] if reason else [],
                               decision=decision, outputs=outputs)
@@ -705,7 +760,8 @@ def _config_digest(path, os_root):
 
 
 def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_config, state=None, cache=None,
-              selected_sources=None, required_sources=None, native=None, jobs=None, kernel_configs=(), host_sysroot=None):
+              selected_sources=None, required_sources=None, native=None, jobs=None, kernel_configs=(),
+              host_sysroot=None, sets_state=None):
     """Return the build-graph-v2 plan of PROFILE. Build nothing.
 
     The CACHE directory keeps the results of the bmake guard walks and the
@@ -724,6 +780,8 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
                        host_compiler=compiler['host'], target_name=profile['platform']['target'], state=state,
                        selected_sources=selected_sources, required_sources=required_sources, native=native,
                        jobs=jobs, cache=cache, host_sysroot=host_sysroot)
+    if sets_state is not None:
+        planner.sets_state = sets_state
     native, prefix, shared, target = planner.native, planner.prefix, planner.shared, planner.target
     os_identity, add, nodes = planner.found['os'], planner.add, planner.nodes
     _require_make_options(os_identity['root'], profile['os']['mk'])
@@ -827,7 +885,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
         if (identity.get('provider') == 'os:sets' and nodes[node]['decision']['action'] == 'build'
                 and nodes['os:sets']['decision']['action'] == 'ready'):
             sets = nodes['os:sets']
-            result = _record(planner.state, 'os:sets', sets['input_key'], sets['outputs'])
+            result = _record(planner.sets_state, 'os:sets', sets['input_key'], sets['outputs'])
             if (not result or not result.get('kernel_files') or
                     result['kernel_files'] != sets_kernel_files(result['outputs'], profile['platform']['target'])):
                 sets['decision'] = dict(action='build', why='the sets kernel inputs changed or are missing')

@@ -1089,7 +1089,7 @@ def include_sysroot(plan, release, config, cache, target):
 
 
 BUILD_REQUIRED = {'os_source', 'host_bfd_config'}
-BUILD_OPTIONAL = {'work', 'distfiles', 'sources', 'kernel_configs', 'pkgsrc_export_root', 'host_sysroot'}
+BUILD_OPTIONAL = {'work', 'sets_work', 'distfiles', 'sources', 'kernel_configs', 'pkgsrc_export_root', 'host_sysroot'}
 
 
 def build_options(config, target=None):
@@ -1097,7 +1097,7 @@ def build_options(config, target=None):
     build, source = config.get('build'), config.get('source')
     if not isinstance(build, dict) or not BUILD_REQUIRED <= set(build) <= BUILD_REQUIRED | BUILD_OPTIONAL:
         raise SDKError('the build section needs os_source and host_bfd_config, '
-                       'and accepts work, distfiles, sources, kernel_configs, host_sysroot and pkgsrc_export_root')
+                       'and accepts work, sets_work, distfiles, sources, kernel_configs, host_sysroot and pkgsrc_export_root')
     if not isinstance(source, dict) or not isinstance(source.get('ports_root'), str):
         raise SDKError('builds need the Ports checkout in source.ports_root')
     sources = build.get('sources', {})
@@ -1116,9 +1116,13 @@ def build_options(config, target=None):
         configured=build.get('pkgsrc_export_root'), source_pkgsrc=source_pkgsrc)
     work = build.get('work')
     distfiles = build.get('distfiles')
-    cache_root = Path(workspace.cache_root(config['host_prefix'])) if work is None or distfiles is None else None
+    cache_root = Path(workspace.cache_root(config['host_prefix'], fallback=Path.home() / '.cache/emberbsd'))
+    sets_work = str(cache_root / 'profile-work' / (target or 'unselected') / 'profile-build')
     if work is None:
-        work = str(cache_root / 'profile-work' / (target or 'unselected') / 'profile-build')
+        work = sets_work
+    # Keep existing objects at their original paths when a developer
+    # designates a pre-existing workspace for shared sets builds.
+    sets_work = build.get('sets_work', sets_work)
     if distfiles is None:
         distfiles = str(cache_root / 'distfiles')
     paths = [(key, value) for key, value in build.items() if key not in ('sources', 'kernel_configs')]
@@ -1133,7 +1137,7 @@ def build_options(config, target=None):
         root = os.path.realpath(build['host_sysroot'])
         host_sysroot_flags(root)
         build = dict(build, host_sysroot=root)
-    return dict(build, work=work, distfiles=distfiles, pkgsrc_export_root=export_root,
+    return dict(build, work=work, sets_work=sets_work, distfiles=distfiles, pkgsrc_export_root=export_root,
                 ports_root=source['ports_root'], source_pkgsrc=source_pkgsrc, selected_sources=dict(sources),
                 sdk_root=str(Path(__file__).resolve().parents[2]), host_prefix=config['host_prefix'])
 
@@ -1142,11 +1146,16 @@ def make_profile_plan(config, profile_path):
     from . import build_profile
     profile = build_profile.load_profile(profile_path)
     options = build_options(config, profile['platform']['target'])
-    return options, build_profile.make_plan(
+    return options, _profile_plan(config, profile, options)
+
+
+def _profile_plan(config, profile, options):
+    from . import build_profile
+    return build_profile.make_plan(
         profile, os_root=options['os_source'],
         ports_root=options['ports_root'], sdk_root=options['sdk_root'], host_prefix=options['host_prefix'],
         host_bfd_config=options['host_bfd_config'], host_sysroot=options.get('host_sysroot'),
-        state=options.get('work', os.path.join(config['state_dir'], 'build')),
+        state=options['work'], sets_state=options['sets_work'],
         cache=os.path.join(config['cache_dir'], 'plan'), selected_sources=options['selected_sources'],
         kernel_configs=options.get('kernel_configs', ()))
 
@@ -1162,12 +1171,31 @@ def plan_profile(config, profile_path):
 
 def build_profile_command(config, config_path, profile_path, *, explain=False):
     """Plan the profile, then let Ninja run the nodes that are not ready."""
-    from . import build_profile, profile_build
+    from . import build_profile
     from .cpu_capacity import resolve_jobs
     if config_path is None:
         raise SDKError('profile-build needs an explicit --config for its Ninja edges')
+    profile = build_profile.load_profile(profile_path)
+    options = build_options(config, profile['platform']['target'])
+    # Keep the selected sets and their kernel inputs stable through Ninja.
+    # Plan after taking the lock so a concurrent result is immediately usable.
+    with ExitStack() as stack:
+        if profile['os']['sets']:
+            from . import process
+            directory = Path(options['sets_work'])
+            directory.mkdir(parents=True, exist_ok=True)
+            started = time.monotonic()
+            stack.enter_context(process.ContextLocks([str(directory.resolve())], str(directory), wait=True))
+            elapsed = time.monotonic() - started
+            if elapsed >= 0.1:
+                print(f'Waited {elapsed:.2f}s for the sets workspace.', file=sys.stderr)
+        return _build_profile(config, config_path, profile, options, resolve_jobs(), explain)
+
+
+def _build_profile(config, config_path, profile, options, jobs, explain):
+    from . import build_profile, profile_build
     start = time.monotonic()
-    options, plan = make_profile_plan(config, profile_path)
+    plan = _profile_plan(config, profile, options)
     print(f'Plan: {build_profile.summary(plan)} ({time.monotonic() - start:.2f}s)', file=sys.stderr)
     command = [sys.executable, '-B', str(Path(__file__).resolve().parents[2] / 'scripts/packages.py'),
                '--config', str(Path(config_path).resolve()), 'profile-node', '--target',
@@ -1176,7 +1204,8 @@ def build_profile_command(config, config_path, profile_path, *, explain=False):
     with prefix_lock.reading([os.path.join(config['host_prefix'], 'pkgdb')]) as readers:
         return profile_build.build(plan, work=options['work'], command=command,
                                    ninja=os.path.join(config['host_prefix'], 'bin/ninja'),
-                                   jobs=resolve_jobs(None), explain=explain, pass_fds=readers)
+                                   jobs=jobs, explain=explain, pass_fds=readers,
+                                   sets_work=options['sets_work'] if profile['os']['sets'] else None)
 
 
 def run_profile_node(config, node, key, target):
