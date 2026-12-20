@@ -292,7 +292,10 @@ For an unsigned archive in `PACKAGES/All`, the publisher reads
 digest against the archive and the reverse relation in
 `PACKAGES/reuse-keys/KEY` (package name, unsigned SHA256). These two direct
 lookups do not scan previous builds. A missing or stale record supplies no
-key. Only the publisher can add a key to the signed summary. A retained
+key. Composition reports coverage for new unsigned target packages, counts
+signed inputs separately and names up to three missing keys by package.
+Keep both record directories next to `All` when staging a build for publication.
+Only the publisher can add a key to the signed summary. A retained
 package keeps the original record. Catalog selection and the summary must
 agree. A withdrawn package cannot supply its retained artifact through this
 mechanism.

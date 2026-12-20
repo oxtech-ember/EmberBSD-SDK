@@ -67,6 +67,16 @@ class ImmutableReadRetryTests(unittest.TestCase):
 
 
 class ReusedSizeRetryTests(unittest.TestCase):
+    def test_reuse_checks_scale_with_the_host_and_bound_connections(self):
+        for cpus, workers in ((None, 4), (2, 2), (8, 8), (128, 16)):
+            with self.subTest(cpus=cpus), patch.object(release_delivery, 'available_cpu_count', return_value=cpus), \
+                    patch.object(release_delivery, 'ThreadPoolExecutor', wraps=release_delivery.ThreadPoolExecutor) as pool:
+                public = SimpleNamespace(head=lambda key: {'content-length': '12'})
+                release_delivery._check_reused_sizes(public, [])
+                pool.assert_not_called()
+                release_delivery._check_reused_sizes(public, [('first', 12), ('second', 12)])
+                pool.assert_called_once_with(max_workers=workers)
+
     def test_retries_transport_failures_sequentially_after_parallel_pass(self):
         parallel = set()
         retried = set()

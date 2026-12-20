@@ -100,8 +100,22 @@ class ReuseKeyTests(BinaryReleaseFixture):
         path = Path(repo['packages']['target:net/app'])
         self.record(path)
         (path.parent.parent / 'reuse-by-name/app-1.0').write_text(KEY + ' ' + '0' * 64)
-        release = self.compose()
+        warnings = io.StringIO()
+        with redirect_stderr(warnings):
+            release = self.compose()
         self.assertFalse(_reuse_index(release, self.work / 'release'))
+        self.assertIn('app-1.0 has a stale Ports reuse digest', warnings.getvalue())
+        self.assertIn('Check reuse-by-name and reuse-keys for', warnings.getvalue())
+
+    def test_missing_forward_record_is_visible_to_the_publisher(self):
+        path = Path(self.repository()['packages']['target:net/app'])
+        self.record(path)
+        (path.parent.parent / 'reuse-keys' / KEY).unlink()
+        warnings = io.StringIO()
+        with redirect_stderr(warnings):
+            release = self.compose()
+        self.assertFalse(_reuse_index(release, self.work / 'release'))
+        self.assertIn('app-1.0 has no matching forward', warnings.getvalue())
 
     def test_summary_refuses_a_malformed_key(self):
         with self.assertRaisesRegex(SDKError, 'reuse key'):

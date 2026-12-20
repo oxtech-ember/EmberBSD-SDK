@@ -107,7 +107,9 @@ disk and avoiding their transfer. Consumers verify downloaded bytes against the
 signed SHA before installation. A missing reused object stops publication;
 merge the latest snapshot and retry with its current-envelope SHA256.
 
-The publisher checks up to four reused objects at a time. After a transport
+The publisher checks reused objects in parallel. It uses the available CPU
+count up to 16 concurrent requests. If the host does not report a count,
+it uses four. After a transport
 failure it repeats the affected HEAD checks in sequence. It can also repeat
 the public read of an immutable upload once after a transport failure.
 These checks do not repeat a PUT. A certificate error, an HTTP error, or a

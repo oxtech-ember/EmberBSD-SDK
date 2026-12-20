@@ -538,9 +538,11 @@ def _source_reuse_key(path, name, digest):
         with path.open('rb') as archive:
             digest = hashlib.file_digest(archive, 'sha256').hexdigest()
     if digest != expected:
+        print(f'warning: {name} has a stale Ports reuse digest', file=sys.stderr)
         return None  # A prior build of the same name cannot label new bytes.
     forward = root / 'reuse-keys' / key
     if not forward.is_file() or read_bytes(forward, limit=1024).decode('ascii').split() != [name, digest]:
+        print(f'warning: {name} has no matching forward Ports reuse record', file=sys.stderr)
         return None
     return key
 
@@ -666,6 +668,8 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
     if len(records) != len(paths):
         raise SDKError('pkg_info did not return one record per archive')
     entries = dict(reused)
+    keyed = unsigned = signed_inputs = 0
+    missing = []
     bases = {item['name'].rsplit('-', 1)[0] for item in reused.values()}
     for (identity, path, before, digest), record in zip(paths, records):
         node = nodes[identity]
@@ -708,12 +712,28 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
             raise SDKError('package payload exceeds its declared unpacked size')
         verify_stable(path, before)
         old = previous.get(node['root'])
-        key = _source_reuse_key(path, name, digest) if role == 'target' and not signed else None
+        key = None
+        if role == 'target':
+            if signed:
+                signed_inputs += 1
+            else:
+                unsigned += 1
+                key = _source_reuse_key(path, name, digest)
+                if key:
+                    keyed += 1
+                elif len(missing) < 3:
+                    missing.append(name)
         entries[identity] = dict(node=node, path=path, before=before, record=record, name=name, size=size, signed=signed,
                                  reuse_key=key,
                                  license=_package_license(record),
                                  artifact=old['artifact'] if old else
                                  spec['id'] + '-' + hashlib.sha256(identity.encode()).hexdigest()[:24])
+    if unsigned or signed_inputs:
+        message = (f"{spec['id']}: Ports reuse keys for {keyed}/{unsigned} new unsigned packages, "
+                   f"{signed_inputs} signed inputs")
+        if missing:
+            message += '. Check reuse-by-name and reuse-keys for ' + ', '.join(missing)
+        print(message, file=sys.stderr)
     # Reused archives keep their authenticated runtime edges. A current source
     # profile cannot redefine the dependencies of an unchanged binary. compose
     # checks new archives and affected consumers against the merged inventory.

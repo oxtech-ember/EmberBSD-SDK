@@ -18,6 +18,7 @@ import time
 
 from . import os_update
 from .binary_catalog import load_release_catalogs
+from .cpu_capacity import available_cpu_count
 from .errors import SDKError, TransportError
 from .jsonio import json_bytes, loads_json
 from .paths import open_regular, stable_identity, verify_stable
@@ -351,8 +352,11 @@ def _check_reused_sizes(public, objects):
             raise SDKError(f'reused current object size differs: {key}')
 
     retry = []
-    # Bound simultaneous TLS handshakes on a busy delivery endpoint.
-    pool = ThreadPoolExecutor(max_workers=4)
+    # Use the SDK process capacity. Limit simultaneous TLS handshakes on
+    # large hosts even when the delivery endpoint has thousands of objects.
+    if not objects:
+        return
+    pool = ThreadPoolExecutor(max_workers=min(16, available_cpu_count() or 4))
     try:
         pending = {pool.submit(check, *item): item for item in objects}
         for request in as_completed(pending):
