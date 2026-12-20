@@ -405,10 +405,11 @@ def stage_key(target, llvm_source, compiler, digest, *, libedit=None, libedit_so
     return hashlib.sha256(encoded).hexdigest()
 
 
-def unread_system_files(rows, observed, runtime_root):
+def unread_system_files(rows, observed, runtime_root, receipts):
     """Exclude content edits only after both Clang builds and OS dependencies.
 
-    sys/sys installs headers by basename. The link base also uses individual
+    sys/sys installs headers by basename. For other include directories,
+    require the same regular installed path in both phases. The base uses
     kernel sources through .PATH, such as subr_acl_nfs4.c in libc. Require a
     measured source in that directory and retain every ambiguous basename.
     """
@@ -436,7 +437,14 @@ def unread_system_files(rows, observed, runtime_root):
         parent, name = os.path.split(path)
         if name in used:
             continue
-        if ((parent == 'sys/sys' and name.endswith('.h')) or
+        installed = 'usr/include/' + path[4:]
+        if (name.endswith('.h') and re.fullmatch(r'sys/[a-zA-Z0-9_-]+', parent)
+                and parent != 'sys/sys'):
+            header = receipts['headers']['outputs'].get(installed)
+            if (header and header.get('kind') == 'file' and
+                    header == receipts['base']['outputs'].get(installed)):
+                unused.append(path)
+        elif ((parent == 'sys/sys' and name.endswith('.h')) or
                 (borrowed and parent == 'sys/kern' and name.endswith('.c'))):
             unused.append(path)
     return sorted(unused)
@@ -488,7 +496,7 @@ def make_record(receipts, git, target, *, link_base=False, runtime_root=None):
                          and os.path.basename(path) not in installed)
     else:
         private = private_driver_headers(rows, receipts, root)
-    unused = unread_system_files(rows, observed, runtime_root) if link_base else []
+    unused = unread_system_files(rows, observed, runtime_root, receipts) if link_base else []
     digest = inputs_digest(rows, directories, private, link_base=link_base)
     return dict(format=FORMAT, version=VERSION, target=target, os_commit=commit, unread_files=unused,
                 directories=directories, phases=phases, inputs=digest, private_headers=private, link_base=link_base,
@@ -502,7 +510,7 @@ def read_record(path):
             type(record.get('version')) is not int or record['version'] != VERSION or
             type(record.get('link_base', False)) is not bool or
             not isinstance(record.get('unread_files', []), list) or
-            not all(isinstance(name, str) and re.fullmatch(r'sys/(?:sys/[^/]+\.h|kern/[^/]+\.c)', name)
+            not all(isinstance(name, str) and re.fullmatch(r'sys/(?:[a-zA-Z0-9_-]+/[^/]+\.h|kern/[^/]+\.c)', name)
                     for name in record.get('unread_files', [])) or
             not isinstance(record.get('directories'), list) or
             not all(isinstance(value, str) and value and not value.startswith('/') and

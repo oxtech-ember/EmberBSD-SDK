@@ -561,9 +561,10 @@ class LLVMCoordinator:
         return record
 
     def compiler_inputs(self, full):
-        # GNU Makefiles and libtool contain real compiler paths. When a rebuilt
-        # C library leaves the runtime and all headers unchanged, use the
-        # previous complete, measured pair. Never rewrite a stage manifest.
+        # Keep GNU compiler paths stable for an identical runtime. The final
+        # distribution installs current headers. Track their changes separately
+        # from the original, verified stage manifest.
+        self.compiler_headers = {}
         current = self.runtime_root, self.stage_root
         if not self.link_base:
             return current
@@ -587,7 +588,8 @@ class LLVMCoordinator:
                         (stage, root / 'bootstrap-stage', foundation / 'base'))):
                 return current
             old = signature['runtime']['manifest']
-            if not runtime_refresh.same_compiler_inputs(old, full):
+            changes = runtime_refresh.compiler_header_changes(old, full)
+            if changes is None:
                 return current
             target = self.options['target']
             measured = llvm_runtime.validate_stage(str(stage), target=target,
@@ -597,6 +599,7 @@ class LLVMCoordinator:
             llvm_runtime.validate_bootstrap_pair(str(root / 'bootstrap-stage'), measured, target=target)
             # The final builder checks the selected base, source history,
             # compiler and recipe again under the usual context locks.
+            self.compiler_headers = changes
             return str(root), str(foundation)
         except (SDKError, KeyError, IndexError, ValueError, TypeError, OSError, RuntimeError):
             return current
@@ -683,6 +686,7 @@ class LLVMCoordinator:
                                             'tools': self.tools}
             with self.phase_jobs(final_options):
                 final = self.builder_type(final_options, receipts=self.receipts)
+                final.compiler_headers = self.compiler_headers
                 final.coordinator_tools_ready = tools_ready
                 if self.tools_new:
                     final.tools_new_in_run = True

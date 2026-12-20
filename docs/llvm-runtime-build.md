@@ -17,6 +17,9 @@ The link stages omit driver headers and modules. For a development profile,
 the SDK combines OS compiler dependencies with the headers read by both
 Clang runtime builds. The Clang records include CMake probes and link tests.
 A content edit to an unused regular header in `sys/sys` can keep these stages.
+For other `sys/<directory>/*.h` files, both phases must also record the
+same regular file at `usr/include/<directory>/<name>`. A matching basename
+in any compiler input keeps the dependency.
 The C base also reads individual C files from `sys/kern` through `.PATH`.
 The SDK records those dependencies so an unrelated kernel edit can keep LLVM.
 If a prepared source changes, the SDK checks the make targets of a completed
@@ -35,10 +38,14 @@ The coordinator reads each Git tree delta once per run. The SDK also passes
 `GNU_HEADER_TRACE` to Clang builds that use the target libtool. After a
 successful distribution it removes duplicate paths from large records.
 
-A new foundation can produce the same verified runtime and headers.
-In this case the SDK keeps the previous compiler paths for GNU programs
-and libtool. After a producer change, the SDK checks the rebuilt outputs
-before it can keep objects. Each stage reports its time on standard error.
+When the verified runtime outputs and compiler inputs match, the SDK can
+keep the previous compiler paths for GNU programs and libtool. It validates
+the original bootstrap and full stages as a pair. For edits to regular
+headers, the object context records the current hashes separately. The
+planner refreshes consumers on each edit or revert. The final build uses
+the current OS headers. Ports checks the libtool and GNU include records
+before it reuses a configuration. Added, removed or retargeted headers
+require a new selection. Each stage reports its time on standard error.
 
 The headers, C base and final target objects have separate configurations.
 They share the selected native tools tree. The first phase that actually runs

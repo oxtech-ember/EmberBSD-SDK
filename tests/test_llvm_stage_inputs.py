@@ -130,11 +130,18 @@ class StageInputTests(TemporaryCase):
     def test_link_header_delta_needs_two_traces_and_os_dependencies(self):
         for name in ('first', 'second', 'direct', 'unused'):
             write(self.os / f'sys/sys/{name}.h', '/* base */')
+        for name in ('first', 'unused', 'private', 'alias', 'partial'):
+            write(self.os / f'sys/netinet6/{name}.h', '/* base */')
         commit(self.os)
         write(self.objects / 'lib/libc/gen/test.d', f'obj.o: {self.os}/sys/sys/direct.h\n')
         receipts = self.receipts()
         for phase, goal in (('headers', 'bootstrap-llvm-headers'), ('base', 'bootstrap-llvm')):
             receipts[phase].update(plan=[[goal]], outputs={})
+        for receipt in receipts.values():
+            for name in ('first', 'unused', 'alias'):
+                receipt['outputs']['usr/include/netinet6/' + name + '.h'] = dict(
+                    kind='symlink' if name == 'alias' else 'file', sha256='1' * 64)
+        receipts['headers']['outputs']['usr/include/netinet6/partial.h'] = dict(kind='file')
         def record():
             return inputs.make_record(receipts, git, 'aarch64', link_base=True, runtime_root=self.root)
         write(self.root / 'bootstrap-work/clang-headers.json', '["usr/include/sys/first.h"]')
@@ -142,6 +149,9 @@ class StageInputTests(TemporaryCase):
         write(self.root / 'full-work/clang-headers.json', '["usr/include/sys/second.h"]')
         evidence = record()
         self.assertEqual(inputs.read_record(self.write_record(evidence)), evidence)
+        self.assertIn('sys/netinet6/unused.h', evidence['unread_files'])
+        for name in ('first', 'private', 'partial', 'alias'):
+            self.assertNotIn(f'sys/netinet6/{name}.h', evidence['unread_files'])
         self.assertIn('sys/sys/unused.h', evidence['unread_files'])
         for name in ('first', 'second', 'direct'):
             self.assertNotIn(f'sys/sys/{name}.h', evidence['unread_files'])
@@ -149,6 +159,8 @@ class StageInputTests(TemporaryCase):
             return inputs.selected_inputs_changed(git, str(self.os), evidence['os_commit'],
                 git(self.os, 'rev-parse', 'HEAD'), evidence['directories'], link_base=True,
                 unread_files=evidence['unread_files'])
+        self.change('sys/netinet6/unused.h')
+        self.assertFalse(changed())
         self.change('sys/sys/unused.h')
         self.assertFalse(changed())
         (self.os / 'sys/sys/unused.h').unlink()

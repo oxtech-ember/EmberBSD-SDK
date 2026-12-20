@@ -760,7 +760,15 @@ class SysrootBuilder:
                 libedit.validate_identity(new['libedit'])
                 old['libedit'] = copy.deepcopy(new['libedit'])
                 edit_roots.update((previous[0], selected[0]))
-            if not changed and not edit_roots and runtime is None:
+            # A retained compiler still needs consumer refresh on header edits.
+            # Compare both overlays so a revert also refreshes its consumers.
+            previous = old.pop('compiler_headers', {})
+            selected = new.get('compiler_headers', {})
+            if selected:
+                old['compiler_headers'] = selected
+            header_delta = {name for name in previous.keys() | selected.keys()
+                            if previous.get(name) != selected.get(name)}
+            if not changed and not edit_roots and runtime is None and not header_delta:
                 return False
             prefixes = tuple('EMBER_' + name.upper().replace('-', '_') + '_SOURCE='
                              for name in changed if name in common_packages)
@@ -832,6 +840,8 @@ class SysrootBuilder:
                 self.runtime_refresh_changed = checked['changed']
             extra = (dict(extra_headers=runtime['headers'], extra_linked=runtime['linked'])
                      if runtime_kind in ('cpp', 'bootstrap', 'unchanged-full') else {})
+            if header_delta:
+                extra['extra_headers'] = tuple(sorted(header_delta.union(extra.get('extra_headers', ()))))
             if getattr(self, 'llvm_phase', None) == 'headers' and self.compiler_family() == 'clang':
                 # Native producers have their own tools-context refresh.
                 extra['scan_consumers'] = False
@@ -860,7 +870,7 @@ class SysrootBuilder:
                                                       self.refresh_nested_outputs,
                                                       allowed_source_roots=sorted(source_roots),
                                                       file_outputs=self.refresh_file_outputs, **extra)
-            return bool(self.refresh_dirs) or runtime is not None or bool(changed)
+            return bool(self.refresh_dirs) or runtime is not None or bool(changed or header_delta)
         except (KeyError, TypeError, AttributeError):
             return False
 
@@ -1209,6 +1219,8 @@ class SysrootBuilder:
         return data
 
     def context_signature(self, path):
+        if path == self.paths['objects'] and getattr(self, 'compiler_headers', None):
+            return dict(self.signature, compiler_headers=self.compiler_headers)
         if self.compiler_family() != 'clang' or path != self.paths['tools']:
             return self.signature
         # OS native tools do not link the target runtime. Reuse their one tree

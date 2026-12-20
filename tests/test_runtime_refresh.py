@@ -287,15 +287,40 @@ class RuntimeRefreshTests(unittest.TestCase):
             b['files'][b['artifacts']['builtins']] = '7' * 64
             self.assertIsNone(compare(old, new))
 
-    def test_compiler_reuse_requires_identical_headers_and_runtime(self):
+    def test_compiler_reuse_only_accepts_existing_plain_header_edits(self):
         old, new, _ = self.full_contexts()
         a, b = (item['runtime']['manifest'] for item in (old, new))
-        self.assertFalse(runtime_refresh.same_compiler_inputs(a, b))
-        b['base']['files'] = dict(a['base']['files'])
+        changes = runtime_refresh.compiler_header_changes
+        name = 'usr/include/zlib.h'
+        self.assertIsNone(changes(a, b))
+        self.assertIsNone(changes(b, a))
+        a['base']['files'][name] = 'a' * 64
         b['base']['files']['usr/lib/libc.a'] = 'e' * 64
-        self.assertTrue(runtime_refresh.same_compiler_inputs(a, b))
+        self.assertEqual(changes(a, b), {name: '7' * 64})
+        b['base']['files'][name] = 'a' * 64
+        self.assertEqual(changes(a, b), {})
+        b['base']['symlinks']['usr/include/alias.h'] = 'zlib.h'
+        self.assertIsNone(changes(a, b))
+        del b['base']['symlinks']['usr/include/alias.h']
         b['files'][b['artifacts']['builtins']] = 'f' * 64
-        self.assertFalse(runtime_refresh.same_compiler_inputs(a, b))
+        self.assertIsNone(changes(a, b))
+
+    def test_retained_compiler_refreshes_direct_consumers_on_edit_and_revert(self):
+        old, _, _ = self.full_contexts()
+        name = 'usr/include/sys/example.h'
+        edited = dict(old, compiler_headers={name: '1' * 64})
+        for previous, selected in ((old, edited), (edited, old)):
+            fake = SimpleNamespace(
+                paths={'os': '/os', 'objects': '/obj'}, context_signature=lambda path: selected,
+                COMMON_SOURCES=SysrootBuilder.COMMON_SOURCES, environment={},
+                compatible_context=lambda candidate, path: candidate['signature'] == selected)
+            fake.reuse_signature = SysrootBuilder.reuse_signature.__get__(fake)
+            with patch('emberbsd_sdk.sysroot_builder.prepared_refresh.plan', return_value=[]) as plan:
+                self.assertTrue(SysrootBuilder.plan_prepared_refresh(fake, {'signature': previous}, '/obj'))
+                self.assertEqual(plan.call_args.kwargs['extra_headers'], (name,))
+                plan.reset_mock()
+                self.assertFalse(SysrootBuilder.plan_prepared_refresh(fake, {'signature': selected}, '/obj'))
+                plan.assert_not_called()
 
     def test_identical_full_runtime_accepts_new_foundation_and_refreshes_moved_consumers(self):
         old, new, _ = self.full_contexts()

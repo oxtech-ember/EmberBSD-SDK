@@ -143,10 +143,18 @@ def full_payload(manifest, *, rebuilt=False):
     return result
 
 
-def same_compiler_inputs(old, new):
-    """Retain a completed compiler only if the target headers also match."""
-    return (full_payload(old) == full_payload(new) and
-            not _changed_base_headers(old['base'], new['base']))
+def compiler_header_changes(old, new):
+    """Return plain header edits for an identical compiler, or None on a miss."""
+    if full_payload(old) != full_payload(new):
+        return None
+    before, after = old['base'], new['base']
+    changes = {}
+    for name in _changed_base_headers(before, after):
+        if any(name not in base['files'] or name in base['symlinks']
+               for base in (before, after)):
+            return None
+        changes[name] = after['files'][name]
+    return changes
 
 
 def unchanged_full_update(before, after):

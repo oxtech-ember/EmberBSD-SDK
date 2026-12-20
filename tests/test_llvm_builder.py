@@ -824,7 +824,12 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         full['base']['files']['usr/lib/libc.a'] = 'c' * 64
         self.assertEqual(coordinator.compiler_inputs(full), (str(old), str(stages / key)))
         full['base']['files']['usr/include/stdint.h'] = '1' * 64
+        self.assertEqual(coordinator.compiler_inputs(full), (str(old), str(stages / key)))
+        self.assertEqual(coordinator.compiler_headers, {'usr/include/stdint.h': '1' * 64})
+        self.assertEqual(fixture.record['base']['files']['usr/include/stdint.h'], 'e' * 64)
+        full['base']['files']['usr/include/new.h'] = '2' * 64
         self.assertEqual(coordinator.compiler_inputs(full), fresh)
+        self.assertEqual(coordinator.compiler_headers, {})
         full = copy.deepcopy(fixture.record)
         (bootstrap / fixture.builtins).write_bytes(b'corrupt')
         self.assertEqual(coordinator.compiler_inputs(full), fresh)
