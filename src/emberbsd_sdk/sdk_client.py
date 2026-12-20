@@ -1227,6 +1227,8 @@ def run_profile_node(config, node, key, target):
 def execute(args, *, default_config=None):
     """Execute a parsed component, profile or download command."""
     try:
+        if args.dry_run and args.command != 'cache-clean':
+            raise SDKError('--dry-run requires cache-clean')
         if args.if_missing and (args.command != 'install' or not (args.roots or args.sets) or args.target is not None):
             raise SDKError('--if-missing requires install with --package and/or --set selections, without --target')
         os_fetch = args.command == 'fetch-os-update'
@@ -1286,6 +1288,14 @@ def execute(args, *, default_config=None):
                 raise SDKError('source-plan uses configured source.state and target; no binary state/cache/sysroot options')
             return plan_source_selection(config, sets=args.sets, roots=args.roots)
         config = _read_only_directories(config, args.state_dir, args.cache_dir, args.command)
+        if args.dry_run:
+            root = Path(config['cache_dir'])
+            archives = sum(row[2] for row in PackageCache.entries(root))
+            metadata = sum(path.stat().st_size for path in MetadataCache(root / 'metadata').obsolete(())
+                           if path.is_file())
+            print(f'Cache {root}: {archives} archive and partial bytes, {metadata} metadata bytes. '
+                  'Installed files and build objects stay in place.')
+            return 0
         with ExitStack() as temporary:
             if not fetching:
                 state = Path(config['state_dir'])

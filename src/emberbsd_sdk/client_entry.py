@@ -112,7 +112,9 @@ def _client_parser(*, require_config):
     parser.add_argument('--set', action='append', default=[], dest='sets')
     parser.add_argument('--package', action='append', default=[], dest='roots')
     parser.add_argument('--if-missing', action='store_true',
-                        help='install explicit packages only if at least one is absent locally')
+                        help='install packages or accepted sets only if something is absent locally')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='cache-clean: estimate removable package and metadata bytes without changes')
     parser.add_argument('--target', help='also acquire the application sysroot for this target')
     parser.add_argument('--installed', action='store_true', help='plan updates for installed packages')
     parser.add_argument('--interval', type=float, help='seconds between auto-update attempts (default: 3600)')

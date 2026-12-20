@@ -21,6 +21,8 @@ of the last seen release. The client fetches indexes only for configured
 repositories. With these entries cached and current, a normal install reads
 only the channel pointer from the network before it plans the selection.
 The client checks the size and SHA256 of each entry against its signed reference.
+Use `cache-clean --dry-run` to estimate archive, partial download and metadata bytes.
+The preview does not lock the cache. A concurrent download can change the estimate.
 `cache-clean` removes cached
 archives/partials and that metadata only, preserving installed files,
 pkgdb, incremental build objects and remembered roots. Writer locks fail quickly

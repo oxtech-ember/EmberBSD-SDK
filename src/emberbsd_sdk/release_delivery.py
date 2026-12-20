@@ -506,8 +506,8 @@ class MetadataCache:
             pass  # A cache miss is not an error; another reader may have stored it.
         return data
 
-    def keep(self, references):
-        """Drop entries that this release no longer references and stale temporary files."""
+    def obsolete(self, references):
+        """Select unreferenced metadata and stale temporary files."""
         wanted = {reference['sha256'] for reference in references}
         try:
             entries = list(self.root.iterdir())
@@ -518,7 +518,11 @@ class MetadataCache:
                 continue
             if re.fullmatch('[0-9a-f]{64}', path.name) or (
                     path.name.startswith('.release-') and _older_than(path, 86400)):
-                _ignore_os_error(path.unlink, missing_ok=True)
+                yield path
+
+    def keep(self, references):
+        for path in self.obsolete(references):
+            _ignore_os_error(path.unlink, missing_ok=True)
 
 
 def _ignore_os_error(call, *args, **kwargs):

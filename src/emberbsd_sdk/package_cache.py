@@ -166,15 +166,27 @@ class PackageCache:
         partial.replace(destination)
         return destination
 
+    @staticmethod
+    def entries(root):
+        """List regular cached archives and partial downloads without creating a cache."""
+        try:
+            contents = os.scandir(root)
+        except FileNotFoundError:
+            return
+        with contents:
+            for entry in contents:
+                if re.fullmatch(r'[0-9a-f]{64}\.(tgz|part)', entry.name):
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(info.st_mode):
+                        yield info.st_mtime_ns, Path(entry.path), info.st_size
+
     def trim(self, limit, *, keep=()):
         if type(limit) is not int or limit < 0:
             raise SDKError('cache limit must be a nonnegative byte count')
-        entries = []
-        for path in self.root.iterdir():
-            if re.fullmatch('[0-9a-f]{64}\\.(tgz|part)', path.name) and not path.is_symlink():
-                info = path.stat()
-                if path.is_file():
-                    entries.append((info.st_mtime_ns, path, info.st_size))
+        entries = list(self.entries(self.root))
         size = sum(row[2] for row in entries)
         removed = 0
         for _, path, length in sorted(entries):

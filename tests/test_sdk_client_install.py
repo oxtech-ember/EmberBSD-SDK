@@ -58,6 +58,28 @@ class ClientInstallTests(install_fixture.InstallTests):
         output.flush()
         return result, output.buffer.getvalue().decode() + errors.getvalue()
 
+    def test_cache_preview_selects_only_managed_files_and_does_not_write(self):
+        root = self.work / 'cache'
+        metadata = root / 'metadata'
+        metadata.mkdir(parents=True, exist_ok=True)
+        (root / ('a' * 64 + '.tgz')).write_bytes(b'123')
+        (root / ('b' * 64 + '.part')).write_bytes(b'4567')
+        (metadata / ('c' * 64)).write_bytes(b'12')
+        (root / 'unrelated').write_text('keep')
+        (root / ('d' * 64 + '.tgz')).symlink_to('unrelated')
+        before = sorted(root.rglob('*'))
+        with patch('emberbsd_sdk.sdk_client.HTTPStore', side_effect=SDKError('network requested')):
+            status, output = self.run_client('cache-clean', '--dry-run')
+        self.assertEqual(status, 0, output)
+        self.assertIn('7 archive and partial bytes, 2 metadata bytes', output)
+        self.assertEqual(sorted(root.rglob('*')), before)
+        status, output = self.run_client('cache-clean')
+        self.assertEqual(status, 0, output)
+        self.assertFalse((metadata / ('c' * 64)).exists())
+        self.assertEqual([path.name for path in root.glob('*.tgz')], ['d' * 64 + '.tgz'])
+        self.assertEqual((root / 'unrelated').read_text(), 'keep')
+        self.assertNotEqual(self.run_client('install', '--dry-run')[0], 0)
+
     def test_list_reads_signed_private_snapshot_without_publication(self):
         with patch('emberbsd_sdk.release_delivery.publish_directory_noreplace',
                    side_effect=RuntimeError('public publication unavailable')) as publish:
