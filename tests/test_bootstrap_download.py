@@ -89,6 +89,9 @@ class BootstrapDownloadTest(unittest.TestCase):
     def test_partial_archive_resumes_at_the_saved_offset(self):
         self.transfer('partial')
 
+    def test_successful_short_response_resumes_to_the_signed_size(self):
+        self.transfer('short')
+
     def test_server_ignoring_range_restarts_the_archive(self):
         self.transfer('no-range')
 
@@ -139,7 +142,7 @@ class BootstrapDownloadTest(unittest.TestCase):
                         with stalled:
                             reply(b'200 OK', PAYLOAD, len(PAYLOAD))
                     else:
-                        reply(b'200 OK', PAYLOAD[:7], len(PAYLOAD))
+                        reply(b'200 OK', PAYLOAD[:7], 7 if fault == 'short' else len(PAYLOAD))
                         if fault == 'no-range':
                             reply(b'200 OK', PAYLOAD, len(PAYLOAD))
                             reply(b'200 OK', PAYLOAD, len(PAYLOAD))
@@ -157,7 +160,8 @@ class BootstrapDownloadTest(unittest.TestCase):
             env = dict(os.environ, CURL_CA_BUNDLE=str(cert), NO_PROXY='localhost,127.0.0.1',
                        no_proxy='localhost,127.0.0.1')
             function = 'get' if fault == 'handshake' else 'get_archive'
-            command = match.group() + f'\n{function} "$1" "$2"\n'
+            length = f' {len(PAYLOAD)}' if function == 'get_archive' else ''
+            command = match.group() + f'\n{function} "$1" "$2"{length}\n'
             try:
                 result = subprocess.run(['/bin/sh', '-c', command, 'test-get',
                                          f'https://localhost:{port}/payload', str(output)],
@@ -166,7 +170,8 @@ class BootstrapDownloadTest(unittest.TestCase):
                 worker.join(timeout=27)
             self.assertFalse(errors, errors)
             self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
-            expected = {'handshake': [False], 'partial': [False, True], 'no-range': [False, True, False]}
+            expected = {'handshake': [False], 'partial': [False, True],
+                        'short': [False, True], 'no-range': [False, True, False]}
             self.assertEqual(accepted, expected[fault])
             self.assertEqual(output.read_bytes(), PAYLOAD)
 

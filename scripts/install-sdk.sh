@@ -52,7 +52,15 @@ get_archive() {
     # A proxy may close a long successful response before its last byte.
     # Only resume the private partial archive. check_file verifies the complete
     # file against signed metadata before tar reads it.
-    if get "$1" "$2"; then return 0; else status=$?; fi
+    if get "$1" "$2"; then
+        # Some curl builds report a partial response but exit successfully
+        # with --retry. Resume only when the signed size shows a short file.
+        received=$(/usr/bin/stat -f %z "$2") || return 1
+        [ "$received" -lt "$3" ] || return 0
+        status=18
+    else
+        status=$?
+    fi
     for attempt in 1 2 3; do
         case "$status" in
             18|28|56|92) [ -s "$2" ] || return "$status" ;;
@@ -134,8 +142,9 @@ verify "$temporary/release.p7m" "$temporary/release.json"
 selected=$(bootstrap_index "$temporary/release.json") || fail "cannot select the bootstrap archive"
 path=$(field "$temporary/release.json" "artifacts.$selected.path")
 case "$path" in /*|*../*) fail "invalid bootstrap path" ;; esac
-get_archive "$base/current/host/darwin-arm64/${path##*/}" "$temporary/sdk.tar.gz"
-check_file "$temporary/sdk.tar.gz" "$(field "$temporary/release.json" "artifacts.$selected.size")" "$(field "$temporary/release.json" "artifacts.$selected.sha256")"
+archive_size=$(field "$temporary/release.json" "artifacts.$selected.size")
+get_archive "$base/current/host/darwin-arm64/${path##*/}" "$temporary/sdk.tar.gz" "$archive_size"
+check_file "$temporary/sdk.tar.gz" "$archive_size" "$(field "$temporary/release.json" "artifacts.$selected.sha256")"
 /bin/mkdir "$temporary/unpack"
 /usr/bin/tar -xzf "$temporary/sdk.tar.gz" -C "$temporary/unpack"
 [ -x "$temporary/unpack/ember-sdk/bin/ember-sdk" ] || fail "bootstrap has no SDK launcher"
