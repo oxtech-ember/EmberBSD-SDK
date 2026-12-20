@@ -48,6 +48,20 @@ def cache_root(host_prefix, *, fallback=None):
     return str(Path(selected))
 
 
+def compile_cache(native, base, namespace, *, compiler_check='content'):
+    """Return the selected SDK launcher and environment, if installed."""
+    from .host_prefix import validate_host_executable
+    root = Path(native.bundle_root)
+    launcher = root / 'bin/ccache'
+    if not launcher.is_file():
+        return None
+    validate_host_executable(str(root), str(launcher), native.host, search_path=native.path)
+    cache = Path(cache_root(root, fallback=Path.home() / '.cache/emberbsd')) / 'ccache'
+    env = ccache_environment(base, namespace, compiler_check=compiler_check)
+    env['CCACHE_DIR'] = str(cache)
+    return str(launcher), env
+
+
 def pkgsrc_export_root(host_prefix, *, configured=None, source_pkgsrc=None):
     """Select the shared stage root used by profile and release producers.
 

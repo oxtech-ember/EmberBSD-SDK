@@ -290,7 +290,9 @@ its incremental builder on each run.
   `MKREPRO_TIMESTAMP` of the plan. If the profile includes sets and
   their default kernel (`EMBER64` for AArch64 or `GENERIC` for earmv7hf),
   the sets producer builds the kernel. The kernel edge uses the inspected
-  objects and tools of that build for modules and device trees. A kernel-only
+  objects and tools of that build for modules and device trees.
+  The default kernel from a sets profile stays in the shared sets workspace
+  under `kernels`. Each project gets a result record with its output paths. A kernel-only
   profile or a different configuration runs the standalone builder.
   OS stages share one Ninja
   pool of depth 1; `build.sh` runs the jobs that the stage took from the
@@ -305,6 +307,11 @@ its incremental builder on each run.
   objects and native tools, including references to a moved source. The
   immutable LLVM stages also bind the libedit source and its receipt
   because the bootstrap installs libedit headers.
+  When `devel/ccache` is installed in the host prefix, the development
+  distribution uses it for direct Clang C and C++ object rules. The cache
+  keeps the source path spelling for debug information. Host tool rules,
+  links and header traces use the compiler directly. The standalone release
+  command has no compiler cache requirement.
   The builder rejects incompatible object records.
   Keep `SETS_SDK/obj/os-<ctx>`, `tools-<ctx>`, `llvm-<ctx>` and
   `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below

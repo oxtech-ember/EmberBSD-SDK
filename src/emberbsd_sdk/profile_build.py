@@ -334,7 +334,16 @@ def run_node(work, node_id, key, config):
     prefix = os.path.realpath(config['host_prefix'])
     # A producer can remove the outputs of an earlier result, so that result is
     # no longer valid. Remove its record before the producer starts.
-    state = config.get('sets_work', work) if node_id == 'os:sets' else work
+    state = work
+    if (node['kind'] == 'os-stage' and plan['profile']['os']['sets'] and
+            build_profile.in_sets_workspace(node_id, node['identity'])):
+        state = config.get('sets_work', work)
+
+    def save(outputs, **details):
+        _write_record(state, node, outputs, **details)
+        if Path(state) != Path(work):
+            _write_record(work, node, outputs, **details)
+
     Path(state, record_name(node_id)).unlink(missing_ok=True)
     if Path(state) != Path(work):
         Path(work, record_name(node_id)).unlink(missing_ok=True)
@@ -391,10 +400,10 @@ def run_node(work, node_id, key, config):
         _write_record(work, node, {'pkgsrc-export': result['directory']})
     elif node_id == 'os:tools':
         # build.sh of each consumer builds or reuses the tools in its object tree.
-        _write_record(work, node, {})
+        save({})
     elif node['identity'].get('stage') == 'kernel':
         config_name = node['identity']['config']
-        out = Path(work, 'kernels')
+        out = Path(state, 'kernels')
         env = process.sanitized_environment()
         if 'host_sysroot' in config:
             env['EMBER_HOST_SYSROOT'] = config['host_sysroot']
@@ -419,13 +428,11 @@ def run_node(work, node_id, key, config):
             env['NETBSD2_JOBS'] = str(jobs)
             _run([os.path.join(prefix, 'bin/mksh'), os.path.join(config['os_source'], KERNEL_BUILDER),
                   str(out), node.get('kernel_config', config_name)], env=env)
-        _write_record(work, node, {name: str(out / name) for name in node['outputs']})
+        save({name: str(out / name) for name in node['outputs']})
     elif node['identity'].get('stage') == 'sets':
         outputs = _release(work, node, nodes, plan, config, prefix)
         kernel_files = build_profile.sets_kernel_files(outputs, plan['profile']['platform']['target'])
-        _write_record(state, node, outputs, kernel_files=kernel_files)
-        if Path(state) != Path(work):
-            _write_record(work, node, outputs, kernel_files=kernel_files)
+        save(outputs, kernel_files=kernel_files)
     else:
         raise SDKError(f'{node_id}: {runnable(node)}')
     return 0
@@ -459,6 +466,30 @@ def _target_version(source):
     return versions[0]
 
 
+def _compile_environment(builder, argv):
+    """Cache only direct Clang object builds of the development distribution."""
+    env = builder.environment
+    if (len(argv) < 2 or argv[1] != os.path.join(builder.paths['os'], 'build.sh') or
+            'CC_PRINT_HEADERS' in env or 'CC_PRINT_HEADERS_FILE' in env or
+            builder.compiler_family() != 'clang'):
+        return env
+    from . import workspace
+    compiler = builder.compiler_record
+    # Use the compiler digests that preflight has already checked.
+    identity = ':'.join([compiler['version'], compiler['triplet'],
+                         *(compiler['binaries'][role]['sha256'] for role in ('cc', 'cxx'))])
+    cache = workspace.compile_cache(builder.native, builder.paths['os'],
+                                    'os-' + compiler['triplet'], compiler_check='string:' + identity)
+    if cache is None:
+        return env
+    launcher, settings = cache
+    # Keep source names and DWARF paths byte-identical to direct Clang.
+    # BASEDIR would rewrite absolute compiler arguments into relative paths.
+    settings['CCACHE_BASEDIR'] = ''
+    settings.pop('CCACHE_NOHASHDIR', None)
+    return dict(env, EMBER_CCACHE=launcher, **settings)
+
+
 def _release(work, node, nodes, plan, config, prefix):
     """Build the sets of NODE with the OS release builder; return the set files."""
     from .os_release_builder import OSReleaseBuilder
@@ -471,6 +502,9 @@ def _release(work, node, nodes, plan, config, prefix):
         # Only this development profile builds the distribution immediately
         # after the runtime. The distribution supplies the complete sysroot.
         LLVM_LINK_BASE = True
+
+        def command_environment(self, argv):
+            return _compile_environment(self, argv)
 
     reason = runnable(node, plan['checkouts'])
     _require(reason is None, f'{node["id"]}: {reason}')
@@ -588,9 +622,10 @@ def build(plan, *, work, command, ninja, jobs, explain=False, pass_fds=(), sets_
             raise SDKError(f'another profile-build uses {work}') from exc
         if sets_work is not None and Path(sets_work) != work:
             for node in plan['nodes']:
-                if node['id'] == 'os:sets' and node['decision']['action'] == 'ready':
+                if (build_profile.in_sets_workspace(node['id'], node['identity']) and
+                        node['decision']['action'] == 'ready'):
                     record = build_profile._record(sets_work, node['id'], node['input_key'], node['outputs'])
-                    _require(record is not None, 'the sets result changed; run profile-build again')
+                    _require(record is not None, f'{node["id"]} changed; run profile-build again')
                     path = Path(work, record_name(node['id']))
                     path.parent.mkdir(exist_ok=True)
                     if not path.is_file() or read_json(path) != record:

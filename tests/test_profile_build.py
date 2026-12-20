@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import shutil
 import sys
 import tempfile
@@ -61,6 +62,35 @@ tokens = os.read(descriptor, 64)
 os.write(descriptor, tokens)
 open(os.environ['FAKE_LOG'], 'w').write(' '.join(sys.argv[1:]) + ' tokens=%d' % len(tokens))
 '''
+
+
+class CompileEnvironmentTests(unittest.TestCase):
+    def test_only_development_object_commands_use_the_selected_cache(self):
+        compiler = dict(version='1.2.3', triplet='aarch64--netbsd',
+                        binaries={role: dict(sha256=role * 4) for role in ('cc', 'cxx')})
+        builder = SimpleNamespace(paths={'os': '/src'}, environment={}, native=object(),
+                                  compiler_family=lambda: 'clang', compiler_record=compiler)
+        argv = ['sh', '/src/build.sh', 'distribution']
+        cache = ('/host/bin/ccache', {'CCACHE_DIR': '/cache', 'CCACHE_NOHASHDIR': 'true'})
+        with mock.patch.object(workspace, 'compile_cache', return_value=cache) as select:
+            env = profile_build._compile_environment(builder, argv)
+            self.assertEqual(env['EMBER_CCACHE'], cache[0])
+            self.assertEqual(env['CCACHE_BASEDIR'], '')
+            self.assertNotIn('CCACHE_NOHASHDIR', env)
+            self.assertEqual(builder.environment, {})
+            original = select.call_args.kwargs['compiler_check']
+            compiler['binaries']['cc']['sha256'] = 'changed'
+            profile_build._compile_environment(builder, argv)
+            self.assertNotEqual(original, select.call_args.kwargs['compiler_check'])
+            select.reset_mock()
+            self.assertIs(profile_build._compile_environment(builder, ['python', 'prepare.py']), builder.environment)
+            for key in ('CC_PRINT_HEADERS', 'CC_PRINT_HEADERS_FILE'):
+                builder.environment = {key: 'value'}
+                self.assertIs(profile_build._compile_environment(builder, argv), builder.environment)
+            select.assert_not_called()
+            builder.environment = {}
+            select.return_value = None
+            self.assertIs(profile_build._compile_environment(builder, argv), builder.environment)
 
 
 class SharedSourceTests(unittest.TestCase):
@@ -323,6 +353,27 @@ class ReleaseNodeTests(ProfileFixture):
         paths = profile_build._sets_kernel(other, plan, node, self.config)
         self.assertEqual(paths['EMBER_KERNEL_SETS_TOOLS'], first['tools'])
         self.assertFalse((other / 'sdk').exists())
+
+    def test_sets_tools_and_kernel_are_ready_in_a_new_project(self):
+        self.run_sets()
+        other = self.root / 'other'
+        other.mkdir()
+        tools = self.nodes['os:tools']
+        kernel = self.nodes['os:kernel:EMBER64']
+        profile_build._write_record(self.work, tools, {})
+        outputs = {name: str(self.write('artifacts/' + name, 'kernel')) for name in kernel['outputs']}
+        profile_build._write_record(self.work, kernel, outputs)
+        plan = self.plan(self.plan_data['profile'], state=other, sets_state=self.work,
+                         selected_sources=self.config['selected_sources'])
+        actions = {node['id']: node['decision']['action'] for node in plan['nodes']}
+        for item in (kernel, tools, self.nodes['os:sets']):
+            self.assertEqual(actions[item['id']], 'ready')
+        Path(next(iter(outputs.values()))).unlink()
+        plan = self.plan(self.plan_data['profile'], state=other, sets_state=self.work,
+                         selected_sources=self.config['selected_sources'])
+        node = next(n for n in plan['nodes'] if n['id'] == kernel['id'])
+        self.assertEqual(node['decision']['action'], 'build')
+        self.assertIn('missing', node['decision']['why'])
 
     def test_a_new_os_commit_installs_to_the_same_release_directory(self):
         # The compiler flags name the install directory: the same directory

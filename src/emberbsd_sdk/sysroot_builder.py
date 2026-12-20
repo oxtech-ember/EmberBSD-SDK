@@ -2019,12 +2019,16 @@ class SysrootBuilder:
             self.quarantine_contexts(group.pid)
             raise ProcessOwnershipError(group.pid, f'object contexts are quarantined: {exc}') from exc
 
+    def command_environment(self, argv):
+        return self.environment
+
     def dispatch(self, argv):
         started = time.monotonic()
         row = dict(argv=argv, status='running')
         self.commands.append(row)
         self.save_receipt()
-        group = process.OwnedProcessGroup(argv, cwd=self.paths['os'], env=self.environment, stdout=self.log, stderr=self.log, inspector=self.process_inspector)
+        group = process.OwnedProcessGroup(argv, cwd=self.paths['os'], env=self.command_environment(argv),
+                                          stdout=self.log, stderr=self.log, inspector=self.process_inspector)
         cleanup_attempted = False
         try:
             self.interrupted()

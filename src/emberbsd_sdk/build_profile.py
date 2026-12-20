@@ -410,6 +410,11 @@ def prepared_ready(tree):
         return False
 
 
+def in_sets_workspace(node_id, identity):
+    """These results belong to the shared sets producer, including its kernel."""
+    return node_id in ('os:sets', 'os:tools') or identity.get('provider') == 'os:sets'
+
+
 def result_path(state, node_id):
     """The record of a built node: STATE/results/<node id with ':' as '_'>.json."""
     return Path(state, 'results', node_id.replace(':', '_') + '.json')
@@ -590,7 +595,7 @@ class _Planner:
                 decision = dict(action='ready', why=ready)
             elif kind == 'source' and prepared_ready(prepared_tree(self.prefix, identity['variable'], key)):
                 decision = dict(action='ready', why='shared prepared source has this input key')
-            elif _record(self.sets_state if node_id == 'os:sets' else self.state,
+            elif _record(self.sets_state if in_sets_workspace(node_id, identity) else self.state,
                          node_id, key, outputs, decision=decision) is not None:
                 decision = dict(action='ready', why='recorded result has this input key')
             elif kind == 'runtime':
@@ -780,7 +785,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
                        host_compiler=compiler['host'], target_name=profile['platform']['target'], state=state,
                        selected_sources=selected_sources, required_sources=required_sources, native=native,
                        jobs=jobs, cache=cache, host_sysroot=host_sysroot)
-    if sets_state is not None:
+    if sets_state is not None and profile['os']['sets']:
         planner.sets_state = sets_state
     native, prefix, shared, target = planner.native, planner.prefix, planner.shared, planner.target
     os_identity, add, nodes = planner.found['os'], planner.add, planner.nodes

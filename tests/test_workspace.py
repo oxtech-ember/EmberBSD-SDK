@@ -6,6 +6,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,28 @@ def snapshot(root):
 
 
 class WorkspaceTests(TemporaryCase):
+    def test_compile_cache_uses_only_the_host_prefix_launcher(self):
+        prefix = self.root / 'host'
+        launcher = prefix / 'bin/ccache'
+        launcher.parent.mkdir(parents=True)
+        native = SimpleNamespace(bundle_root=str(prefix), host={}, path=str(prefix / 'bin'))
+        self.assertIsNone(w.compile_cache(native, self.root, 'test'))
+        outside = self.root / 'ccache'
+        outside.touch(mode=0o755)
+        launcher.symlink_to(outside)
+        with self.assertRaisesRegex(SDKError, 'escapes host prefix'):
+            w.compile_cache(native, self.root, 'test')
+        launcher.unlink()
+        launcher.touch(mode=0o755)
+        with patch('emberbsd_sdk.host_prefix.validate_host_executable') as validate, \
+                patch.dict(os.environ, EMBERBSD_CACHE_ROOT=str(self.root / 'shared')):
+            selected, env = w.compile_cache(native, self.root, 'test')
+        self.assertEqual(selected, str(launcher))
+        validate.assert_called_once_with(str(prefix), str(launcher), native.host, search_path=native.path)
+        self.assertEqual(env['CCACHE_DIR'], str(self.root / 'shared/ccache'))
+        self.assertEqual(env['CCACHE_NAMESPACE'], 'test')
+        self.assertEqual(env['CCACHE_MAXSIZE'], '20G')
+
     def test_cache_is_relative_to_the_sdk_and_works_without_home(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {}, clear=True):
