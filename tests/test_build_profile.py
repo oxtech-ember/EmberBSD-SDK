@@ -331,6 +331,26 @@ class BuildProfileTests(ProfileFixture):
         self.assertIn(change, build_profile.checkout(self.ports)['dirty'])
         self.assertEqual(build_profile._git(str(self.ports), 'write-tree'), tree)
 
+    def test_status_distinguishes_edits_from_renames_and_conflicts(self):
+        name = 'source with spaces.c'
+        path = self.write('os/' + name, 'int original;\n')
+        git(self.os, 'add', name)
+        git(self.os, 'commit', '-q', '-m', 'add a source')
+        path.write_text('int changed;\n')
+        self.assertEqual(build_profile.checkout(self.os)['modified'], [name])
+        git(self.os, 'mv', name, 'new name.c')
+        state = build_profile.checkout(self.os)
+        self.assertEqual(set(state['dirty']), {name, 'new name.c'})
+        self.assertFalse(state['modified'])
+        # Supply an unmerged index entry in the temporary repository.
+        blob = build_profile._git(str(self.os), 'rev-parse', 'HEAD:' + name)
+        record = f'100644 {blob} 2\tconflicted unit.c\n'
+        subprocess.run(['git', '-C', self.os, 'update-index', '--index-info'],
+                       input=record, text=True, check=True)
+        state = build_profile.checkout(self.os)
+        self.assertIn('conflicted unit.c', state['dirty'])
+        self.assertFalse(state['modified'])
+
     def test_common_producer_objects_are_queried_once_per_plan(self):
         with patch.object(build_profile, '_git', wraps=build_profile._git) as git:
             self.plan()
@@ -887,6 +907,7 @@ class PlanCacheTests(ProfileFixture):
             self.cached_plan()
             self.assertEqual(len(calls), 2)
             self.assertIn('MAKEOBJDIR', calls[0][1])
+            self.assertIn('EMBER_EMPTY_OBJDIR=yes', calls[0][0])
             self.assertIn('HOST_OSTYPE=probe-host', calls[1][0])
             calls.clear()
             unit.write_text('int modified;\n')

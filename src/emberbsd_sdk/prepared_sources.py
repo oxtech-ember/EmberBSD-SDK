@@ -460,7 +460,7 @@ def os_query(native, rows, os_root, *, objects, tools, machine, arch, timestamp,
     if empty_objects:
         # A plan owns a new empty object tree. With no object directory,
         # bmake -r -f /dev/null -V .OBJDIR returns the physical source path.
-        common.append('PRINTOBJDIR=pwd -P')
+        common.append('EMBER_EMPTY_OBJDIR=yes')
     return bmake_query(native.tool('make'), os_root, common + list(flags), env=env,
                        context=context, watched=watched)
 

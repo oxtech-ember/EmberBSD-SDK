@@ -285,16 +285,27 @@ def checkout(root):
     """Return the Git identity of a checkout: commit, tree, commit time and changed paths."""
     root = os.path.realpath(root)
     _require(_git(root, 'rev-parse', '--show-toplevel') == root, f'{root} is not the top of a Git checkout')
-    entries = _git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=normal').split('\0')
-    dirty = set()
-    while entries:
-        entry = entries.pop(0)
+    entries = iter(_git(root, 'status', '--porcelain=v2', '-z', '--untracked-files=normal').split('\0'))
+    dirty, modified = set(), set()
+    for entry in entries:
         if not entry:
             continue
-        dirty.add(entry[3:])
-        if entry[0] in 'RC' and entries:
-            # A rename or copy also changes its source path, the next entry.
-            dirty.add(entries.pop(0))
+        # Git reports the modes in HEAD, the index and the working tree.
+        # Only an ordinary edit to an existing file can skip a graph walk.
+        if entry.startswith('1 '):
+            fields = entry.split(' ', 8)
+            if fields[1] in ('.M', 'M.', 'MM') and fields[3:6] == ['100644'] * 3:
+                modified.add(fields[8])
+            dirty.add(fields[8])
+        elif entry.startswith('2 '):
+            dirty.add(entry.split(' ', 9)[9])
+            dirty.add(next(entries))  # original name with -z
+        elif entry.startswith('u '):
+            dirty.add(entry.split(' ', 10)[10])
+        elif entry.startswith('? '):
+            dirty.add(entry[2:])
+        else:
+            raise SDKError(f'{root}: cannot read Git status record {entry!r}')
     # git status does not report a submodule without a checkout.
     for line in _git(root, 'submodule', 'status').splitlines():
         state, path = line[:1], line[1:].split()[1]
@@ -302,7 +313,7 @@ def checkout(root):
         if state in '+U':
             dirty.add(path)
     commit, tree, timestamp = _git(root, 'log', '-1', '--format=%H %T %ct', 'HEAD').split()
-    return dict(root=root, commit=commit, tree=tree, time=int(timestamp), dirty=sorted(dirty))
+    return dict(root=root, commit=commit, tree=tree, time=int(timestamp), dirty=sorted(dirty), modified=sorted(modified))
 
 
 def _producer_objects(checkouts, wanted, known):
@@ -632,12 +643,7 @@ class _Planner:
     def walk_state(self):
         os_id = self.found['os']
         root, dirty = os_id['root'], os_id['dirty']
-        units = [name for name in dirty if name.endswith(prepared_sources.TRANSLATION_UNITS)]
-        tracked = set()
-        if units:
-            entries = _git(root, 'ls-tree', '-z', os_id['tree'], '--', *units)
-            tracked = {entry.split('\t', 1)[1] for entry in entries.split('\0')
-                       if entry.startswith('100644 blob ')}
+        tracked = set(os_id['modified'])
         files = {}
         for name in dirty:
             path = os.path.join(root, name.rstrip('/'))
@@ -661,7 +667,8 @@ class _Planner:
         watched = set()
 
         def compute():
-            with tempfile.TemporaryDirectory(prefix='emberbsd-plan-') as objects:
+            with tempfile.TemporaryDirectory(prefix='emberbsd-plan-') as temporary:
+                objects = os.path.join(temporary, 'obj')
                 query = prepared_sources.os_query(
                     self.native, self.rows, os_identity['root'], objects=objects,
                     tools=os.path.join(objects, 'tools'), machine=self.target['machine'], arch=self.target['arch'],
