@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from test_core import TemporaryCase
-from emberbsd_sdk import build_profile, prepared_sources
+from emberbsd_sdk import build_diagnostics, build_profile, prepared_sources
 from emberbsd_sdk.errors import SDKError
 
 PROFILE = {
@@ -175,8 +175,9 @@ class ProducerContractTests(unittest.TestCase):
             # Device applications and bootstrap relocation are separate commands.
             'client_entry': {'app_cli', 'bootstrap_bundle', 'package_cache'},
             'client_config': {'package_install'},
-            'build_profile': {'libedit', 'os_release_builder'},
-            'profile_build': {'libedit', 'os_release_builder', 'sysroot_builder'},
+            # Diagnostics explain recorded decisions; they do not produce nodes or keys.
+            'build_profile': {'build_diagnostics', 'libedit', 'os_release_builder'},
+            'profile_build': {'build_diagnostics', 'libedit', 'os_release_builder', 'sysroot_builder'},
             'sdk_client': {'binary_catalog', 'binary_release', 'desktop_apps', 'package_auto_update',
                            'package_automatic', 'package_cache', 'package_install', 'package_inventory',
                            'package_runtime', 'package_selection', 'package_state', 'package_updates',
@@ -220,7 +221,8 @@ class RecordDecisionTests(TemporaryCase):
         output = self.write('artifacts/base.tar.xz', 'base')
         identity = {'stage': 'sets'}
         old_inputs = {'flags': {'MKCXX': 'no'}}
-        old_reason = build_profile.record_reason_inputs(identity, old_inputs, {})
+        old_reason = build_diagnostics.record_reason_inputs(
+            identity, old_inputs, {}, ordering_dependency=build_profile.EXPORT_NODE)
         record = dict(id='os:sets', input_key='old', outputs={'base.tar.xz': str(output)},
                       reason_inputs=old_reason)
         self.write_record(record)
@@ -234,7 +236,8 @@ class RecordDecisionTests(TemporaryCase):
 
     def test_ordering_export_does_not_explain_an_os_option_change(self):
         edge = build_profile.EXPORT_NODE
-        recorded = build_profile.record_reason_inputs({}, {'mk': {'MKLDAP': 'no'}}, {edge: 'export'})
+        recorded = build_diagnostics.record_reason_inputs(
+            {}, {'mk': {'MKLDAP': 'no'}}, {edge: 'export'}, ordering_dependency=edge)
         self.assertNotIn('dependency.' + edge, recorded)
         recorded['dependency.' + edge] = 'export'
         self.write_record(dict(input_key='old', outputs={}, reason_inputs=recorded))
@@ -243,15 +246,30 @@ class RecordDecisionTests(TemporaryCase):
                               explain=({}, {'mk': {'MKLDAP': 'yes'}}, {'source:openldap': 'new'}))
         self.assertEqual(decision['why'], 'the recorded input key changed: dependency.source:openldap, inputs.mk')
 
+    def test_diagnostic_module_is_outside_build_and_query_keys(self):
+        module_path = Path(build_diagnostics.__file__).resolve()
+        self.assertNotIn(str(module_path), map(str, map(Path, build_profile._CODE)))
+        for group in (build_profile.SOURCE_MODULES, build_profile.OS_MODULES, build_profile.SETS_MODULES):
+            self.assertNotIn('build_diagnostics', group)
+        old = build_diagnostics.record_reason_inputs(
+            {'stage': 'sets'}, {'flags': {'MKLDAP': 'no'}}, {}, ordering_dependency=build_profile.EXPORT_NODE)
+        changed = build_diagnostics.record_reason_inputs(
+            {'stage': 'sets'}, {'flags': {'MKLDAP': 'yes'}}, {}, ordering_dependency=build_profile.EXPORT_NODE)
+        self.assertNotEqual(old, changed)
+        self.assertEqual(build_diagnostics.input_change_reason(
+            old, changed, ordering_dependency=build_profile.EXPORT_NODE),
+            'the recorded input key changed: inputs.flags')
+
     def test_ready_record_never_fingerprints_for_explanations(self):
         path = self.write('artifacts/base.tar.xz', 'base')
         self.write_record(dict(id='os:sets', input_key='same', outputs={'base.tar.xz': str(path)}))
-        with patch.object(build_profile, 'record_reason_inputs', side_effect=AssertionError):
+        with patch.object(build_diagnostics, 'record_reason_inputs', side_effect=AssertionError):
             self.assertIsNotNone(build_profile._record(
                 self.root, 'os:sets', 'same', ['base.tar.xz'], decision={}, explain=({}, {}, {})))
 
     def test_missing_output_names_the_logical_output(self):
-        reason_inputs = build_profile.record_reason_inputs({'stage': 'sets'}, {'flags': {}}, {})
+        reason_inputs = build_diagnostics.record_reason_inputs(
+            {'stage': 'sets'}, {'flags': {}}, {}, ordering_dependency=build_profile.EXPORT_NODE)
         record = dict(id='os:sets', input_key='same', outputs={'base.tar.xz': str(self.root / 'missing')},
                       reason_inputs=reason_inputs)
         self.write_record(record)
@@ -778,6 +796,10 @@ class PlanCacheTests(ProfileFixture):
             with patch.object(build_profile, 'ports_tool', side_effect=AssertionError('the Ports tool ran')):
                 self.assertEqual(self.cached_plan()['nodes'], first['nodes'])
             self.assertEqual(walks, walked)
+            self.write('sdk/src/emberbsd_sdk/build_diagnostics.py', '# explanation-only change\n')
+            with patch.object(build_profile, 'ports_tool', side_effect=AssertionError('the Ports tool ran')):
+                self.cached_plan()
+            self.assertEqual(walks, walked)
             # A local change of a Ports recipe gives the plan the new recipe.
             self.write('ports/pkgsrc/devel/byacc/Makefile', 'DISTNAME= byacc-2\n')
             changed = self.nodes(self.cached_plan())
@@ -791,6 +813,14 @@ class PlanCacheTests(ProfileFixture):
                 self.write(path, 'include "arch/evbarm/conf/std"\n# local\n')
                 self.cached_plan()
                 self.assertEqual(walks[before:], walked)
+
+    def test_repeated_edits_to_a_source_helper_rerun_the_ports_query(self):
+        helper = self.write('sdk/src/emberbsd_sdk/sourceprep.py', '# first edit\n')
+        self.cached_plan(required_sources=self.required_sources)
+        helper.write_text('# second edit\n')
+        with patch.object(build_profile, 'ports_tool', side_effect=AssertionError('the Ports tool ran')):
+            with self.assertRaisesRegex(AssertionError, 'the Ports tool ran'):
+                self.cached_plan(required_sources=self.required_sources)
 
     def test_other_sdk_code_runs_the_queries_again(self):
         code = self.write('code.py', 'pass\n')

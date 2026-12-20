@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from test_core import TemporaryCase, header
@@ -168,6 +169,8 @@ class CompilerBindingTests(TemporaryCase):
         from emberbsd_sdk.client_bundle import package_client
         archive = self.root / 'client.pyz'
         package_client(archive)
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertIn('emberbsd_sdk/build_diagnostics.py', bundle.namelist())
         result = self.bind_from(archive)
         self.assertEqual(result.returncode, 0, result.stderr)
         archive.unlink()

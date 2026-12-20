@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import build_profile, jobserver, prepared_sources, process
+from . import build_diagnostics, build_profile, jobserver, prepared_sources, process
 from .errors import SDKError
 from .jsonio import read_json, write_json
 
@@ -119,8 +119,9 @@ def _run(argv, env=None):
 def _write_record(work, node, outputs, *, dependency_keys=None, **details):
     path = Path(work, record_name(node['id']))
     path.parent.mkdir(parents=True, exist_ok=True)
-    reason_inputs = build_profile.record_reason_inputs(node['identity'], node.get('inputs', {}),
-                                                       dependency_keys or {})
+    reason_inputs = build_diagnostics.record_reason_inputs(node['identity'], node.get('inputs', {}),
+                                                           dependency_keys or {},
+                                                           ordering_dependency=build_profile.EXPORT_NODE)
     record = dict(id=node['id'], input_key=node['input_key'], outputs=outputs,
                   reason_inputs=reason_inputs, **details)
     write_json(path, record, exclusive=False)
@@ -278,7 +279,7 @@ def builder_sources(options, builder, **plan_options):
         if node['kind'] != 'source':
             continue
         variable = node['identity']['variable']
-        why = f'the OS build needs {variable} ({"; ".join(node["reasons"])})'
+        why = build_diagnostics.os_source_need_reason(variable, node['reasons'])
         _require(_source_option(variable) in (*SOURCE_OPTIONS, 'llvm-source', 'libedit-source'),
                  f'{why}, but the SDK builder does not read it; update the SDK')
         if node['decision']['action'] != 'ready' and runnable(node) is not None:

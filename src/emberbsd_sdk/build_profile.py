@@ -20,7 +20,7 @@ import shutil
 import sys
 import tempfile
 
-from . import libedit, paths, prepared_sources, process
+from . import build_diagnostics, libedit, paths, prepared_sources, process
 from .graph import dependency_waves
 from .errors import CommandError, SDKError
 from .jsonio import json_bytes, loads_json, read_json, write_json
@@ -420,17 +420,6 @@ def result_path(state, node_id):
     return Path(state, 'results', node_id.replace(':', '_') + '.json')
 
 
-def record_reason_inputs(identity, inputs, dependency_keys):
-    """Store field fingerprints for explanations. Do not copy paths or values."""
-    result = {group + '.' + name: _key(value)
-              for group, fields in (('identity', identity), ('inputs', inputs))
-              for name, value in fields.items()}
-    # require_export() adds this ordering edge after the planner computes the key.
-    result.update({'dependency.' + name: key for name, key in dependency_keys.items()
-                   if name != EXPORT_NODE})
-    return result
-
-
 def _record(state, node_id, key, outputs, *, decision=None, explain=None):
     """Return the record of NODE_ID if it has KEY and its outputs exist."""
     if state is None or not result_path(state, node_id).is_file():
@@ -440,16 +429,14 @@ def _record(state, node_id, key, outputs, *, decision=None, explain=None):
         return None
     if record.get('input_key') != key:
         if decision is not None:
-            decision['why'] = 'the recorded input key changed'
             previous = record.get('reason_inputs')
             if explain and isinstance(previous, dict):
-                current = record_reason_inputs(*explain)
-                fields = (previous.keys() | current.keys()) - {'dependency.' + EXPORT_NODE}
-                names = sorted(name for name in fields
-                               if previous.get(name) != current.get(name)
-                               and re.fullmatch(r'[A-Za-z0-9_.:-]+', name))
-                if names:
-                    decision['why'] += ': ' + ', '.join(names[:8])
+                current = build_diagnostics.record_reason_inputs(
+                    *explain, ordering_dependency=EXPORT_NODE)
+                decision['why'] = build_diagnostics.input_change_reason(
+                    previous, current, ordering_dependency=EXPORT_NODE)
+            else:
+                decision['why'] = build_diagnostics.INPUT_CHANGED
         return None
     # os:tools is a virtual dependency. Each OS producer owns its actual tools.
     expected = set() if node_id == 'os:tools' else set(outputs)
@@ -458,17 +445,17 @@ def _record(state, node_id, key, outputs, *, decision=None, explain=None):
         path = paths.get(name)
         if not isinstance(path, str) or not os.path.exists(path):
             if decision is not None:
-                decision['why'] = 'missing output: ' + name
+                decision['why'] = build_diagnostics.missing_output_reason(name)
             return None
         if node_id.startswith('source:'):
             tree = Path(path)
             if not (prepared_ready(tree) if tree.parent.name == 'prepared-sources' else prepared_stamp(tree)):
                 if decision is not None:
-                    decision['why'] = 'incomplete output: ' + name
+                    decision['why'] = build_diagnostics.incomplete_output_reason(name)
                 return None
     if set(paths) != expected:
         if decision is not None:
-            decision['why'] = 'recorded output names changed'
+            decision['why'] = build_diagnostics.OUTPUT_NAMES_CHANGED
         return None
     return record
 
@@ -594,7 +581,13 @@ class _Planner:
         gpatch = os.path.join(self.prefix, 'bin/gpatch')
 
         def material():
-            return dict(script=script, arguments=list(arguments), ports=content_key(ports), sdk=content_key(sdk),
+            # These Ports tools import the source-preparation API only. Keep
+            # diagnostic and unrelated client modules out of this query key.
+            sdk_api = _sdk_files(sdk, SOURCE_MODULES)
+            for entry in sdk_api:
+                if entry['dirty']:
+                    entry['worktree'] = _file_key(os.path.join(sdk['root'], entry['path']))
+            return dict(script=script, arguments=list(arguments), ports=content_key(ports), sdk=sdk_api,
                         roots=[ports['root'], sdk['root']], gpatch=[gpatch, _file_key(os.path.realpath(gpatch))])
         return _cached(self.cache, 'ports-tool', material,
                        lambda: ports_tool(ports['root'], sdk['root'], self.prefix, script, *arguments))
@@ -609,23 +602,23 @@ class _Planner:
         key = None
         if dirty:
             # A local edit has no reusable identity; its record never makes it ready.
-            decision = dict(action='build', why='changed worktree inputs: ' + ', '.join(dirty))
+            decision = dict(action='build', why=build_diagnostics.worktree_inputs_reason(dirty))
         elif changed:
-            decision = dict(action='build', why='changed dependencies: ' + ', '.join(changed))
+            decision = dict(action='build', why=build_diagnostics.dependencies_reason(changed))
         else:
             dependency_keys = {item: nodes[item]['input_key'] for item in sorted(dependencies)}
             key = _key(dict(id=node_id, identity=identity, inputs=inputs, dependencies=dependency_keys))
-            decision = dict(action='build', why='no recorded result has this input key')
+            decision = dict(action='build', why=build_diagnostics.NO_RECORD)
             if ready is not None:
                 decision = dict(action='ready', why=ready)
             elif kind == 'source' and prepared_ready(prepared_tree(self.prefix, identity['variable'], key)):
-                decision = dict(action='ready', why='shared prepared source has this input key')
+                decision = dict(action='ready', why=build_diagnostics.SHARED_SOURCE)
             elif _record(self.sets_state if in_sets_workspace(node_id, identity) else self.state,
                          node_id, key, outputs, decision=decision,
                          explain=(identity, inputs, dependency_keys)) is not None:
-                decision = dict(action='ready', why='recorded result has this input key')
+                decision = dict(action='ready', why=build_diagnostics.RECORDED_RESULT)
             elif kind == 'runtime':
-                decision = dict(action='ready', why='installed outside the build plan')
+                decision = dict(action='ready', why=build_diagnostics.INSTALLED_OUTSIDE_PLAN)
         nodes[node_id] = dict(id=node_id, kind=kind, identity=identity, input_key=key, inputs=inputs,
                               dependencies=sorted(dependencies), reasons=[reason] if reason else [],
                               decision=decision, outputs=outputs)
@@ -669,7 +662,7 @@ class _Planner:
             digest = source_manifest_digest(self.selected_sources[variable])
             return self.add('source:' + variable, 'source', identity,
                             dict(manifest_sha256=digest), [],
-                            [variable], reason, ready='selected in the configuration')
+                            [variable], reason, ready=build_diagnostics.SELECTED_SOURCE)
         recipe = self.recipes[entry['package']]
         if self.source_helpers is None:
             self.source_helpers = _sdk_files(self.checkouts('sdk'), SOURCE_MODULES)
@@ -919,7 +912,7 @@ def make_plan(profile, *, os_root, ports_root, sdk_root, host_prefix, host_bfd_c
             result = _record(planner.sets_state, 'os:sets', sets['input_key'], sets['outputs'])
             if (not result or not result.get('kernel_files') or
                     result['kernel_files'] != sets_kernel_files(result['outputs'], profile['platform']['target'])):
-                sets['decision'] = dict(action='build', why='the sets kernel inputs changed or are missing')
+                sets['decision'] = dict(action='build', why=build_diagnostics.SETS_KERNEL_CHANGE)
                 if 'source:EMBER_GETTEXT_SOURCE' in sets['dependencies']:
                     planner.require_export('os:sets')
         if path is not None:

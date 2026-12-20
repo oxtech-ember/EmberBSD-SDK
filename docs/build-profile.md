@@ -147,7 +147,9 @@ of the OS make guards and the output of the Ports tools (recipe identities and
 the export fingerprint). The key of a result is all of its inputs: the Git
 tree of each checkout that the query reads and its changed paths, the make
 flags and directories, the target, the host make or gpatch, and the SDK code
-and Python of the plan. A changed file has the hash of its bytes in the key; an
+and Python of the plan. The Ports tools use the SDK source-preparation API;
+their cache key includes those SDK modules, not diagnostic or client modules.
+A changed file has the hash of its bytes in the key; an
 untracked directory has the size and time of its files; a changed submodule
 has its commit. Ignored files are not in the key: a query that reads an
 ignored file can give a result of the earlier file. A result is kept only if
@@ -231,7 +233,11 @@ configuration; the OS kernel build stops when the kernel reads other sources.
 A node with local changes in a keyed input path, or with such a dependency,
 has a null `input_key`. The planner schedules it on each run. When a producer
 succeeds, `profile-build` stores the node ID, input key, output paths and
-small field fingerprints in the result record. The file is
+small field fingerprints for explanations in the result record. The
+`build_diagnostics` module prepares and displays those explanations. It does
+not decide whether a node is valid or needs a build, and it is excluded from
+node and plan-query keys. A diagnostic-only change therefore does not rebuild
+stages or invalidate plan queries. The file is
 `results/<id>.json` in the workspace that owns the result. Replace `:`
 with `_` in the ID. Reuse requires a matching non-null key and all expected
 outputs. The planner names missing outputs and reports changed fields or
