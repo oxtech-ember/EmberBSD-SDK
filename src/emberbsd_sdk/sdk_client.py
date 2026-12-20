@@ -10,6 +10,7 @@ from itertools import islice
 import os
 from pathlib import Path
 import platform
+import re
 import stat
 import subprocess
 import sys
@@ -363,6 +364,53 @@ def _record_selection(state, roots):
     old = read_json(selected)['roots'] if selected.exists() else []
     if not set(roots).issubset(old):
         write_json(selected, {'roots': sorted(set(old) | set(roots))}, exclusive=False)
+
+
+def _if_missing_cache_path(state, config, roots, sets):
+    """Return a scoped receipt path for an accepted if-missing selection."""
+    scope = {'repositories': {name: {key: repo.get(key) for key in
+        ('host', 'target', 'prefix', 'pkgdb', 'sysroot')} for name, repo in sorted(config['repositories'].items())}}
+    request = {'roots': sorted(set(roots)), 'sets': sorted(set(sets)), 'scope': scope,
+               'host_prefix': str(Path(config['host_prefix']).resolve()),
+               'url': config.get('url', DEFAULT_URL), 'url_prefix': config.get('url_prefix', '')}
+    key = hashlib.sha256(json_bytes(request)).hexdigest()
+    return Path(state) / 'if-missing' / (key + '.json'), request
+
+
+def _if_missing_receipt(state, config, roots, sets):
+    path, request = _if_missing_cache_path(state, config, roots, sets)
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        receipt = read_json(path)
+    except (SDKError, OSError, ValueError):
+        return None
+    if (not isinstance(receipt, dict) or receipt.get('request') != request or
+            not isinstance(receipt.get('release_sha256'), str) or
+            re.fullmatch(r'[0-9a-f]{64}', receipt['release_sha256']) is None):
+        return None
+    # MetadataCache keeps the accepted envelope until a different release
+    # displaces it. A removed envelope requires a fresh signed selection.
+    envelope = Path(config['cache_dir'], 'metadata', receipt['release_sha256'])
+    if not envelope.is_file() or envelope.is_symlink():
+        return None
+    closure = receipt.get('closure')
+    if (not isinstance(closure, list) or not closure or
+            not all(isinstance(root, str) for root in closure) or len(set(closure)) != len(closure)):
+        return None
+    try:
+        if not set(roots).issubset(closure) or any(_parse_root(root, 'receipt') != root for root in closure):
+            return None
+    except (SDKError, ValueError):
+        return None
+    return closure
+
+
+def _save_if_missing_receipt(state, config, roots, sets, closure, release_sha256):
+    path, request = _if_missing_cache_path(state, config, roots, sets)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(path, {'request': request, 'closure': sorted(set(closure)),
+                      'release_sha256': release_sha256}, exclusive=False)
 
 
 def _already_installed(config, native, roots, *, check_recipe=False):
@@ -1150,8 +1198,8 @@ def run_profile_node(config, node, key, target):
 def execute(args, *, default_config=None):
     """Execute a parsed component, profile or download command."""
     try:
-        if args.if_missing and (args.command != 'install' or not args.roots or args.sets or args.target is not None):
-            raise SDKError('--if-missing requires install with only --package selections')
+        if args.if_missing and (args.command != 'install' or not (args.roots or args.sets) or args.target is not None):
+            raise SDKError('--if-missing requires install with --package and/or --set selections, without --target')
         os_fetch = args.command == 'fetch-os-update'
         fetching = os_fetch or args.command == 'fetch-artifact'
         if fetching:
@@ -1225,11 +1273,13 @@ def execute(args, *, default_config=None):
                 return 0
             if args.if_missing:
                 roots = [_parse_root(root, 'selection') for root in args.roots]
-                native = load_host_prefix(config['host_prefix'], required_roles=('pkg_info',))
-                if _already_installed(config, native, roots):
-                    _record_selection(state, roots)
-                    print('All requested packages are installed. Skipped the release and Ports checks.')
-                    return 0
+                closure = _if_missing_receipt(state, config, roots, args.sets) if args.sets else roots
+                if closure:
+                    native = load_host_prefix(config['host_prefix'], required_roles=('pkg_info',))
+                    if _already_installed(config, native, closure):
+                        _record_selection(state, roots)
+                        print('All selected packages are installed. Skipped release and Ports checks.')
+                        return 0
             roles = ('pkg_info',) if args.command == 'installed' else ('openssl', 'pkg_info', 'pkg_admin', 'pkg_add', 'pkg_delete')
             if fetching:
                 roles = ('openssl',)
@@ -1333,6 +1383,10 @@ def execute(args, *, default_config=None):
                               file=sys.stderr)
                     if not updating:
                         _record_selection(state, plan['roots'])
+                        if args.sets and not plan['build_roots']:
+                            closure = [package['root'] for package in plan['packages']]
+                            if closure:
+                                _save_if_missing_receipt(state, config, args.roots, args.sets, closure, identity)
                     print('Selected components installed; package databases own installed versions.')
                     return 0
     except (SDKError, OSError, ValueError, KeyError, tarfile.TarError, subprocess.TimeoutExpired) as exc:

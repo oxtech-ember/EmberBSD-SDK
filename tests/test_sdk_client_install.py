@@ -98,11 +98,53 @@ class ClientInstallTests(install_fixture.InstallTests):
             with patch('emberbsd_sdk.sdk_client.PackageInstaller.has_pending_hooks', return_value=True):
                 self.assertIn('network requested', self.run_client(*request)[1])
             self.assertIn('network requested', self.run_client('install')[1])
-            for extra in (('plan', '--package', 'devel/fixture@native'), ('install', '--set', 'fixture'),
+            for extra in (('plan', '--package', 'devel/fixture@native'),
                           ('install', '--target', 'aarch64'), ('update',), ('install',)):
                 status, output = self.run_client(*extra, '--if-missing')
                 self.assertEqual(status, 1)
                 self.assertIn('--if-missing requires', output)
+
+    def test_if_missing_set_and_mixed_selection_use_accepted_local_receipt(self):
+        request = ('install', '--if-missing', '--set', 'fixture', '--package', 'devel/fixture@native')
+        status, output = self.run_client(*request)
+        self.assertEqual(status, 0, output)
+        for key in list(self.server.objects):
+            if key.endswith('.tgz') or key.endswith('/catalog.json') or key.endswith('/pkg_summary.gz'):
+                del self.server.objects[key]
+        with patch('emberbsd_sdk.sdk_client.HTTPStore', side_effect=SDKError('network requested')):
+            status, output = self.run_client(*request)
+        self.assertEqual(status, 0, output)
+        self.assertIn('Skipped release and Ports checks', output)
+
+    def test_if_missing_set_without_accepted_receipt_does_not_skip(self):
+        with patch('emberbsd_sdk.sdk_client.HTTPStore', side_effect=SDKError('network requested')):
+            status, output = self.run_client('install', '--if-missing', '--set', 'fixture')
+        self.assertEqual(status, 1)
+        self.assertIn('network requested', output)
+
+    def test_if_missing_rejects_malformed_receipts(self):
+        from emberbsd_sdk.sdk_client import _if_missing_cache_path
+        request = ('install', '--if-missing', '--set', 'fixture')
+        status, output = self.run_client(*request)
+        self.assertEqual(status, 0, output)
+        path, _ = _if_missing_cache_path(self.work / 'state',
+            {'repositories': {'native': self.cfg}, 'state_dir': str(self.work / 'state'),
+             'host_prefix': os.environ['EMBERBSD_TEST_HOST_PREFIX'],
+             'url': self.url + '/bucket'}, [], ['fixture'])
+        valid = read_json(path)
+        malformed = [None, [], {**valid, 'closure': []},
+                     {**valid, 'release_sha256': 'stale'},
+                     {**valid, 'release_sha256': '1' * 64},
+                     {**valid, 'closure': ['../invalid']},
+                     {**valid, 'closure': ['devel/fixture@native', 'devel/absent@native']},
+                     {**valid, 'request': {**valid['request'], 'url': 'https://other.invalid'}},
+                     {**valid, 'closure': ['devel/fixture@native', 'devel/fixture@native']}]
+        for receipt in malformed:
+            path.write_bytes(json_bytes(receipt))
+            with patch('emberbsd_sdk.sdk_client.HTTPStore', side_effect=SDKError('network requested')):
+                status, output = self.run_client(*request)
+            self.assertEqual(status, 1)
+            self.assertIn('network requested', output)
 
     def test_unpublished_root_checks_the_live_recipe_before_reusing_the_install(self):
         status, output = self.run_client()

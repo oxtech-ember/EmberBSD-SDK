@@ -65,14 +65,15 @@ For a group, inspect `show --set NAME` and use `--set NAME` with `plan` and `ins
 Check [installed versions](#installed-versions-and-updates) before an update.
 Use [cache-clean](sdk-client-cache.md) to release cache space.
 
-Use `install --if-missing --package ROOT` in a development loop. Repeat
-`--package` for more roots. The client checks the installed paths in each
-selected host or target database with one `pkg_info -a -Q PKGPATH` query.
-If all paths are present and no recovery
-is pending, it skips the network and Ports. It accepts the installed versions.
-If a path is missing or ambiguous, the client runs the normal installation
-for the whole selection. This can require a network connection.
-Use ordinary `install` for sets, sysroots and current recipe versions.
+Use `install --if-missing` with `--package ROOT`, `--set NAME`, or both in a
+development loop. Explicit package paths only need a local database lookup.
+For a set, a successful binary install saves a local receipt
+for that exact request, its configured repository destinations, the accepted
+release digest and the resolved package closure. A repeat checks every closure
+root in the configured package databases and checks for pending recovery or
+hooks. If the cached release, receipt or any installed root is missing, it follows the normal
+signed release and installation flow. The receipt never replaces pkgdb as the
+owner of installed versions, and it does not affect `update`.
 Use `update` to check for published updates.
 
 `profile-plan --profile FILE` prints the build plan of a [build profile](build-profile.md);
