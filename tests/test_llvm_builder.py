@@ -1823,8 +1823,15 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
         self.assertTrue((destination / 'usr/include/c++/vector').is_symlink())
         self.assertIn(('link', str(destination / 'usr/lib/libc++.so')), events)
         self.assertIn(('file', str(destination / 'usr/pkg/llvm/lib/libc++.so.1')), events)
+        expected = {}
+        for name, row in builder.runtime_record['inventory'].items():
+            entry = expected[name] = row.copy()
+            if row['kind'] == 'directory':
+                entry['mode'] = 0o755
+            elif row['kind'] == 'file':
+                entry['mode'] = 0o755 if row['mode'] & 0o100 else 0o644
         self.assertEqual(inventory.snapshot_tree(destination / 'usr/pkg/llvm', machine=183),
-                         builder.runtime_record['inventory'])
+                         expected)
 
     def test_os_install_does_not_publish_the_private_runtime_umask(self):
         builder, _ = self.builder()
