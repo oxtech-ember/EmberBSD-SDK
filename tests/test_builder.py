@@ -587,9 +587,12 @@ class BuilderTests(TemporaryCase):
     def test_jobs_default_to_available_cpu_count_and_keep_explicit_override(self):
         options = self.options.copy()
         options.pop('jobs')
-        with patch('emberbsd_sdk.cpu_capacity.available_cpu_count', return_value=12):
+        from emberbsd_sdk import prepared_sources
+        with patch('emberbsd_sdk.cpu_capacity.available_cpu_count', return_value=12), \
+                patch.object(prepared_sources, 'required_sources', wraps=prepared_sources.required_sources) as walk:
             builder = B(options | {'plan': True})
             receipt = builder.preflight()
+        self.assertEqual(walk.call_args.kwargs['jobs'], 12)
         self.assertEqual(builder.options['jobs'], '12')
         self.assertIn('-j12', builder.build_command)
         self.assertIn('-j12', builder.loader_command)

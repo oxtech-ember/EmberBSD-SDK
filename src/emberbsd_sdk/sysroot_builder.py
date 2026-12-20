@@ -1558,7 +1558,7 @@ class SysrootBuilder:
             machine=self.target['machine'], arch=self.target['arch'], timestamp=self.source_timestamp(),
             traversals=traversals, flags=flags, env=env)
         needed = prepared_sources.required_sources(root, query, traversals,
-                                                   jobs=max(1, min(8, int(self.options['jobs']))))
+                                                   jobs=int(self.options['jobs']))
         missing = prepared_sources.missing_sources(needed, self.paths)
         if missing:
             raise SDKError('the OS build needs prepared sources that its build plan did not select: '

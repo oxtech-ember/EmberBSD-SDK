@@ -697,6 +697,11 @@ class BuilderSourcesTests(ProfileFixture):
                 'sdk-source': str(self.sdk), 'host-prefix': self.native.bundle_root, 'target': 'aarch64',
                 'llvm-source': str(self.llvm), 'distdir': str(self.root / 'distfiles'), 'jobs': 2} | changes
 
+    def test_source_plan_uses_the_resolved_job_budget(self):
+        with mock.patch.object(build_profile, 'source_plan', wraps=build_profile.source_plan) as plan:
+            self.select(self.options(plan=True, jobs=12))
+        self.assertEqual(plan.call_args.kwargs['jobs'], 12)
+
     def test_builder_runs_sources_together_after_one_export(self):
         import threading
         readers = threading.Barrier(2, timeout=15)

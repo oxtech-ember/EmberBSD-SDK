@@ -270,7 +270,7 @@ def builder_sources(options, builder, **plan_options):
         host_prefix=options['host-prefix'], host_compiler=options.get('host-compiler-family', 'clang'),
         target=options['target'], flags=flags, traversals=(*prepared_sources.TOOLS_TRAVERSALS, *traversals),
         read=('EMBER_LIBEDIT_SOURCE',), state=work, cache=Path(root, PLAN_CACHE), selected_sources=selected,
-        jobs=min(8, jobs), **plan_options)
+        jobs=jobs, **plan_options)
     pending = [node for node in plan['nodes'] if node['decision']['action'] != 'ready']
     # Refuse, before a producer runs, a source that the builder does not read
     # and a source that no common producer prepares.
