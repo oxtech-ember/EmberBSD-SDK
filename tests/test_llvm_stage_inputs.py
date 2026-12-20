@@ -5,11 +5,11 @@
 import json
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_core import TemporaryCase
 from test_builder import write, git, commit
-from emberbsd_sdk import llvm_stage_inputs as inputs
+from emberbsd_sdk import llvm_stage_inputs as inputs, prepared_sources
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.llvm_sysroot import LLVMCoordinator
 from emberbsd_sdk.sysroot_builder import SysrootBuilder
@@ -212,6 +212,7 @@ class StageInputTests(TemporaryCase):
 
         stages = self.root / 'matching-stages'
         write(stages / 'os-recorded' / inputs.RECORD, json.dumps(record))
+        write(stages / 'os-recorded' / 'headers' / SysrootBuilder.RECEIPT, json.dumps(receipts['headers']))
 
         class LinkBaseBuilder(SysrootBuilder):
             LLVM_LINK_BASE = True
@@ -227,6 +228,13 @@ class StageInputTests(TemporaryCase):
             'libedit_record': None, 'paths': {'libedit-source': None},
         })()
         selected.git = git
+        selected.RECEIPT = SysrootBuilder.RECEIPT
+        selected.compatible_stage = Mock(return_value=False)
+        self.assertIsNone(coordinator.matching_stage(selected))
+        selected.compatible_stage.assert_called_once_with(
+            saved=receipts['headers'], inputs=record,
+            traversals=prepared_sources.TOOLS_TRAVERSALS + prepared_sources.LLVM_LINK_TRAVERSALS)
+        selected.compatible_stage.return_value = True
         self.assertEqual(coordinator.matching_stage(selected), 'os-recorded')
 
         self.change('sys/kern/other.c', 'int changed;')
