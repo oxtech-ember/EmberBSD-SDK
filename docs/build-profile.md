@@ -362,6 +362,14 @@ its incremental builder on each run.
   changed set gets a new archive. The separate release command keeps
   the commit timestamp and builds its own archives.
 
+  The OS revision belongs to the kernel, the build receipt and `BUILDID`
+  next to the archives. Read `sysctl -n kern.buildinfo` on a running system.
+  The development installer checks the source against this kernel identity.
+  The base set keeps the product version in `/etc/release`. Its build date
+  and `user.built` use the reproducible userland epoch of the OS base.
+  A driver edit alone can therefore reuse all three sets. Each run still
+  checks the actual set contents. Install the matching kernel and sets.
+
   Development profiles cache successful recipe checks in `obj/plan-cache`.
   Each key binds the clean Ports and SDK revisions and the selected input
   files. The export lock, receipt, tree pin and checkout checks still apply.
@@ -377,7 +385,8 @@ its incremental builder on each run.
   release, even for a selected gettext tree. The release checks an existing
   export under its shared lock. It runs the export producer only when the
   selected stage is absent. The key binds the OS commit
-  because the builder writes it into `BUILDINFO`. The plan walks the release tree with the final `MKCXX=yes` and
+  because the kernel and the set directory identify the revision.
+  The plan walks the release tree with the final `MKCXX=yes` and
   `MKLIBCXX=yes` of the Clang release. It also selects the sources that
   `release.select` of `ember/shared-sources.json` names although no make guard
   requires them: LLVM, and the OpenSSL of Ports, for which the other Ports

@@ -65,6 +65,19 @@ open(os.environ['FAKE_LOG'], 'w').write(' '.join(sys.argv[1:]) + ' tokens=%d' % 
 
 
 class CompileEnvironmentTests(unittest.TestCase):
+    def test_only_the_three_userland_steps_use_development_identity(self):
+        builder = SimpleNamespace(paths={'destination': '/work/os'}, options={'target': 'aarch64'},
+                                  signature={'distribution_after_libs': True})
+        with mock.patch.object(profile_build, '_compile_environment', return_value={'keep': '1'}) as env:
+            for phase in ('libs', 'distribution', 'sets'):
+                self.assertEqual(profile_build._sets_environment(builder, [phase]), {
+                    'keep': '1', 'EMBER_PREVIOUS_SETS': '/work/os.previous/release/evbarm-aarch64/binary/sets'})
+            for phase in ('kernel=EMBER64', 'tools', 'prepare-libtool.py'):
+                self.assertEqual(profile_build._sets_environment(builder, [phase]), {'keep': '1'})
+            builder.signature.clear()
+            self.assertEqual(profile_build._sets_environment(builder, ['distribution']), {'keep': '1'})
+            self.assertEqual(env.return_value, {'keep': '1'})
+
     def test_only_development_object_commands_use_the_selected_cache(self):
         compiler = dict(version='1.2.3', triplet='aarch64--netbsd',
                         binaries={role: dict(sha256=role * 4) for role in ('cc', 'cxx')})

@@ -506,6 +506,16 @@ def _compile_environment(builder, argv):
                                             compiler_check='string:' + identity)
 
 
+def _sets_environment(builder, argv):
+    """Keep the development set policy out of the kernel and native tools."""
+    env = _compile_environment(builder, argv)
+    if argv[-1] not in ('libs', 'distribution', 'sets') or not builder.signature.get('distribution_after_libs'):
+        return env
+    previous = Path(builder.paths['destination']).with_suffix('.previous')
+    sets = previous / 'release' / ('evbarm-' + builder.options['target']) / 'binary/sets'
+    return dict(env, EMBER_PREVIOUS_SETS=str(sets))
+
+
 def _release(work, node, nodes, plan, config, prefix):
     """Build the sets of NODE with the OS release builder; return the set files."""
     from .os_release_builder import OSReleaseBuilder
@@ -519,13 +529,7 @@ def _release(work, node, nodes, plan, config, prefix):
         # after the runtime. The distribution supplies the complete sysroot.
         LLVM_LINK_BASE = True
 
-        def command_environment(self, argv):
-            env = _compile_environment(self, argv)
-            if argv[-1] in ('distribution', 'sets') and self.signature.get('distribution_after_libs'):
-                previous = Path(self.paths['destination']).with_suffix('.previous')
-                sets = previous / 'release' / ('evbarm-' + self.options['target']) / 'binary/sets'
-                return dict(env, EMBER_PREVIOUS_SETS=str(sets))
-            return env
+        command_environment = _sets_environment
 
         def dispatch(self, argv):
             if argv[-1] == 'distribution' and self.signature.get('distribution_after_libs'):
