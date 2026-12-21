@@ -278,7 +278,7 @@ def producer_commands(target, paths, host, sha, timestamp, jobs, shell, native_s
     return flags, commands
 
 
-def validate_profile(profile, sha, target, *, make_options=False):
+def validate_profile(profile, sha, target, *, make_options=False, development=False):
     """Validate current and historical profiles without reading mutable tool paths.
 
     Only the builder of a profile build accepts its own MAKE_OPTIONS (the
@@ -413,6 +413,15 @@ def validate_profile(profile, sha, target, *, make_options=False):
                                        boot_sets=target in SYSROOT_TARGETS and profile_boot_sets(profile),
                                        mk=signature.get('os_mk', ()),
                                        continue_libs=continue_libs)
+    if 'reused_distribution' in receipt:
+        reuse = receipt['reused_distribution']
+        archives = {k: v for k, v in receipt['outputs'].items() if k.startswith('release/')}
+        check(development and continue_libs and isinstance(reuse, dict) and
+              full_hash(reuse.get('source_commit', ''), 40) and
+              reuse.get('archives') == archives and not receipt.get('prepared_source_refresh'),
+              'Invalid development distribution reuse')
+        # Record only commands that ran. A release must execute the full plan.
+        commands = commands[:1]
     check(signature['flags'] == flags and profile['commands'] == commands, 'Build command does not select the exact required profile')
     preparation = source_refresh_commands(paths, flags, commands, target,
                                          receipt.get('prepared_source_refresh', []))
@@ -461,7 +470,8 @@ def source_refresh_commands(paths, flags, commands, target, directories):
     return result
 
 
-def make_release_profile(receipt, timestamp, jobs, shell, commands, source_tree, *, make_options=False):
+def make_release_profile(receipt, timestamp, jobs, shell, commands, source_tree, *, make_options=False,
+                         development=False):
     target = receipt['signature']['release_profile']
     sha = receipt['sources']['os']['commit']
     profile = dict(schema=receipt['version'], status='built',
@@ -471,7 +481,7 @@ def make_release_profile(receipt, timestamp, jobs, shell, commands, source_tree,
                    source_tree=source_tree, architecture=target,
                    machine=target_definition(target, BUILD_TARGETS)['machine'], jobs=jobs, shell=shell,
                    commands=commands, output_sha256=receipt['outputs'], sdk_receipt=receipt)
-    validate_profile(profile, sha, target, make_options=make_options)
+    validate_profile(profile, sha, target, make_options=make_options, development=development)
     return profile
 
 
@@ -757,9 +767,8 @@ class OSReleaseBuilder(SysrootBuilder):
                  Path(self.paths['tools'], 'bin/nbmake-evbarm'))
         return (stable_identity(real_directory(dest)), *(stable_identity(regular_file(file)) for file in files))
 
-    def build_payload(self):
+    def build_distribution(self):
         output = Path(self.paths['destination'])
-        self.payload_built = True
         base_cxx = llvm_runtime_install.base_cxx_enabled(self.flags)
         imported = False
         if 'pkgsrc-export' in self.paths:
@@ -788,6 +797,11 @@ class OSReleaseBuilder(SysrootBuilder):
                 foundation = self._foundation()
         if base_cxx and not imported:
             raise SDKError('base C++ release has no runtime installation step')
+
+    def build_payload(self):
+        self.payload_built = True
+        self.build_distribution()
+        output = Path(self.paths['destination'])
         # Historical profiles keep their original build-only runtime input.
         # An enabled base C++ profile imports the same common payload and
         # records its ownership through the native unprivileged installer.
@@ -844,6 +858,7 @@ class OSReleaseBuilder(SysrootBuilder):
         output = Path(self.paths['destination'])
         profile = make_release_profile(receipt, self.timestamp, self.options['jobs'], self.shell,
                                        self.release_commands, self.source_tree,
-                                       make_options=bool(self.options.get('mk')))
+                                       make_options=bool(self.options.get('mk')),
+                                       development=getattr(self, 'DEVELOPMENT_SETS', False))
         publish_release_profile(output, profile)
         return receipt

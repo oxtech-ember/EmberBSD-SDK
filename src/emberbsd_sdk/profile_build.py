@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import build_diagnostics, build_profile, jobserver, prepared_sources, process
+from . import build_diagnostics, build_profile, distribution, jobserver, prepared_sources, process
 from .errors import SDKError
 from .jsonio import read_json, write_json
 
@@ -516,6 +516,19 @@ def _sets_environment(builder, argv):
     return dict(env, EMBER_PREVIOUS_SETS=str(sets))
 
 
+def _distribution_key(node, nodes):
+    """Keep all non-OS producer inputs, including the tools dependencies."""
+    selected = {}
+    for stage in (node, nodes['os:tools']):
+        inputs = dict(stage['inputs'])
+        inputs.pop('os_commit', None)
+        inputs.pop('repro_timestamp', None)
+        inputs['git'] = [row for row in inputs['git'] if row['repository'] != 'os']
+        selected[stage['id']] = (inputs, stage['identity'], {
+            item: nodes[item]['input_key'] for item in stage['dependencies'] if item != 'os:tools'})
+    return build_profile._key(selected)
+
+
 def _release(work, node, nodes, plan, config, prefix):
     """Build the sets of NODE with the OS release builder; return the set files."""
     from .os_release_builder import OSReleaseBuilder
@@ -528,21 +541,34 @@ def _release(work, node, nodes, plan, config, prefix):
         # Only this development profile builds the distribution immediately
         # after the runtime. The distribution supplies the complete sysroot.
         LLVM_LINK_BASE = True
+        DEVELOPMENT_SETS = True
 
         command_environment = _sets_environment
 
+        def build_distribution(self):
+            if self.signature.get('distribution_after_libs'):
+                self.distribution_key = _distribution_key(node, nodes)
+                if distribution.reuse(self, self.distribution_key):
+                    print('Distribution: reuse installed userland and archives', file=sys.stderr)
+                    return
+            super().build_distribution()
+
+        def inspect_payload(self):
+            hashes = super().inspect_payload()
+            if hasattr(self, 'distribution_key'):
+                distribution.record(self, self.distribution_key, hashes)
+            return hashes
+
         def dispatch(self, argv):
             if argv[-1] == 'distribution' and self.signature.get('distribution_after_libs'):
-                from .distribution import restore
-                reused = restore(self)
+                reused = distribution.restore(self)
                 self.receipt['distribution_seed'] = reused
                 print('Distribution: ' + ('update' if reused else 'fresh'), file=sys.stderr)
             return super().dispatch(argv)
 
         def import_base_runtime(self):
             if self.signature.get('distribution_after_libs'):
-                from .distribution import remember
-                remember(self)
+                distribution.remember(self)
             super().import_base_runtime()
 
     reason = runnable(node, plan['checkouts'])
@@ -608,6 +634,7 @@ def _replace_sets(destination, builder, options, jobs, node):
     if retired.exists():
         shutil.rmtree(retired)
     if previous.exists():
+        distribution.rollback(previous, destination)
         if destination.exists():
             shutil.rmtree(destination)
         previous.rename(destination)
@@ -624,6 +651,7 @@ def _replace_sets(destination, builder, options, jobs, node):
         _require(all(Path(path).is_file() for path in outputs.values()), f'{node["id"]}: incomplete OS sets')
     except BaseException:
         if previous.exists():
+            distribution.rollback(previous, destination)
             if destination.exists():
                 shutil.rmtree(destination)
             previous.rename(destination)

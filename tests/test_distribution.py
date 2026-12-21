@@ -3,11 +3,13 @@
 """Test development roots and the input checks shared by LLVM phases."""
 
 import os
+import shutil
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from test_core import TemporaryCase
 from emberbsd_sdk import distribution
+from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.jsonio import write_json
 from emberbsd_sdk.os_release_builder import OSReleaseBuilder
 from emberbsd_sdk.verification_receipts import RunReceipts
@@ -65,6 +67,100 @@ class DistributionTest(TemporaryCase):
         self.assertFalse((root / 'bin/test').samefile(self.previous / 'dest/bin/test'))
         self.assertEqual((root / 'bin/test').stat().st_mode & 0o777, 0o555)
         self.assertEqual(os.readlink(root / 'bin/link'), 'test')
+
+    def completed(self, shared=False):
+        # A completed stage has both the original installation receipt and
+        # the final overlay. The next kernel starts with an empty destination.
+        shutil.rmtree(self.output)
+        self.output.mkdir()
+        b = self.builder
+        b.MARKER = 'incomplete'
+        b.options = {'target': 'aarch64'}
+        b.flags = ['MKKMOD=no', 'MKRUMP=no']
+        b.signature['distribution_after_libs'] = True
+        b.dispatch = Mock()
+        b.runtime_command = ['verify']
+        b.release_commands = [['tools', 'kernel=EMBER64'], ['libs'], ['distribution'], ['sets']]
+        b.git.return_value = 'M\tsys/dev/bus/device.c'
+        obj = self.root / 'obj'
+        b.paths.update(objects=str(obj), destination=str(self.previous))
+        (obj / 'lib/libc').mkdir(parents=True)
+        (obj / 'lib/libc/.depend').write_text(
+            'device.o: /src/sys/dev/bus/device.c\n' if shared else 'test.o: /src/lib/test.c\n')
+        (obj / 'kernels/EMBER64').mkdir(parents=True)
+        (obj / 'kernels/EMBER64/device.d').write_text('device.o: /src/sys/dev/bus/device.c\n')
+        (self.previous / 'llvm-sets').mkdir()
+        (self.previous / 'build-success').write_text('previous\n')
+        self.sets = self.previous / 'release/evbarm-aarch64/binary/sets'
+        self.sets.mkdir(parents=True)
+        (self.sets / 'BUILDID').write_text('previous\n')
+        (self.sets / 'base.tar.xz').write_bytes(b'archive')
+        old_link = self.root / 'retired-archive'
+        os.link(self.sets / 'base.tar.xz', old_link)
+        self.hashes = {'release/evbarm-aarch64/binary/sets/base.tar.xz': 'a' * 64}
+        b.receipt = dict(qualification='built-and-inspected', sources={'os': {'commit': 'previous'}},
+                         signature=b.signature, outputs=self.hashes)
+        distribution.record(b, 'key', self.hashes)
+        old_link.unlink()
+        write_json(self.previous / b.RECEIPT, b.receipt, exclusive=False)
+        b.receipt = {}
+        b.paths['destination'] = str(self.output)
+        return b
+
+    def test_driver_build_executes_only_kernel_and_updates_identity(self):
+        b = self.completed()
+        ino = (self.sets / 'base.tar.xz').stat().st_ino
+        self.assertTrue(distribution.reuse(b, 'key'))
+        b.dispatch.assert_called_once_with(['tools', 'kernel=EMBER64'])
+        current = self.output / self.sets.relative_to(self.previous)
+        self.assertEqual((current / 'BUILDID').read_text(), 'current\n')
+        self.assertEqual((current / 'base.tar.xz').stat().st_ino, ino)
+        self.assertEqual(b.receipt['reused_distribution']['source_commit'], 'previous')
+        distribution.record(b, 'key', self.hashes)
+        with self.assertRaisesRegex(SDKError, 'archives changed'):
+            distribution.record(b, 'key', {})
+        distribution.rollback(self.previous, self.output)
+        self.assertEqual((self.sets / 'BUILDID').read_text(), 'previous\n')
+        self.assertEqual((self.sets / 'base.tar.xz').stat().st_ino, ino)
+        shutil.rmtree(self.output)
+        self.output.mkdir()
+        self.assertTrue(distribution.reuse(b, 'key'))
+
+    def test_recover_interrupted_directory_transfer(self):
+        self.completed()
+        (self.sets / 'BUILDID').rename(self.previous / distribution.HANDOFF)
+        (self.previous / 'dest').rename(self.output / 'dest')
+        distribution.rollback(self.previous, self.output)
+        self.assertTrue((self.previous / 'dest/bin/test').is_file())
+        self.assertEqual((self.sets / 'BUILDID').read_text(), 'previous\n')
+
+    def test_shared_driver_source_and_missing_evidence_require_install(self):
+        b = self.completed(shared=True)
+        self.assertFalse(distribution.reuse(b, 'key'))
+        b.git.return_value = 'M\tsys/arch/arm/other/device.c'
+        self.assertFalse(distribution.reuse(b, 'key'))
+        b.dispatch.assert_not_called()
+
+    def test_changed_inputs_and_damage_require_install(self):
+        b = self.completed()
+        self.assertFalse(distribution.reuse(b, 'new key'))
+        for change in ('M\tbin/test/test.c', 'M\tsys/dev/bus/device.h', 'A\tsys/dev/bus/device.c',
+                       'M\tsys/dev/bus/device.c\nM\tetc/Makefile'):
+            b.git.return_value = change
+            self.assertFalse(distribution.reuse(b, 'key'))
+        b.git.return_value = 'M\tsys/dev/bus/device.c'
+        b.flags.append('MKRUMP=yes')
+        self.assertFalse(distribution.reuse(b, 'key'))
+        b.flags.pop()
+        (self.previous / 'dest/bin/runtime').write_bytes(b'damaged')
+        self.assertFalse(distribution.reuse(b, 'key'))
+        b.dispatch.assert_not_called()
+
+    def test_replaced_archive_requires_install(self):
+        b = self.completed()
+        (self.sets / 'base.tar.xz').write_bytes(b'broken')
+        self.assertFalse(distribution.reuse(b, 'key'))
+        b.dispatch.assert_not_called()
 
     def test_driver_update_with_test_sources_and_documentation(self):
         self.builder.git.return_value = '\n'.join((

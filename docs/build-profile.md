@@ -344,31 +344,37 @@ its incremental builder on each run.
   `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below
   `SETS_SDK/stages/llvm-<ctx>` select compatible inputs. Changes to Markdown
   documentation alone leave those bootstrap stages usable.
-  A new run keeps the previous sets until all replacements exist. In a
-  compatible profile the SDK first installs the libraries and prepares
-  libtool in a clean root. It then adds missing files from the previous
-  OS installation to `SETS_SDK/stages/os-sets-<ctx>/dest`. The current
-  libraries and their unprivileged `METALOG` entries take precedence.
-  It copies hard-link groups within the new root and excludes the LLVM
-  overlay. Edits to existing driver sources, kernel test inputs and
-  Markdown files can share the installation. A damaged installation,
-  a different build context or a change to installation rules selects
-  a fresh root. File additions, deletions and renames also start fresh.
-  The OS still runs its incremental install and checks the file lists.
+  A new run keeps the previous sets until replacements exist. For an ARM
+  profile with base C++, `distribution_after_libs`, `MKKMOD=no` and
+  `MKRUMP=no`, the SDK may reuse the installed libraries, gettext/libtool,
+  distribution, sets and LLVM overlay when the only changes are existing
+  `.c` driver files under `sys/arch` or `sys/dev`. Reuse requires confirmed
+  kernel dependencies and no consumers in userland objects. The SDK checks
+  build inputs and the file identities in the completed installation. It
+  builds tools and the kernel, writes the new `BUILDID`, and checks the
+  archive hashes against the previous receipt. The new receipt identifies
+  the original set producer. A failed stage restores the previous state.
+
+  Use the full path when dependency evidence is missing, a header or regular
+  userland source changes, a component changes, or the installed tree or
+  archives fail validation. The full path prepares libraries and libtool in
+  a clean root. It adds eligible files from the previous OS installation.
+  Current libraries and unprivileged `METALOG` entries take precedence.
+  The copy preserves hard-link groups and excludes the LLVM overlay.
+  A damaged installation, a different build context or changed installation
+  rules require a fresh root. File additions, deletions and renames also
+  require a fresh root. The OS runs its incremental install and checks file lists.
 
   Development archives use a constant member time. The OS compares the
-  complete pax stream and compressor inputs for each set. It links an
-  intact archive from the last build when both match. A damaged or
-  changed set gets a new archive. The separate release command keeps
-  the commit timestamp and builds its own archives.
-
-  The OS revision belongs to the kernel, the build receipt and `BUILDID`
-  next to the archives. Read `sysctl -n kern.buildinfo` on a running system.
-  The development installer checks the source against this kernel identity.
+  complete pax stream and compressor inputs for each set and links an intact
+  matching archive from the previous build. It rebuilds a changed or damaged
+  archive. The OS revision belongs to the kernel, build receipt and `BUILDID`
+  next to the archives. Run `sysctl -n kern.buildinfo` for the kernel
+  identity. The development installer checks its source against that identity.
   The base set keeps the product version in `/etc/release`. Its build date
-  and `user.built` use the reproducible userland epoch of the OS base.
-  A driver edit alone can therefore reuse all three sets. Each run still
-  checks the actual set contents. Install the matching kernel and sets.
+  and `user.built` use the reproducible userland epoch. These reuse rules are
+  for development builds. The separate release command keeps the commit
+  timestamp and builds its own archives.
 
   Development profiles cache successful recipe checks in `obj/plan-cache`.
   Each key binds the clean Ports and SDK revisions and the selected input
