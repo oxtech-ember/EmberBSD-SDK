@@ -95,17 +95,23 @@ class TargetClangTests(TemporaryCase):
         for role in ('cxx', 'cpp', 'as'):
             self.assertEqual(record['binaries'][role]['sha256'], hashlib.sha256(content).hexdigest())
 
-    def test_each_identity_rehashes_same_size_changes_with_restored_mtime(self):
+    def test_recheck_hashes_only_the_changed_tool_with_restored_mtime(self):
         clang = self.fixture.root / 'bin/clang'
         before = clang.stat()
         with patch('emberbsd_sdk.target_toolchain.inventory.sha256_file', wraps=inventory.sha256_file) as hashed:
             first = self.compiler()
+            self.assertCountEqual([call.args[0] for call in hashed.call_args_list],
+                                  {binary['path'] for binary in first['binaries'].values()})
+            hashed.reset_mock()
+            self.assertEqual(self.compiler(), first)
+            hashed.assert_not_called()
+
             content = bytearray(clang.read_bytes())
-            content[-1] = 1
+            content[-1] ^= 1
             clang.write_bytes(content)
             os.utime(clang, ns=(before.st_atime_ns, before.st_mtime_ns))
             second = self.compiler()
-        self.assertEqual(hashed.call_count, 22)
+        hashed.assert_called_once_with(str(clang))
         self.assertNotEqual(first['binaries']['cc']['sha256'], second['binaries']['cc']['sha256'])
         self.assertEqual(second['binaries']['cc']['sha256'], hashlib.sha256(content).hexdigest())
 
