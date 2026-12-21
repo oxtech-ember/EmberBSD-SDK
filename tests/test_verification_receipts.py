@@ -12,6 +12,47 @@ from emberbsd_sdk.sysroot_builder import SysrootBuilder
 from emberbsd_sdk.verification_receipts import RunReceipts, fingerprint
 
 
+class PhaseQueryTests(TemporaryCase):
+    def test_make_query_needs_the_same_inputs(self):
+        make = self.write('make', 'tool')
+        command = [str(make), '-V', 'NAME']
+        first = SysrootBuilder({})
+        second = SysrootBuilder({}, receipts=first.verification)
+        first.sources = second.sources = {'os': {'commit': 'a' * 40}}
+        with patch('emberbsd_sdk.process.capture') as run:
+            run.return_value.stdout = b'value'
+            first.source_query(command, env={})
+            self.assertEqual(second.source_query(command, env={}), 'value')
+            self.assertEqual(run.call_count, 1)
+            second.source_query(command, env={'VAR': '1'})
+            second.source_query(command + ['-V', 'OTHER'], env={})
+            second.sources = {'os': {'commit': 'b' * 40}}
+            second.source_query(command, env={})
+            make.write_text('new tool')
+            second.source_query(command, env={})
+            self.assertEqual(run.call_count, 5)
+
+    def test_runtime_report_binds_stage_base_and_verifier(self):
+        verifier = self.write('verify', 'tool')
+        manifest = self.write('stage/runtime.json', '{}')
+        receipts = RunReceipts()
+        command = [str(verifier), '--base', str(self.root / 'base')]
+        def report():
+            return SysrootBuilder.runtime_report(receipts, command, {}, str(manifest.parent))
+        with patch('emberbsd_sdk.process.capture') as run:
+            run.return_value.stdout = b'{}'
+            report()
+            report()
+            self.assertEqual(run.call_count, 1)
+            manifest.write_text('changed')
+            report()
+            verifier.write_text('replacement')
+            report()
+            command[-1] += '-other'
+            report()
+            self.assertEqual(run.call_count, 4)
+
+
 class GitSourceReceiptTests(TemporaryCase):
     """Clean-checkout checks of the OS, Ports and SDK roots within one run."""
 

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from emberbsd_sdk.errors import CommandError, SDKError
 from emberbsd_sdk.sysroot_builder import SysrootBuilder
+from emberbsd_sdk.verification_receipts import RunReceipts
 
 
 class SourceHistoryTests(unittest.TestCase):
@@ -31,6 +32,7 @@ class SourceHistoryTests(unittest.TestCase):
         self.builder = object.__new__(SysrootBuilder)
         self.builder.git_command = shutil.which('git')
         self.builder.environment = self.env
+        self.builder.verification = RunReceipts()
         self.record = {'sources': {name: {'commit': self.old} for name in ('os', 'ports', 'sdk')}}
 
     def git(self, *args):
@@ -40,6 +42,17 @@ class SourceHistoryTests(unittest.TestCase):
         self.builder.sources = {name: {'commit': current, 'path': self.root}
                                 for name in ('os', 'ports', 'sdk')}
         self.builder.validate_source_history(self.record, self.root)
+
+    def test_share_successful_checks_only_for_the_same_commits(self):
+        self.git('commit', '-qm', 'next', '--allow-empty')
+        current = self.git('rev-parse', 'HEAD')
+        with patch.object(self.builder, 'git', wraps=self.builder.git) as git:
+            self.check(current)
+            self.check(current)
+            self.assertEqual([call.args[1] for call in git.call_args_list], ['cat-file', 'merge-base'])
+            self.git('commit', '-qm', 'another', '--allow-empty')
+            self.check(self.git('rev-parse', 'HEAD'))
+            self.assertEqual(git.call_count, 3)
 
     def test_identical_pin(self):
         self.check(self.old)

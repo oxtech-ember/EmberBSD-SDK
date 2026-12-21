@@ -8,7 +8,7 @@ files: device, inode, mode, size, modification time and change time.  The
 inputs are input-key files, such as a stage manifest, and the executables
 of the verifier.  A directory is never walked: a stage is identified by its
 manifest, not by its files. Receipts stay in memory. A development profile
-can also cache two recipe queries across runs with their Git and file inputs. Clean
+can also cache recipe queries across runs with their Git and file inputs. Clean
 source checkouts are checked once per run (RunReceipts.once) and are not
 checked again at the end of the build.
 """

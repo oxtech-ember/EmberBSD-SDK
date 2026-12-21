@@ -93,6 +93,7 @@ class LLVMBuilderTests(TemporaryCase):
 
     def test_byacc_source_requires_supported_os_producer(self):
         builder = SysrootBuilder({})
+        builder.sources = {'os': {'commit': 'a' * 40}}
         builder.paths = {'os': str(self.root / 'os'), 'byacc-source': '/prepared/byacc',
                          'tools': '/build/tools'}
         builder.target = {'machine': 'evbarm', 'arch': 'aarch64'}
@@ -121,6 +122,7 @@ class LLVMBuilderTests(TemporaryCase):
             with self.subTest(name=name):
                 key = name.replace('_', '-') + '-source'
                 builder = SysrootBuilder({})
+                builder.sources = {'os': {'commit': 'a' * 40}}
                 builder.paths = {'os': str(self.root / 'os'), key: '/prepared/' + name, 'tools': '/build/tools'}
                 builder.target = {'machine': 'evbarm', 'arch': 'aarch64'}
                 builder.environment = {}
@@ -147,6 +149,7 @@ class LLVMBuilderTests(TemporaryCase):
     def test_ntp_requires_both_sources_and_actual_os_selection(self):
         from types import SimpleNamespace
         builder = SysrootBuilder({})
+        builder.sources = {'os': {'commit': 'a' * 40}}
         builder.paths = {'os': str(self.root / 'os'), 'ntp-source': '/prepared/ntp', 'tools': '/build/tools'}
         builder.target = {'machine': 'evbarm', 'arch': 'aarch64'}
         builder.environment = {}
@@ -163,6 +166,7 @@ class LLVMBuilderTests(TemporaryCase):
     def test_gettext_requires_all_three_actual_os_producers(self):
         from types import SimpleNamespace
         builder = SysrootBuilder({})
+        builder.sources = {'os': {'commit': 'a' * 40}}
         builder.paths = {'os': str(self.root / 'os'), 'gettext-source': '/prepared/gettext',
                          'libxml2-source': '/prepared/xml', 'tree-sitter-source': '/prepared/tree-sitter',
                          'tools': '/build/tools', 'native-routing': '/build/native-tools',
@@ -226,6 +230,7 @@ class LLVMBuilderTests(TemporaryCase):
 
     def test_texinfo_source_requires_real_c_only_os_producer(self):
         builder = SysrootBuilder({})
+        builder.sources = {'os': {'commit': 'a' * 40}}
         builder.paths = {'os': str(self.root / 'os'), 'texinfo-source': '/prepared/texinfo',
                          'tools': '/build/tools'}
         builder.target = {'machine': 'evbarm', 'arch': 'aarch64'}
@@ -1025,6 +1030,14 @@ print((Path(a[a.index(key)+1])/('llvm-source.json' if key=='--source' else 'runt
 
         builder, _ = self.builder(builder_type=Headers)
         return builder, builder.run()
+
+    def test_recheck_completed_headers_after_selection(self):
+        builder, _ = self.completed_headers()
+        selected = type(builder)(builder.options)
+        selected.preflight()
+        Path(selected.paths['destination'], selected.MARKER).touch()
+        with self.assertRaisesRegex(SDKError, 'incomplete or unrelated'):
+            selected.reuse_completed()
 
     def test_completed_headers_reuse_after_ports_and_controller_updates(self):
         builder, original = self.completed_headers()

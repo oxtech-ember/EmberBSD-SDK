@@ -344,6 +344,11 @@ its incremental builder on each run.
   `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below
   `SETS_SDK/stages/llvm-<ctx>` select compatible inputs. Changes to Markdown
   documentation alone leave those bootstrap stages usable.
+  The last LLVM stage is a hint. A matching stage can use the same header
+  preflight for selection and reuse. The builder checks its receipt and
+  completion marker under the object locks. Within a run, phases share
+  Git history checks, identical source queries and runtime verifier reports.
+  Each consumer still checks its base, artifacts and compiler inputs.
   A new run keeps the previous sets until replacements exist. For an ARM
   profile with base C++, `distribution_after_libs`, `MKKMOD=no` and
   `MKRUMP=no`, the SDK may reuse the installed libraries, gettext/libtool,

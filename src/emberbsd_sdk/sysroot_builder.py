@@ -463,6 +463,18 @@ class SysrootBuilder:
             raise SDKError('unsupported target compiler family')
         return family
 
+    @staticmethod
+    def runtime_report(receipts, command, environment, stage):
+        """Run the Ports verifier once for the same stage and verifier inputs."""
+        from .llvm_runtime import MANIFEST
+        files = [os.path.join(stage, MANIFEST), *SysrootBuilder.receipt_tools(command)]
+        for option in ('--source', '--original-source'):
+            if option in command:
+                files.append(os.path.join(command[command.index(option) + 1], LLVM_SOURCE_MANIFEST))
+        key = ('runtime-report', tuple(command), tuple(sorted(environment.items())))
+        return receipts.verify(key, files,
+            lambda: jsonio.loads_json(process.capture(command, env=environment).stdout))
+
     def verify_runtime(self, *, base=None):
         if self.compiler_family() == 'clang':
             from . import llvm_runtime
@@ -476,7 +488,7 @@ class SysrootBuilder:
             command = list(self.runtime_command)
 
             def check():
-                reported = jsonio.loads_json(process.capture(command, env=self.environment).stdout)
+                reported = self.runtime_report(self.verification, command, self.environment, stage)
                 llvm_runtime.validate_identity(reported, target=self.options['target'], required_components=required)
                 recipe_check = ({} if 'llvm-runtime-original-source' in self.paths else
                     dict(ports=self.paths['ports'], ports_revision=reported['recipe']['ports_revision']))
@@ -919,6 +931,11 @@ class SysrootBuilder:
         return (name.endswith('.md') or name.startswith('share/doc/') or
                 re.search(r'\.[1-9][a-z]?$', name) is not None)
 
+    def require_commit(self, root, commit):
+        # The tools, objects and LLVM stages often name the same Git object.
+        self.verification.once(('commit', self.git_command, root, commit),
+                               lambda: self.git(root, 'cat-file', '-e', commit + '^{commit}'))
+
     def validate_source_history(self, record, path):
         """Check the recorded commits of kept objects against the current commits.
 
@@ -936,7 +953,7 @@ class SysrootBuilder:
                     raise SDKError('invalid recorded source pin')
                 root, current = self.sources[name]['path'], self.sources[name]['commit']
                 try:
-                    self.git(root, 'cat-file', '-e', old + '^{commit}')
+                    self.require_commit(root, old)
                 except CommandError as exc:
                     raise SDKError(f'the recorded {name} commit {old} of {path} is not in {root}; '
                                    'fetch it or select new objects') from exc
@@ -956,8 +973,12 @@ class SysrootBuilder:
         root, current = self.sources['os']['path'], self.sources['os']['commit']
         if old == current:
             return
+        self.verification.once(('os-history', self.git_command, root, old, current),
+                               lambda: self._check_os_history(root, old, current, what, remedy))
+
+    def _check_os_history(self, root, old, current, what, remedy):
         try:
-            self.git(root, 'cat-file', '-e', old + '^{commit}')
+            self.require_commit(root, old)
         except CommandError as exc:
             raise SDKError(f'the OS commit {old} of {what} is not in {root}; fetch it or {remedy}') from exc
         try:
@@ -1379,6 +1400,12 @@ class SysrootBuilder:
             module_hashes[module.name] = digest
         return dict(path=python, sha256=inventory.sha256_file(self.executable(python)), version=result['version'], api_version=API_VERSION, modules=module_hashes)
 
+    def source_query(self, command, *, env):
+        """Share an identical producer query across phases of this checkout."""
+        key = ('source-query', self.sources['os']['commit'], tuple(command), tuple(sorted(env.items())))
+        return self.verification.verify(key, [command[0]],
+            lambda: process.capture(command, env=env).stdout.decode('utf-8'))
+
     def require_prepared_source_support(self, name, directory, variable, tools):
         """Require that the selected OS producer uses the selected prepared source."""
         key = name.replace('_', '-') + '-source'
@@ -1400,7 +1427,7 @@ class SysrootBuilder:
             command += ['HOST_PYTHON=' + self.native.tool('python'), 'HOST_SH=' + self.native.tool('sh')]
         command += ['-V', '${' + variable + '}']
         try:
-            selected = process.capture(command, env=env).stdout.decode('utf-8').strip()
+            selected = self.source_query(command, env=env).strip()
         except (SDKError, UnicodeError) as exc:
             raise SDKError(f'selected OS cannot resolve the {name} producer') from exc
         if selected != self.paths[key]:
@@ -1420,7 +1447,7 @@ class SysrootBuilder:
                        'TOOLDIR=' + self.paths['tools'],
                        'EMBER_BYACC_SOURCE=' + self.paths['byacc-source'], '-V', '${IDIST}']
             try:
-                selected = process.capture(command, env=env).stdout.decode('utf-8').strip()
+                selected = self.source_query(command, env=env).strip()
             except (SDKError, UnicodeError) as exc:
                 raise SDKError(f'selected OS cannot resolve byacc source for {producer}') from exc
             if selected != self.paths['byacc-source']:
@@ -1450,7 +1477,7 @@ class SysrootBuilder:
                    '-V', '${GNU_HOST_MAKE_DIRS}', '-V', '${GNU_HOST_MAKE_TARGETS.tools/info}',
                    '-V', '${_GNU_HOST_CONTEXT}']
         try:
-            output = process.capture(command, env=env).stdout.decode('utf-8').splitlines()
+            output = self.source_query(command, env=env).splitlines()
             flags = shlex.split(output[1]) if len(output) == 5 else []
         except (SDKError, UnicodeError, ValueError) as exc:
             raise SDKError('selected OS cannot resolve the Texinfo C-only producer') from exc
@@ -1492,12 +1519,12 @@ class SysrootBuilder:
             if name in env:
                 common.append(name + '=' + env[name])
         try:
-            output = process.capture([*common, '-C', os.path.join(root, 'external/gpl2/gettext/gnu'),
+            output = self.source_query([*common, '-C', os.path.join(root, 'external/gpl2/gettext/gnu'),
                                       '-V', '${GNU_SOURCE}', '-V', '${GNU_CONFIGURE_ENV}',
                                       '-V', '${GNU_CONFIGURE_DEPENDENCY}',
                                       '-V', '${GETTEXT_XML_OBJDIR}', '-V', '${GETTEXT_XML_SOURCE}',
                                       '-V', '${GETTEXT_TREE_SITTER_OBJDIR}',
-                                      '-V', '${GETTEXT_TREE_SITTER_SOURCE}'], env=env).stdout.decode('utf-8').splitlines()
+                                      '-V', '${GETTEXT_TREE_SITTER_SOURCE}'], env=env).splitlines()
         except (SDKError, UnicodeError) as exc:
             raise SDKError('selected OS cannot resolve the common gettext, libxml2, and tree-sitter producers') from exc
         if len(output) != 7:
@@ -1543,7 +1570,7 @@ class SysrootBuilder:
                    'EMBER_LIBOPTS_SOURCE=' + self.paths['libopts-source'],
                    '-V', '${IDIST}', '-V', '${NTP_LIBOPTS_SOURCE}']
         try:
-            found = process.capture(command, env=env).stdout.decode('utf-8').splitlines()
+            found = self.source_query(command, env=env).splitlines()
         except (SDKError, UnicodeError) as exc:
             raise SDKError('selected OS cannot resolve the NTP producer') from exc
         if found != [self.paths['ntp-source'], self.paths['libopts-source']]:
@@ -1747,6 +1774,8 @@ class SysrootBuilder:
                 prefix = self.paths['runtime-prefix']
                 self.runtime_command = producer + ['verify', '--stage', stage, '--target', self.options['target'],
                     '--phase', 'full' if self.llvm_phase == 'final' else 'bootstrap', '--git', self.git_command]
+                if 'llvm-runtime-base' in self.paths:
+                    self.runtime_command += ['--base', self.paths['llvm-runtime-base']]
                 if 'llvm-runtime-original-source' in self.paths:
                     self.runtime_command += ['--source', self.paths['llvm-source'],
                         '--original-source', self.paths['llvm-runtime-original-source']]
@@ -1873,7 +1902,9 @@ class SysrootBuilder:
             raise SDKError('updated sysroot runtime differs from selected runtime')
 
     def source_timestamp(self):
-        return int(self.git(self.paths['os'], 'show', '-s', '--format=%ct', self.sources['os']['commit']))
+        root, commit = self.paths['os'], self.sources['os']['commit']
+        return self.verification.once(('timestamp', self.git_command, root, commit),
+            lambda: int(self.git(root, 'show', '-s', '--format=%ct', commit)))
 
     def mkdirs(self, path, boundary):
         current = boundary

@@ -300,6 +300,32 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(SDKError, 'invalid pkgsrc export fingerprint'):
                     builder.select_pkgsrc_export()
 
+    def test_profile_shares_export_fingerprint_only_for_same_tools_and_sources(self):
+        import json
+        from unittest import mock
+        from emberbsd_sdk.verification_receipts import RunReceipts
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            builder = object.__new__(OSReleaseBuilder)
+            tool = root / builder.PKGSRC_EXPORT_STAGE
+            tool.parent.mkdir(parents=True)
+            tool.write_text('export')
+            builder.paths = {'gettext-source': '/gettext', 'ports': str(root), 'host-prefix': str(root)}
+            builder.options = {'pkgsrc-export-root': str(root / 'exports')}
+            builder.pkgsrc_export_command = lambda action: [str(tool), action]
+            builder.sources = {name: {'commit': 'a' * 40} for name in ('ports', 'sdk')}
+            builder.verification = RunReceipts()
+            builder.verification.profile_cache = root / 'cache'
+            builder.capture = mock.Mock(return_value=(json.dumps({'fingerprint': 'a' * 64}), ''))
+            builder.select_pkgsrc_export()
+            builder.select_pkgsrc_export()
+            self.assertEqual(builder.capture.call_count, 1)
+            builder.sources['ports']['commit'] = 'b' * 40
+            builder.select_pkgsrc_export()
+            tool.write_text('new export')
+            builder.select_pkgsrc_export()
+            self.assertEqual(builder.capture.call_count, 3)
+
     def test_gettext_release_builds_foundation_before_distribution(self):
         paths = {name: '/sdk/' + name for name in (
             'compiler', 'runtime-prefix', 'llvm-source', 'llvm-unwind', 'llvm-resource',

@@ -682,7 +682,17 @@ class OSReleaseBuilder(SysrootBuilder):
             return
         check(os.path.isfile(os.path.join(self.paths['ports'], self.PKGSRC_EXPORT_STAGE)),
               'Ports source lacks the current pkgsrc export producer')
-        record = jsonio.loads_json(self.capture(*self.pkgsrc_export_command('fingerprint'))[0])
+        command = self.pkgsrc_export_command('fingerprint')
+
+        def query():
+            return jsonio.loads_json(self.capture(*command)[0])
+
+        if self.verification is not None and self.verification.profile_cache is not None:
+            revisions = [self.sources[name]['commit'] for name in ('ports', 'sdk')]
+            record = self.verification.query('export-fingerprint', [command, revisions],
+                                             self.receipt_tools(command), query)
+        else:
+            record = query()
         fingerprint = record.get('fingerprint') if isinstance(record, dict) else None
         check(full_hash(fingerprint), 'invalid pkgsrc export fingerprint')
         from . import workspace

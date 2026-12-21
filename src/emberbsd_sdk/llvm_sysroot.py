@@ -158,21 +158,28 @@ class LLVMPhaseBuilder(SysrootBuilder):
         if self.options.get('plan'):
             return self.receipt
         if hasattr(self, 'completed'):
-            with process.ContextLocks([self.paths[name] for name in ('objects', 'tools')],
-                                      os.path.join(self.paths['sdk'], 'obj')):
-                if not self.compatible_stage():
-                    raise SDKError('LLVM OS stage inputs changed; select new stage objects')
-                self.validate_source_history(self.completed, self.paths['destination'])
-                # Object reuse permits incremental rebuilding after source changes.
-                # Returning a completed stage does not rebuild, so the OS files
-                # it read must still be identical. Ports recipes are checked in
-                # preflight.
-                self.require_unchanged_inputs()
-                return self.completed
+            return self.reuse_completed()
         self.require_runtime_work()
         result = self._run_preflighted()
         self.tools_built_this_run = self.builds_native_tools
         return result
+
+    def reuse_completed(self):
+        # Selection can precede the lock. Read the current receipt and marker
+        # under the object locks before accepting the immutable stage.
+        with process.ContextLocks([self.paths[name] for name in ('objects', 'tools')],
+                                  os.path.join(self.paths['sdk'], 'obj')):
+            del self.completed
+            self.empty_destination()
+            if not hasattr(self, 'completed') or not self.compatible_stage():
+                raise SDKError('LLVM OS stage inputs changed; select new stage objects')
+            self.validate_source_history(self.completed, self.paths['destination'])
+            # Object reuse permits incremental rebuilding after source changes.
+            # Returning a completed stage does not rebuild, so the OS files
+            # it read must still be identical. Ports recipes are checked in
+            # preflight.
+            self.require_unchanged_inputs()
+            return self.completed
 
     def compatible_stage(self, *, saved=None, inputs=None, traversals=None):
         """Check a completed link stage against only the source trees it uses."""
@@ -328,11 +335,20 @@ class LLVMCoordinator:
     def prepare(self):
         layout = workspace.inspect_layout(self.options['sdk'])
         workspace.require_target(layout, self.options['target'])
+        prepared = None
         if self.keyed:
-            selector = LLVMPhaseBuilder(self.stage_options('headers'), 'headers',
-                                        receipts=self.receipts, select_only=True)
+            options = self.stage_options('headers')
+            # Use the last destination for selection. Only a full input match
+            # lets the selected builder keep this preflight.
+            hint = self.last_stage() if self.link_base and not self.options.get('plan') else None
+            if hint:
+                options['destination'] = os.path.join(self.stage_root, hint, 'headers')
+            selector = LLVMPhaseBuilder(options, 'headers', receipts=self.receipts, select_only=True)
             selector.preflight()
-            key = self.matching_stage(selector) or self.stage_key(selector)
+            match = self.matching_stage(selector)
+            if hint and hint == match:
+                prepared = selector
+            key = match or self.stage_key(selector)
             self.stage_root = os.path.join(self.stage_root, key)
             self.runtime_root = os.path.join(self.work, key)
         record = os.path.join(self.stage_root, llvm_stage_inputs.RECORD)
@@ -340,9 +356,16 @@ class LLVMCoordinator:
             self.stage_inputs = llvm_stage_inputs.read_record(record)
             if self.stage_inputs['target'] != self.options['target']:
                 raise SDKError(f'LLVM stage input record is for another target: {record}')
-        self.headers = LLVMPhaseBuilder(self.stage_options('headers'), 'headers', receipts=self.receipts,
-                                        resume=self.resume, stage_inputs=self.stage_inputs)
-        self.headers.preflight()
+        if prepared is not None:
+            self.headers = prepared
+            prepared.select_only = False
+            prepared.stage_inputs = self.stage_inputs
+            prepared.resume = self.resume
+            prepared.empty_destination()
+        else:
+            self.headers = LLVMPhaseBuilder(self.stage_options('headers'), 'headers', receipts=self.receipts,
+                                           resume=self.resume, stage_inputs=self.stage_inputs)
+            self.headers.preflight()
         self.require_prepared_sources()
         self.headers.output_path(self.object_root, os.path.join(self.headers.paths['sdk'], 'obj'))
         self.headers.output_path(self.stage_root, os.path.join(self.headers.paths['sdk'], 'stages'))
@@ -419,18 +442,22 @@ class LLVMCoordinator:
         encoded = json.dumps(material, sort_keys=True, separators=(',', ':')).encode('utf-8')
         return 'os-' + hashlib.sha256(encoded).hexdigest()[:20]
 
-    def stage_candidates(self):
-        """Try the last completed stage first. The hint never authorizes reuse."""
+    def last_stage(self):
         hint = Path(self.stage_root, '.last-stage')
-        name = None
         if hint.is_file() and not hint.is_symlink():
             try:
                 value = jsonio.read_json(hint)
                 if isinstance(value, str) and re.fullmatch(r'os-[0-9a-f]{20}', value):
-                    name = value
-                    yield name
+                    return value
             except (SDKError, OSError, ValueError):
                 pass
+        return None
+
+    def stage_candidates(self):
+        """Try the last completed stage first. The hint never authorizes reuse."""
+        name = self.last_stage()
+        if name:
+            yield name
         for candidate in sorted(os.listdir(self.stage_root)):
             if candidate != name:
                 yield candidate
@@ -550,8 +577,8 @@ class LLVMCoordinator:
             selected.mkdirs(self.runtime_root, os.path.join(selected.paths['sdk'], 'obj'))
             selected.execute_external(self.runtime_command(phase, base),
                 os.path.join(self.runtime_root, phase + '.json'), os.path.join(self.runtime_root, phase + '.log'))
-        result = process.capture(self.runtime_command(phase, base, verify=True), env=selected.environment)
-        record = jsonio.loads_json(result.stdout)
+        command = self.runtime_command(phase, base, verify=True)
+        record = SysrootBuilder.runtime_report(self.receipts, command, selected.environment, stage)
         llvm_runtime.validate_identity(record, target=self.options['target'])
         recipe_check = ({} if self.options.get('llvm-runtime-original-source') else
                         dict(ports=selected.paths['ports'], ports_revision=record['recipe']['ports_revision']))
@@ -655,11 +682,13 @@ class LLVMCoordinator:
         with self.lock():
             tools_ready = False
             with self.phase_jobs(self.options):
-                headers_builder = LLVMPhaseBuilder(self.stage_options('headers'), 'headers', receipts=self.receipts,
-                                                   resume=self.resume, stage_inputs=self.stage_inputs)
-                headers_builder.coordinator_tools_ready = tools_ready
-                headers = self.timed_stage('headers', headers_builder.run)
-            tools_ready = tools_ready or headers_builder.tools_built_this_run
+                if self.link_base and hasattr(self.headers, 'completed'):
+                    headers = self.timed_stage('headers', self.headers.reuse_completed)
+                else:
+                    headers_builder = LLVMPhaseBuilder(self.stage_options('headers'), 'headers',
+                        receipts=self.receipts, resume=self.resume, stage_inputs=self.stage_inputs)
+                    headers = self.timed_stage('headers', headers_builder.run)
+                    tools_ready = headers_builder.tools_built_this_run
             with self.phase_jobs(self.options):
                 self.timed_stage('bootstrap', self.runtime, 'bootstrap', os.path.join(self.stage_root, 'headers'))
             with self.phase_jobs(self.options):
