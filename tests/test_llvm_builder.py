@@ -560,6 +560,26 @@ class LLVMBuilderTests(TemporaryCase):
                 self.assertEqual(command[command.index('--original-source') + 1], '/old-source')
                 self.assertEqual(command[command.index('--base') + 1], '/base')
 
+    def test_profile_checks_runtime_base_in_the_shared_validator(self):
+        class Release(OSReleaseBuilder):
+            LLVM_LINK_BASE = True
+        from types import SimpleNamespace
+        options = {'sdk': '/sdk', 'runtime-work': '/sdk/obj/runtime', 'target': 'aarch64'}
+        coordinator = LLVMCoordinator(options, Release)
+        coordinator.headers = SimpleNamespace(paths={'ports': '/ports', 'sdk-source': '/sdk-source',
+                                                      'python': '/python'}, git_command='/git', environment={})
+        record = {'recipe': {'ports_revision': 'a' * 40}}
+        with patch('emberbsd_sdk.llvm_sysroot.paths.entry', return_value=True), \
+             patch.object(SysrootBuilder, 'runtime_report', return_value=record) as report, \
+             patch('emberbsd_sdk.llvm_sysroot.llvm_runtime.validate_identity'), \
+             patch('emberbsd_sdk.llvm_sysroot.llvm_runtime.validate_stage',
+                   side_effect=SDKError('base changed')) as validate:
+            for phase in ('bootstrap', 'full'):
+                with self.assertRaisesRegex(SDKError, 'base changed'):
+                    coordinator.runtime(phase, '/base')
+                self.assertNotIn('--base', report.call_args.args[1])
+                self.assertEqual(validate.call_args.kwargs['base'], '/base')
+
     def test_coordinator_original_source_uses_owner_compatibility(self):
         options = {'sdk': '/sdk', 'runtime-work': '/sdk/obj/runtime', 'target': 'aarch64',
                    'llvm-runtime-original-source': '/old-source'}

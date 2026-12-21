@@ -1774,8 +1774,6 @@ class SysrootBuilder:
                 prefix = self.paths['runtime-prefix']
                 self.runtime_command = producer + ['verify', '--stage', stage, '--target', self.options['target'],
                     '--phase', 'full' if self.llvm_phase == 'final' else 'bootstrap', '--git', self.git_command]
-                if 'llvm-runtime-base' in self.paths:
-                    self.runtime_command += ['--base', self.paths['llvm-runtime-base']]
                 if 'llvm-runtime-original-source' in self.paths:
                     self.runtime_command += ['--source', self.paths['llvm-source'],
                         '--original-source', self.paths['llvm-runtime-original-source']]

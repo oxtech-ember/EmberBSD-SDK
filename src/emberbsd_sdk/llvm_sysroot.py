@@ -547,7 +547,11 @@ class LLVMCoordinator:
                    '--sdk-source', selected.paths['sdk-source']]
         if verify:
             command += ['verify', '--stage', stage, '--target', self.options['target'],
-                        '--phase', phase, '--git', selected.git_command, '--base', base]
+                        '--phase', phase, '--git', selected.git_command]
+            # A profile checks the base in validate_stage below. Do not hash
+            # the same headers and libraries again in the Ports subprocess.
+            if not self.link_base:
+                command += ['--base', base]
             if self.options.get('llvm-runtime-original-source'):
                 command += ['--source', selected.paths['llvm-source'], '--original-source',
                             paths.canonical_existing(self.options['llvm-runtime-original-source'])]
