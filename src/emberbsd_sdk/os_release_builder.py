@@ -707,7 +707,8 @@ class OSReleaseBuilder(SysrootBuilder):
         patch = native_toolset.load_host_prefix(self.native.bundle_root, required_roles={'gpatch'}).tool('gpatch')
         if self.pkgsrc_export_lock is None:
             descriptor, tree = workspace.hold_shared_pkgsrc_export(
-                self.paths['pkgsrc-export'], self.paths['ports'], self.paths['sdk-source'], self.paths['git'], patch)
+                self.paths['pkgsrc-export'], self.paths['ports'], self.paths['sdk-source'], self.paths['git'], patch,
+                verification=self.verification, sources=self.sources)
             if os.path.normpath(tree) != os.path.normpath(os.path.join(self.paths['pkgsrc-export'], 'pkgsrc')):
                 workspace.release_shared_pkgsrc_export(descriptor)
                 raise SDKError('shared pkgsrc export returned an unexpected tree path')

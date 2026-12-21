@@ -67,7 +67,7 @@ OS_MODULES = (
 # Extra producers for the release traversal, including the SDK API used by
 # the Ports LLVM runtime and target libtool producers.
 SETS_MODULES = (
-    'app_inputs', 'application_toolchain', 'libedit', 'llvm_runtime', 'llvm_runtime_install', 'llvm_runtime_sets',
+    'app_inputs', 'application_toolchain', 'distribution', 'libedit', 'llvm_runtime', 'llvm_runtime_install', 'llvm_runtime_sets',
     'llvm_source_refresh', 'llvm_stage_inputs', 'llvm_sysroot', 'native_runtime_install', 'os_release',
     'os_release_builder', 'prepared_refresh', 'provenance', 'runtime_refresh', 'sourceprep', 'sysroot_builder',
     'sysroot_transfer', 'target_toolchain', 'tarstream', 'verification_receipts')

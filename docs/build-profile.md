@@ -344,10 +344,25 @@ its incremental builder on each run.
   `llvm-runtime-<ctx>` for `build.sh -u`. The LLVM stage records below
   `SETS_SDK/stages/llvm-<ctx>` select compatible inputs. Changes to Markdown
   documentation alone leave those bootstrap stages usable.
-  Each sets run installs into a fresh `SETS_SDK/stages/os-sets-<ctx>` at
-  the same path. This keeps the compiler flags stable and excludes obsolete
-  files. The previous sets stay available for recovery until all new
-  archives exist.
+  A new run keeps the previous sets until all replacements exist. In a
+  compatible profile the SDK first installs the libraries and prepares
+  libtool in a clean root. It then adds missing files from the previous
+  OS installation to `SETS_SDK/stages/os-sets-<ctx>/dest`. The current
+  libraries and their unprivileged `METALOG` entries take precedence.
+  It copies hard-link groups within the new root and excludes the LLVM
+  overlay. A missing or changed input file, a different build context,
+  or a source change that can remove installed files selects a fresh root.
+  The OS still runs its incremental install and checks the file lists.
+
+  Development archives use a constant member time. The OS compares the
+  complete pax stream and compressor inputs for each set. It links an
+  intact archive from the last build when both match. A damaged or
+  changed set gets a new archive. The separate release command keeps
+  the commit timestamp and builds its own archives.
+
+  Development profiles cache successful recipe checks in `obj/plan-cache`.
+  Each key binds the clean Ports and SDK revisions and the selected input
+  files. The export lock, receipt, tree pin and checkout checks still apply.
   The builder needs clean OS, Ports and SDK checkouts, so `profile-build`
   refuses a sets node with local changes. The kept objects are used for an
   earlier OS commit too, if it removes no file of the kept objects other

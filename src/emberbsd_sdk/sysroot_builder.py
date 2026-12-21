@@ -1329,12 +1329,17 @@ class SysrootBuilder:
                 raise SDKError('prepared sources are stale for the selected Ports; prepare them again: ' + detail) from exc
             if result != {'current': sorted(names)}:
                 raise SDKError('invalid prepared source check result')
+            return result
 
         revisions = tuple(self.sources[name]['commit'] for name in ('ports', 'sdk'))
         manifests = [os.path.join(self.paths[name + '-source'], sourceprep.PREPARED_TREE_RECEIPT)
                      for name in names]
-        self.verification.verify(('current-common-sources', revisions, tuple(command)),
-                                 [*self.receipt_tools(command), *manifests], check)
+        files = [*self.receipt_tools(command), *manifests]
+        key = ('current-common-sources', revisions, tuple(command))
+        result = self.verification.verify(key, files, lambda: self.verification.query(
+            'current-sources', key, files, check))
+        if result != {'current': sorted(names)}:
+            raise SDKError('invalid prepared source check result')
 
     @staticmethod
     def prepared_source_record(name, package, record):

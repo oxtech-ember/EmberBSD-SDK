@@ -7,8 +7,8 @@ same input in the same run compares a metadata fingerprint of the named
 files: device, inode, mode, size, modification time and change time.  The
 inputs are input-key files, such as a stage manifest, and the executables
 of the verifier.  A directory is never walked: a stage is identified by its
-manifest, not by its files.  Receipts live only in memory and are never
-written, so a new run always starts with content verification.  Clean
+manifest, not by its files. Receipts stay in memory. A development profile
+can also cache two recipe queries across runs with their Git and file inputs. Clean
 source checkouts are checked once per run (RunReceipts.once) and are not
 checked again at the end of the build.
 """
@@ -68,6 +68,20 @@ class RunReceipts:
         self._entries = {}
         self._once = {}
         self.content_checks = {}
+        self.profile_cache = None
+
+    def query(self, kind, identity, files, verify):
+        """Cache a clean profile query only while its file inputs still match."""
+        if self.profile_cache is None:
+            return verify()
+        from .build_profile import _cached
+        if fingerprint(files) is None:
+            return verify()
+
+        def inputs():
+            return dict(identity=identity, files=fingerprint(files))
+
+        return _cached(self.profile_cache, kind, inputs, verify)
 
     def verify(self, key, inputs, verifier, memo=None):
         before = fingerprint(inputs, memo)

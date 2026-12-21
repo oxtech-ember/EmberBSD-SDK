@@ -228,6 +228,7 @@ class ReleaseRuntimeSequenceTests(unittest.TestCase):
             builder.native = mock.Mock(bundle_root='/host')
             builder.options = {'pkgsrc-export-root': str(root / 'shared/pkgsrc-export')}
             builder.pkgsrc_export_lock = None
+            builder.verification = None
             builder.receipt = {}
             builder.sources = {'os': {'commit': 'a' * 40}}
             calls, key = [], 'e' * 64

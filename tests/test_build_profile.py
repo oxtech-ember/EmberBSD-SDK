@@ -177,7 +177,9 @@ class ProducerContractTests(unittest.TestCase):
             'client_config': {'package_install'},
             # Diagnostics explain recorded decisions; they do not produce nodes or keys.
             'build_profile': {'build_diagnostics', 'libedit', 'os_release_builder'},
-            'profile_build': {'build_diagnostics', 'libedit', 'os_release_builder', 'sysroot_builder'},
+            # Only the sets producer imports the distribution helpers.
+            'profile_build': {'build_diagnostics', 'distribution', 'libedit', 'os_release_builder',
+                              'sysroot_builder'},
             'sdk_client': {'binary_catalog', 'binary_release', 'desktop_apps', 'package_auto_update',
                            'package_automatic', 'package_cache', 'package_install', 'package_inventory',
                            'package_runtime', 'package_selection', 'package_state', 'package_updates',

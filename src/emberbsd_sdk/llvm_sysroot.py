@@ -280,6 +280,8 @@ class LLVMCoordinator:
         self.builder_type = builder_type
         # All phases of this run share the receipts; a new run starts empty.
         self.receipts = RunReceipts() if receipts is None else receipts
+        if getattr(builder_type, 'LLVM_LINK_BASE', False) is True:
+            self.receipts.profile_cache = Path(self.options['sdk'], 'obj', 'plan-cache')
         self.work = os.path.abspath(self.options['runtime-work'])
         # Without an explicit --llvm-stages, stages are keyed by their content
         # inputs, so an OS change selects a new stage instead of refusing the old one.

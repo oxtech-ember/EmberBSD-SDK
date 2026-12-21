@@ -520,7 +520,26 @@ def _release(work, node, nodes, plan, config, prefix):
         LLVM_LINK_BASE = True
 
         def command_environment(self, argv):
-            return _compile_environment(self, argv)
+            env = _compile_environment(self, argv)
+            if argv[-1] in ('distribution', 'sets') and self.signature.get('distribution_after_libs'):
+                previous = Path(self.paths['destination']).with_suffix('.previous')
+                sets = previous / 'release' / ('evbarm-' + self.options['target']) / 'binary/sets'
+                return dict(env, EMBER_PREVIOUS_SETS=str(sets))
+            return env
+
+        def dispatch(self, argv):
+            if argv[-1] == 'distribution' and self.signature.get('distribution_after_libs'):
+                from .distribution import restore
+                reused = restore(self)
+                self.receipt['distribution_seed'] = reused
+                print('Distribution: ' + ('update' if reused else 'fresh'), file=sys.stderr)
+            return super().dispatch(argv)
+
+        def import_base_runtime(self):
+            if self.signature.get('distribution_after_libs'):
+                from .distribution import remember
+                remember(self)
+            super().import_base_runtime()
 
     reason = runnable(node, plan['checkouts'])
     _require(reason is None, f'{node["id"]}: {reason}')

@@ -167,16 +167,28 @@ def lock_source_query(pkgsrc, ports_root, stack):
     return (descriptor,)
 
 
-def hold_shared_pkgsrc_export(stage, ports_root, sdk_source, git, patch):
+def hold_shared_pkgsrc_export(stage, ports_root, sdk_source, git, patch, *, verification=None, sources=None):
     """Verify the selected Ports export and return its held shared-lock fd."""
     module = _export_identity(stage, ports_root)
     stage = Path(stage)
     descriptor = None
     try:
         descriptor = module.open_stage_lock(stage, fcntl.LOCK_SH)
-        result = module.verify_shared_export(stage, str(Path(ports_root)), str(Path(git)),
-                                             str(Path(sdk_source)), str(Path(patch)))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        if verification is not None and verification.profile_cache is not None:
+            # Check the receipt and the tree pin under the shared lock. Only
+            # the computation of the expected Git identity can be reused.
+            receipt = module.read_shared_export(stage)
+            revisions = [sources[name]['commit'] for name in ('ports', 'sdk')]
+            expected = verification.query(
+                'export-inputs', [str(stage), str(ports_root), str(sdk_source), *revisions],
+                [git, patch], lambda: module.export_identity(ports_root, git, sdk_source, patch))
+            if not module.equivalent_export_inputs(receipt['identity'], expected):
+                raise ValueError('shared pkgsrc export was made from different inputs')
+            result = stage / 'pkgsrc'
+        else:
+            result = module.verify_shared_export(stage, str(Path(ports_root)), str(Path(git)),
+                                                 str(Path(sdk_source)), str(Path(patch)))
+    except (OSError, ValueError, KeyError, TypeError, SDKError) as exc:
         if descriptor is not None:
             os.close(descriptor)
         raise SDKError(f'shared pkgsrc export identity or lock check failed: {exc}') from exc
