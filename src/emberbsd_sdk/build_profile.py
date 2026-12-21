@@ -59,7 +59,10 @@ HOST_MODULES = (
     '__init__', '_darwin_process', '_linux_process', '_linux_supervisor', '_netbsd_launcher', '_netbsd_process',
     'cpu_capacity', 'elf', 'errors', 'host_identity', 'host_prefix', 'host_services', 'inventory',
     'jsonio', 'native_toolset', 'paths', 'process', 'publication')
-SOURCE_MODULES = (*HOST_MODULES, 'archive_metadata', 'provenance', 'sourceprep')
+# The query imports the host API. Only the extraction and preparation
+# helpers can change the files in the shared tree.
+SOURCE_PAYLOAD_MODULES = ('archive_metadata', 'sourceprep')
+SOURCE_MODULES = (*HOST_MODULES, 'provenance', *SOURCE_PAYLOAD_MODULES)
 OS_MODULES = (
     *HOST_MODULES, 'build_profile', 'client_config', 'client_entry', 'command_directory', 'compiler_bindings', 'graph', 'jobserver', 'link_slots',
     'native_checks', 'native_os', 'native_os_routing', 'prefix_lock', 'prepared_sources', 'profile_build', 'sdk_client', 'targets',
@@ -462,18 +465,31 @@ def prepared_stamp(tree):
     return None
 
 
-def prepared_ready(tree):
-    """The producer writes the stamp only after a complete atomic publication."""
+def prepared_output(tree, *, physical=False):
+    """Resolve one completion marker to a stamped immutable sibling."""
     if tree is None:
-        return False
+        return None
     try:
         marker = tree.with_suffix('.ready')
         if not marker.is_file() or marker.is_symlink():
-            return False
-        stamp = prepared_stamp(tree)
-        return stamp is not None and read_json(marker) == stamp
+            return None
+        value = read_json(marker)
+        if not physical and isinstance(value, dict):
+            key = value.get('key')
+            if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{64}', key):
+                return None
+            tree = tree.with_name(tree.name.rsplit('-', 1)[0] + '-' + key)
+            if not prepared_ready(tree):
+                return None
+            value = value.get('stamp')
+        return tree if value is not None and value == prepared_stamp(tree) else None
     except (OSError, SDKError, ValueError):
-        return False
+        return None
+
+
+def prepared_ready(tree):
+    """Check a physical output without following another marker."""
+    return prepared_output(tree, physical=True) is not None
 
 
 def in_sets_workspace(node_id, identity):
@@ -526,13 +542,14 @@ def _record(state, node_id, key, outputs, *, decision=None, explain=None):
     return record
 
 
-def sets_kernel_files(outputs, target):
+def sets_kernel_files(outputs, target, *, locations=None):
     """Identify the products needed only when a sets kernel needs packaging."""
     from .os_release_builder import KERNEL_CONFIGS, OSReleaseBuilder
 
     try:
         receipt = Path(outputs['base.tar.xz']).parents[4] / OSReleaseBuilder.RECEIPT
-        locations = read_json(receipt)['paths']
+        if locations is None:
+            locations = read_json(receipt)['paths']
         kernel = Path(locations['objects'], 'kernels', KERNEL_CONFIGS[target])
         routing = Path(locations['native-routing'])
         files = [receipt, kernel / 'netbsd', kernel / 'netbsd.img',
@@ -725,7 +742,7 @@ class _Planner:
             decision = dict(action='build', why=build_diagnostics.NO_RECORD)
             if ready is not None:
                 decision = dict(action='ready', why=ready)
-            elif kind == 'source' and prepared_ready(prepared_tree(self.prefix, identity['variable'], key)):
+            elif kind == 'source' and prepared_output(prepared_tree(self.prefix, identity['variable'], key)) is not None:
                 decision = dict(action='ready', why=build_diagnostics.SHARED_SOURCE)
             elif _record(self.sets_state if in_sets_workspace(node_id, identity) else self.state,
                          node_id, key, outputs, decision=decision,
@@ -779,7 +796,7 @@ class _Planner:
                             [variable], reason, ready=build_diagnostics.SELECTED_SOURCE)
         recipe = self.recipes[entry['package']]
         if self.source_helpers is None:
-            self.source_helpers = self.sdk_files(SOURCE_MODULES)
+            self.source_helpers = self.sdk_files(SOURCE_PAYLOAD_MODULES)
         git_inputs = [self.producers[item] for item in producer] + self.source_helpers
         # The producer selects its archives in the distfiles directory and
         # names a missing one; the plan does not.

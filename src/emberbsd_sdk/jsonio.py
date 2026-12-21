@@ -3,13 +3,16 @@
 """Strict bounded UTF-8 JSON and durable file writes."""
 
 import json
+import math
 import os
+import re
 import stat
 import secrets
 from .errors import SDKError
 from .paths import canonical_existing, entry, open_regular, path_string, verify_stable
 
 MAX_JSON = 16 * 1024 * 1024
+_DELIMITER = re.compile(r'["{}\[\]]')
 
 
 def _object(pairs):
@@ -25,6 +28,13 @@ def _constant(value):
     raise SDKError(f'nonfinite JSON value: {value}')
 
 
+def _finite_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise SDKError('nonfinite JSON number')
+    return value
+
+
 def loads_json(data, max_bytes=MAX_JSON, max_depth=32):
     try:
         if isinstance(data, bytes):
@@ -37,25 +47,26 @@ def loads_json(data, max_bytes=MAX_JSON, max_depth=32):
         if len(raw) > max_bytes:
             raise SDKError('JSON exceeds the size limit')
         # Limit nesting before the recursive decoder sees attacker-controlled input.
-        depth = 0
-        quoted = escaped = False
-        for char in data:
-            if quoted:
-                if escaped:
-                    escaped = False
-                elif char == '\\':
-                    escaped = True
-                elif char == '"':
-                    quoted = False
-            elif char == '"':
-                quoted = True
+        # Scan each string in the JSON decoder. Long paths and digests need
+        # no Python loop. Brackets in escaped strings do not count.
+        position = depth = 0
+        while match := _DELIMITER.search(data, position):
+            position = match.end()
+            char = match[0]
+            if char == '"':
+                _, position = json.decoder.scanstring(data, position)
             elif char in '[{':
                 depth += 1
                 if depth > max_depth:
                     raise SDKError('JSON exceeds the nesting limit')
-            elif char in ']}':
+            else:
                 depth -= 1
-        value = json.loads(data, object_pairs_hook=_object, parse_constant=_constant)
+        value = json.loads(data, object_pairs_hook=_object, parse_constant=_constant,
+                           parse_float=_finite_float)
+        # Strict UTF-8 already excludes literal surrogates. Only escaped
+        # surrogate code units can require a check of decoded strings.
+        if '\\ud' not in data and '\\uD' not in data:
+            return value
         pending = [value]
         while pending:
             item = pending.pop()
@@ -66,8 +77,6 @@ def loads_json(data, max_bytes=MAX_JSON, max_depth=32):
                 pending.extend(item.values())
             elif isinstance(item, list):
                 pending.extend(item)
-            elif isinstance(item, float) and not __import__('math').isfinite(item):
-                raise SDKError('nonfinite JSON number')
         return value
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise SDKError(f'invalid JSON: {exc}') from exc

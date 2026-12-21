@@ -300,7 +300,13 @@ its incremental builder on each run.
   with `gpatch` of the host prefix; a recipe without distfiles gets no
   `--distdir`. The producer selects its archives and names a missing one.
   The SDK prepares libedit itself. A single producer publishes a complete
-  tree at `CACHE/prepared-sources/VARIABLE-KEY` by atomic rename.
+  tree under `CACHE/prepared-sources` by atomic rename. The source key
+  tracks the recipe, producer and SDK extraction and preparation code.
+  Changes to host diagnostics and Git checks leave the source key intact.
+  When a new producer key yields an identical receipt, the SDK verifies
+  the previous payload once and records its physical directory for the new
+  key. This preserves the absolute paths in make dependencies. A changed
+  receipt gets a separate directory.
   Other clients wait and check the completion stamp again. Treat the tree as
   immutable. The fast check reads the root and manifest file identities.
   It does not inspect nested files. Local edits with no input key stay

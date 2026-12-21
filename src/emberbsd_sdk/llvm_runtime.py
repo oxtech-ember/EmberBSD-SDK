@@ -199,6 +199,13 @@ def validate_install(root, record, *, target=None, required_components=FULL_COMP
     return record
 
 
+def _inside_resolved(path, root):
+    """Both names already have symlinks and traversal components resolved."""
+    # Avoid two more realpath walks per header. Keep the inode check for
+    # names that differ only in case on a case-insensitive host.
+    return (path != root and path.startswith(root.rstrip('/') + '/')) or paths.inside(path, root)
+
+
 def validate_stage(stage, *, target=None, required_components=(), ports=None,
                    ports_revision=None, base=None, content=True, prefix_rows=None, receipts=None):
     """Verify stage bytes and target object types, not runtime execution or PIC.
@@ -243,18 +250,18 @@ def validate_stage(stage, *, target=None, required_components=(), ports=None,
         ports = paths.canonical_existing(ports)
         for name, digest in record['recipe']['files'].items():
             path = paths.canonical_existing(os.path.join(ports, name))
-            _require(paths.inside(path, ports) and measure(path) == digest,
+            _require(_inside_resolved(path, ports) and measure(path) == digest,
                      'LLVM runtime recipe input changed: ' + name)
     if base is not None:
         base = paths.canonical_existing(base)
         for name, digest in record['base']['files'].items():
             path = paths.canonical_existing(os.path.join(base, name))
-            _require(paths.inside(path, base) and measure(path) == digest,
+            _require(_inside_resolved(path, base) and measure(path) == digest,
                      'LLVM runtime base inputs changed: ' + name)
         for name, target in record['base']['symlinks'].items():
             path = os.path.join(base, name)
             _require(os.path.islink(path) and os.readlink(path) == target and
-                     paths.inside(paths.canonical_existing(path), base),
+                     _inside_resolved(paths.canonical_existing(path), base),
                      'LLVM runtime base inputs changed: ' + name)
     return record
 

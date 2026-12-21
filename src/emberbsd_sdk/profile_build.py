@@ -132,8 +132,9 @@ def _source_path(work, config, variable, node):
     if selected:
         return selected
     tree = build_profile.prepared_tree(config['host_prefix'], variable, node['input_key'])
-    if build_profile.prepared_ready(tree):
-        return str(tree)
+    output = build_profile.prepared_output(tree)
+    if output is not None:
+        return str(output)
     record = _record(work, 'source:' + variable)
     path = record['outputs'][variable]
     _require(record['input_key'] == node['input_key'] and Path(path) != tree and Path(path).is_dir(),
@@ -141,29 +142,61 @@ def _source_path(work, config, variable, node):
     return path
 
 
-def prepare_shared_source(prefix, variable, key, produce):
+def _same_source(output, previous, tree):
+    """Keep make dependencies valid when a producer returns the same tree."""
+    from . import sourceprep
+    if not previous or not isinstance(previous, str):
+        return False
+    old = Path(previous)
+    variable = output.name.rsplit('-', 1)[0]
+    if (old.parent != output.parent or old == output or
+            not re.fullmatch(variable + r'-[0-9a-f]{64}', old.name) or
+            not build_profile.prepared_ready(old)):
+        return False
+    try:
+        receipt = read_json(tree / sourceprep.PREPARED_TREE_RECEIPT)
+        package = receipt['package']
+        if not isinstance(package, str) or not package:
+            return False
+        if sourceprep.read_prepared_tree_receipt(old, package=package) != receipt:
+            return False
+        # Pay for a payload check only when adopting an older tree.
+        sourceprep.validate_prepared_tree(old, package=package, identity=receipt['identity'])
+        return build_profile.prepared_ready(old)
+    except (KeyError, TypeError, SDKError, OSError, ValueError):
+        return False
+
+
+def prepare_shared_source(prefix, variable, key, produce, *, previous=None):
     """Return the immutable tree. PRODUCE must write a manifest in its root."""
     output = build_profile.prepared_tree(prefix, variable, key)
     _require(output is not None, 'a shared producer needs a complete input key')
-    if build_profile.prepared_ready(output):
-        return output
+    if ready := build_profile.prepared_output(output):
+        return ready
     root = output.parent
     root.mkdir(parents=True, exist_ok=True)
     with process.ContextLocks([str(output)], str(root), wait=True):
-        if not build_profile.prepared_ready(output):
-            _require(not output.is_symlink(), f'unexpected prepared source link: {output}')
-            with tempfile.TemporaryDirectory(dir=root, prefix='.preparing-') as directory:
-                tree = Path(directory, 'source')
-                produce(tree)
-                _require(build_profile.prepared_stamp(tree), f'{variable}: producer wrote no manifest')
-                if output.exists():
-                    output.rename(Path(directory, 'incomplete'))
-                tree.rename(output)
-                write_json(output.with_suffix('.ready'), build_profile.prepared_stamp(output), exclusive=False)
+        if ready := build_profile.prepared_output(output):
+            return ready
+        _require(not output.is_symlink(), f'unexpected prepared source link: {output}')
+        with tempfile.TemporaryDirectory(dir=root, prefix='.preparing-') as directory:
+            tree = Path(directory, 'source')
+            produce(tree)
+            _require(build_profile.prepared_stamp(tree), f'{variable}: producer wrote no manifest')
+            marker = output.with_suffix('.ready')
+            if _same_source(output, previous, tree):
+                old = Path(previous)
+                write_json(marker, dict(key=old.name.rsplit('-', 1)[1], stamp=build_profile.prepared_stamp(old)),
+                           exclusive=False)
+                return old
+            if output.exists():
+                output.rename(Path(directory, 'incomplete'))
+            tree.rename(output)
+            write_json(marker, build_profile.prepared_stamp(output), exclusive=False)
     return output
 
 
-def _publish_source(work, node, prefix, produce, dependency_keys=None):
+def _publish_source(work, node, prefix, produce, dependency_keys=None, *, previous=None):
     """Prepare once per key. Never expose an incomplete source to another reader."""
     variable = node['identity']['variable']
     if node['input_key'] is None:
@@ -173,7 +206,7 @@ def _publish_source(work, node, prefix, produce, dependency_keys=None):
         output.parent.mkdir(parents=True, exist_ok=True)
         produce(output)
     else:
-        output = prepare_shared_source(prefix, variable, node['input_key'], produce)
+        output = prepare_shared_source(prefix, variable, node['input_key'], produce, previous=previous)
     _write_record(work, node, {variable: str(output)}, dependency_keys=dependency_keys)
 
 
@@ -331,7 +364,7 @@ def _sets_kernel(work, plan, sets, config):
              objects.parent == tools.parent == root / 'obj' and routing.parent == tools,
              'the sets kernel does not belong to this OS build')
     _require(record.get('kernel_files') and
-             record['kernel_files'] == build_profile.sets_kernel_files(record['outputs'], target),
+             record['kernel_files'] == build_profile.sets_kernel_files(record['outputs'], target, locations=paths),
              'the sets kernel inputs changed, run profile-build again')
     return dict(EMBER_KERNEL_SETS_OBJECTS=str(objects), EMBER_KERNEL_SETS_TOOLS=str(tools),
                 EMBER_KERNEL_SETS_ROUTING=str(routing))
@@ -359,6 +392,12 @@ def run_node(work, node_id, key, config):
         if Path(state) != Path(work):
             _write_record(work, node, outputs, dependency_keys=dependency_keys, **details)
 
+    previous = None
+    if node['kind'] == 'source' and node['input_key'] is not None:
+        try:
+            previous = _record(state, node_id)['outputs'].get(node['identity']['variable'])
+        except (SDKError, OSError, ValueError):
+            pass
     Path(state, record_name(node_id)).unlink(missing_ok=True)
     if Path(state) != Path(work):
         Path(work, record_name(node_id)).unlink(missing_ok=True)
@@ -389,7 +428,7 @@ def run_node(work, node_id, key, config):
                 env = {name: value for name, value in os.environ.items() if name not in ('MAKEFLAGS', 'MFLAGS')}
                 _run(argv, env=env)
 
-        _publish_source(work, node, prefix, produce, dependency_keys)
+        _publish_source(work, node, prefix, produce, dependency_keys, previous=previous)
     elif node['kind'] == 'export':
         # Keep the fingerprinted export outside project/target object work so
         # package builds and standalone OS release builds can share it.

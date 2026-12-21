@@ -151,8 +151,15 @@ class CoreTests(TemporaryCase):
         with patch.object(inventory, 'verify_stable', mutate), self.assertRaisesRegex(SDKError, 'changed'):
             inventory.sha256_file(file)
 
+    def test_json_depth_ignores_escaped_quotes_and_brackets(self):
+        text = '[[[{"\\' * 60
+        self.assertEqual(jsonio.loads_json(json.dumps([text]), max_depth=1), [text])
+        with patch.object(jsonio.json, 'loads', side_effect=AssertionError('decoded too soon')):
+            with self.assertRaisesRegex(SDKError, 'nesting limit'):
+                jsonio.loads_json(json.dumps([text, [{}]]), max_depth=2)
+
     def test_json_duplicate_nonfinite_utf8_depth_size(self):
-        bad = (b'{"x":1,"x":2}', b'NaN', b'Infinity', b'1e9999', b'"\xff"', b'"\\ud800"', b'[' * 34 + b'0' + b']' * 34)
+        bad = (b'{"x":1,"x":2}', b'NaN', b'Infinity', b'1e9999', b'"\xff"', b'"\\ud800"', b'{"\\uDEAD":1}', b'[' * 34 + b'0' + b']' * 34)
         for data in bad:
             with self.subTest(data=data[:30]), self.assertRaises(SDKError):
                 jsonio.loads_json(data)

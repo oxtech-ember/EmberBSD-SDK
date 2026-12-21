@@ -164,6 +164,35 @@ class SharedSourceTests(unittest.TestCase):
             self.assertEqual(first, source('a' * 64, extract))
             self.assertTrue(build_profile.prepared_ready(first))
 
+    def test_equal_prepared_receipts_retain_the_physical_path(self):
+        from emberbsd_sdk import sourceprep
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+                os.environ, EMBERBSD_CACHE_ROOT=directory):
+            root = Path(directory)
+            name = 'EMBER_ZLIB_SOURCE'
+            data = 'original'
+
+            def produce(tree):
+                tree.mkdir()
+                (tree / 'zlib.h').write_text(data)
+                sourceprep.write_prepared_tree_receipt(tree, package='devel/zlib', identity={'recipe': 1})
+
+            def publish(key, previous=None):
+                return profile_build.prepare_shared_source(root, name, key * 64, produce,
+                                                           previous=str(previous) if previous else None)
+
+            original = publish('a')
+            self.assertEqual(publish('b', original), original)
+            self.assertEqual(profile_build.prepare_shared_source(root, name, 'b' * 64, self.fail), original)
+            data = 'new version'
+            self.assertNotEqual(publish('c', original), original)
+            self.assertEqual((original / 'zlib.h').read_text(), 'original')
+            data = 'original'
+            (original / 'zlib.h').write_text('tampered')
+            self.assertNotEqual(publish('d', original), original)
+            original.with_suffix('.ready').unlink()
+            self.assertNotEqual(publish('b'), original)
+
     def test_incomplete_producer_does_not_publish(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
                 os.environ, EMBERBSD_CACHE_ROOT=directory):

@@ -177,9 +177,10 @@ class ProducerContractTests(unittest.TestCase):
             'client_config': {'package_install'},
             # Diagnostics explain recorded decisions; they do not produce nodes or keys.
             'build_profile': {'build_diagnostics', 'libedit', 'os_release_builder'},
+            # Prepared source nodes bind libedit and sourceprep separately.
             # Only the sets producer imports the distribution helpers.
             'profile_build': {'build_diagnostics', 'distribution', 'libedit', 'os_release_builder',
-                              'sysroot_builder'},
+                              'sourceprep', 'sysroot_builder'},
             'sdk_client': {'binary_catalog', 'binary_release', 'desktop_apps', 'package_auto_update',
                            'package_automatic', 'package_cache', 'package_install', 'package_inventory',
                            'package_runtime', 'package_selection', 'package_state', 'package_updates',
@@ -704,6 +705,16 @@ class BuildProfileTests(ProfileFixture):
         git(self.sdk, 'add', '-A')
         git(self.sdk, 'commit', '-q', '-m', 'shared runner')
         self.assertTrue(all(a != b for a, b in zip(release, keys())))
+
+    def test_host_checks_do_not_change_the_source_payload_key(self):
+        source = 'source:EMBER_BYACC_SOURCE'
+        before = self.nodes(self.plan())[source]['input_key']
+        self.assertTrue(before)
+        for name in ('inventory', 'paths', 'provenance', 'jsonio'):
+            self.write(f'sdk/src/emberbsd_sdk/{name}.py', '# revised host checks')
+        git(self.sdk, 'add', '-A')
+        git(self.sdk, 'commit', '-qm', 'host checks')
+        self.assertEqual(self.nodes(self.plan())[source]['input_key'], before)
 
     def test_sdk_preparation_changes_a_built_source_but_preserves_a_selected_tree(self):
         llvm = self.write('llvm/llvm-source.json', '{}').parent

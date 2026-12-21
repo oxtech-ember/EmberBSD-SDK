@@ -323,6 +323,16 @@ class LLVMRuntimeTests(LLVMRuntimeFixture):
         with self.assertRaisesRegex(SDKError, 'base inputs'):
             llvm_runtime.validate_stage(self.stage, base=base)
 
+    def test_base_input_cannot_escape_to_a_sibling_with_a_common_prefix(self):
+        header = self.write('base-other/usr/include/stdint.h', 'same')
+        base = self.root / 'base'
+        base.mkdir()
+        (base / 'usr').symlink_to(header.parents[1])
+        self.record['base']['files'] = {'usr/include/stdint.h': inventory.sha256_file(header)}
+        self.save()
+        with self.assertRaisesRegex(SDKError, 'base inputs'):
+            llvm_runtime.validate_stage(self.stage, base=base)
+
     def test_runtime_input_hash_is_shared_only_for_the_same_file(self):
         path = self.write('base/usr/include/stdint.h', 'first')
         self.record['base']['files'] = {'usr/include/stdint.h': inventory.sha256_file(path)}
