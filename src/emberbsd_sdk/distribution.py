@@ -72,8 +72,19 @@ def _compatible(builder, previous):
     # files. Start from an empty root in those cases.
     changes = builder.git(builder.paths['os'], 'diff-tree', '--no-commit-id',
                           '--no-renames', '-r', '--name-status', old, current)
-    return all(line.startswith('M\t') and line.endswith(('.c', '.cc', '.cpp', '.S', '.h'))
-               for line in changes.splitlines())
+    return all(_update_only(line) for line in changes.splitlines())
+
+
+def _update_only(change):
+    """Allow edits to existing sources, documentation and kernel test inputs."""
+    status, _, path = change.partition('\t')
+    if status != 'M':
+        return False
+    if path.endswith(('.c', '.cc', '.cpp', '.S', '.h', '.md')):
+        return True
+    # A script elsewhere can generate installation rules or set lists.
+    return (path.startswith('sys/') and '/tests/' in path and
+            path.endswith(('.inc', '.py', '.sh')))
 
 
 def restore(builder):

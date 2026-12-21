@@ -66,8 +66,17 @@ class DistributionTest(TemporaryCase):
         self.assertEqual((root / 'bin/test').stat().st_mode & 0o777, 0o555)
         self.assertEqual(os.readlink(root / 'bin/link'), 'test')
 
+    def test_driver_update_with_test_sources_and_documentation(self):
+        self.builder.git.return_value = '\n'.join((
+            'M\tsys/dev/example/driver.c',
+            'M\tsys/dev/example/tests/driver.inc',
+            'M\tsys/dev/example/tests/driver.py',
+            'M\tsys/dev/example/docs/driver.md'))
+        self.assertTrue(distribution.restore(self.builder))
+
     def test_change_that_can_remove_an_output_starts_fresh(self):
-        for delta in ('D\tbin/test/test.c', 'M\tbin/test/Makefile', 'A\tusr.bin/new.c'):
+        for delta in ('D\tbin/test/test.c', 'M\tbin/test/Makefile', 'A\tusr.bin/new.c',
+                      'M\tsys/dev/example/tests/Makefile', 'M\tdistrib/sets/generate.py'):
             self.builder.git.return_value = delta
             self.assertFalse(distribution.restore(self.builder))
         self.assertFalse((self.output / 'dest/bin').exists())

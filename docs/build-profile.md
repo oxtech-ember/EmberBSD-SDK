@@ -350,8 +350,10 @@ its incremental builder on each run.
   OS installation to `SETS_SDK/stages/os-sets-<ctx>/dest`. The current
   libraries and their unprivileged `METALOG` entries take precedence.
   It copies hard-link groups within the new root and excludes the LLVM
-  overlay. A missing or changed input file, a different build context,
-  or a source change that can remove installed files selects a fresh root.
+  overlay. Edits to existing driver sources, kernel test inputs and
+  Markdown files can share the installation. A damaged installation,
+  a different build context or a change to installation rules selects
+  a fresh root. File additions, deletions and renames also start fresh.
   The OS still runs its incremental install and checks the file lists.
 
   Development archives use a constant member time. The OS compares the
