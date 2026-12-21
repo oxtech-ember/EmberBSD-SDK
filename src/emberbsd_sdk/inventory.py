@@ -9,7 +9,7 @@ import re
 import stat
 import tempfile
 from .errors import SDKError
-from .paths import canonical_existing, inside, open_regular, path_string, real_directory, regular_file, stable_identity, verify_stable
+from .paths import canonical_existing, has_control, inside, open_regular, path_string, real_directory, regular_file, stable_identity, verify_stable
 from .elf import read_elf_header, read_archive
 
 
@@ -139,7 +139,7 @@ def _snapshot_tree(root, machine, exclude, *, installed_links, digests=None,
             relative = prefix + child.name
             if relative in excluded:
                 continue
-            if any(ord(char) < 32 or ord(char) == 127 for char in relative):
+            if has_control(relative):
                 raise SDKError(f'control character in payload path: {relative}')
             try:
                 relative.encode('utf-8', 'strict')
@@ -151,13 +151,13 @@ def _snapshot_tree(root, machine, exclude, *, installed_links, digests=None,
             if stat.S_ISLNK(info.st_mode):
                 target = os.readlink(path)
                 if installed_links:
-                    if any(ord(char) < 32 or ord(char) == 127 for char in target):
+                    if has_control(target):
                         raise SDKError(f'control character in installed link target: {path}')
                     try:
                         target.encode('utf-8', 'strict')
                     except UnicodeError as exc:
                         raise SDKError(f'invalid UTF-8 installed link target: {path}') from exc
-                elif os.path.isabs(target) or any(ord(char) < 32 or ord(char) == 127 for char in target) or not inside(canonical_existing(path), root):
+                elif os.path.isabs(target) or has_control(target) or not inside(canonical_existing(path), root):
                     raise SDKError(f'absolute or escaped payload link: {path}')
                 row.update(kind='link', target=target)
             elif stat.S_ISDIR(info.st_mode):

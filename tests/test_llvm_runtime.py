@@ -9,6 +9,7 @@ from unittest.mock import patch
 from test_core import TemporaryCase, header, archive
 from emberbsd_sdk import inventory, jsonio, llvm_runtime
 from emberbsd_sdk.errors import SDKError
+from emberbsd_sdk.verification_receipts import RunReceipts
 
 
 def shared_elf(soname, *, needed=('libc.so.12',), runpath=None):
@@ -166,12 +167,17 @@ class LLVMRuntimeTests(LLVMRuntimeFixture):
                                  files={name: self.record['files'][name] for name in (
                                      self.builtins, self.record['artifacts']['libunwind']['static'])})
         with patch.object(inventory, 'sha256_file', side_effect=refuse):
-            self.assertEqual(llvm_runtime.validate_stage(self.stage, content=False), self.record)
+            rows = {}
+            with patch.object(inventory, 'snapshot_tree', wraps=inventory.snapshot_tree) as snapshot:
+                self.assertEqual(llvm_runtime.validate_stage(
+                    self.stage, content=False, prefix_rows=rows), self.record)
+                self.assertEqual(snapshot.call_count, 1)
             self.assertEqual(llvm_runtime.validate_bootstrap_pair(
                 self.stage, full, target='aarch64', content=False)['files'], bootstrap['files'])
             known = inventory.snapshot_tree(self.prefix, machine=183, digests={
                 name[len('usr/pkg/llvm/'):]: digest for name, digest in self.record['files'].items()})
         self.assertEqual(known, inventory.snapshot_tree(self.prefix, machine=183))
+        self.assertEqual(rows, known)
         with self.assertRaises(AssertionError), patch.object(inventory, 'sha256_file', side_effect=refuse):
             llvm_runtime.validate_stage(self.stage)
         # Structure is still checked: a missing or extra file or a changed
@@ -316,6 +322,23 @@ class LLVMRuntimeTests(LLVMRuntimeFixture):
         file.write_text('// changed\n')
         with self.assertRaisesRegex(SDKError, 'base inputs'):
             llvm_runtime.validate_stage(self.stage, base=base)
+
+    def test_runtime_input_hash_is_shared_only_for_the_same_file(self):
+        path = self.write('base/usr/include/stdint.h', 'first')
+        self.record['base']['files'] = {'usr/include/stdint.h': inventory.sha256_file(path)}
+        self.save()
+        receipts = RunReceipts()
+        def check():
+            llvm_runtime.validate_stage(self.stage, base=self.root / 'base', content=False,
+                                        receipts=receipts)
+        with patch.object(inventory, 'sha256_file', wraps=inventory.sha256_file) as digest:
+            check()
+            check()
+            digest.assert_called_once_with(str(path))
+            path.write_text('other')
+            with self.assertRaisesRegex(SDKError, 'base inputs'):
+                check()
+            self.assertEqual(digest.call_count, 2)
 
     def test_portable_inventory_cannot_have_a_file_as_ancestor(self):
         self.record['files']['usr/pkg/llvm/lib'] = 'f' * 64

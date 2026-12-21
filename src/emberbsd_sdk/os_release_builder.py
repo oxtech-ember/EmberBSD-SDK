@@ -13,7 +13,7 @@ import shutil
 
 from .errors import SDKError
 from .paths import real_directory, regular_file, stable_identity
-from . import inventory, jsonio, libedit, llvm_runtime, llvm_runtime_install, native_toolset, prepared_refresh, process
+from . import distribution, inventory, jsonio, libedit, llvm_runtime, llvm_runtime_install, native_toolset, prepared_refresh, process
 from .target_toolchain import validate_clang_identity
 from .sysroot_builder import (SysrootBuilder, apply_os_make_options, native_host_flags,
                               gettext_target_host_flags, gnu_target_host_flags,
@@ -421,7 +421,9 @@ def validate_profile(profile, sha, target, *, make_options=False, development=Fa
               reuse.get('archives') == archives and not receipt.get('prepared_source_refresh'),
               'Invalid development distribution reuse')
         # Record only commands that ran. A release must execute the full plan.
-        commands = commands[:1]
+        if 'tools' in reuse:
+            check(full_hash(reuse['tools'], 64), 'Invalid development tool identity')
+        commands = distribution.kernel_commands(commands, 'tools' in reuse)
     check(signature['flags'] == flags and profile['commands'] == commands, 'Build command does not select the exact required profile')
     preparation = source_refresh_commands(paths, flags, commands, target,
                                          receipt.get('prepared_source_refresh', []))

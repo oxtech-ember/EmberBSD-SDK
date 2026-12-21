@@ -9,6 +9,11 @@ from .paths import canonical_existing
 from .process import capture, git_environment
 
 
+# Every match consumes a complete ordinary stage-0 row. Leave hidden paths,
+# gitlinks and exceptional records for the detailed checks below.
+_ORDINARY = re.compile(rb'(?:\A|(?<=\0))H (?:100644|100755|120000) [0-9a-f]{40} 0\t[^\0]+\0')
+
+
 def git_source(root, *, kind=None, git='git', env=None):
     root = canonical_existing(root)
     env = git_environment(env)
@@ -21,7 +26,12 @@ def git_source(root, *, kind=None, git='git', env=None):
     if invoke('config', '--bool', '--default', 'false', '--get', 'core.sparseCheckout').strip() == b'true':
         raise SDKError(f'sparse checkout is not a complete source tree: {root}')
     external = []
-    for row in invoke('ls-files', '-v', '--stage', '-z').split(b'\0'):
+    index = invoke('ls-files', '-v', '--stage', '-z')
+    try:
+        index.decode('utf-8', 'strict')
+    except UnicodeError as exc:
+        raise SDKError(f'unsupported source index entry: {root}') from exc
+    for row in _ORDINARY.sub(b'', index).split(b'\0'):
         if not row:
             continue
         try:

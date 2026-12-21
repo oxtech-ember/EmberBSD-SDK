@@ -356,7 +356,10 @@ its incremental builder on each run.
   `.c` driver files under `sys/arch` or `sys/dev`. Reuse requires confirmed
   kernel dependencies and no consumers in userland objects. The SDK checks
   build inputs and the file identities in the completed installation. It
-  builds tools and the kernel, writes the new `BUILDID`, and checks the
+  uses the existing host tools when the object context and the tool tree
+  match the last successful build. Missing evidence or a tool change runs
+  the tools target again. Both paths configure the kernel, check dependencies
+  and build it. The SDK writes the new `BUILDID` and checks the
   archive hashes against the previous receipt. The new receipt identifies
   the original set producer. A failed stage restores the previous state.
 

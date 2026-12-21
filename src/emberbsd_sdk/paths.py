@@ -8,10 +8,13 @@ import stat
 from .errors import SDKError
 
 
+has_control = re.compile(r'[\x00-\x1f\x7f]').search
+
+
 def _raw_absolute(value):
     try:
         value = os.fspath(value)
-        if not isinstance(value, str) or not value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        if not isinstance(value, str) or not value or has_control(value):
             raise ValueError('expected a nonempty path without control characters')
         value.encode('utf-8', 'strict')
         return value if os.path.isabs(value) else os.path.join(os.getcwd(), value)

@@ -47,7 +47,7 @@ def validate_clang_identity(record, triplet):
     return record
 
 
-def clang_compiler(prefix, triplet, *, host, env):
+def clang_compiler(prefix, triplet, *, host, env, receipts=None):
     """Record native executables and explicit target argv without compiling."""
     root = paths.canonical_existing(prefix)
     names = {'cc': 'clang', 'cxx': 'clang++', 'cpp': 'clang', 'as': 'clang',
@@ -61,7 +61,8 @@ def clang_compiler(prefix, triplet, *, host, env):
         before = paths.regular_file(path)
         key = (path, paths.stable_identity(before))
         if key not in hashes:
-            hashes[key] = inventory.sha256_file(path)
+            hashes[key] = (inventory.sha256_file(path) if receipts is None else
+                           receipts.input_sha256(path, before))
         paths.verify_stable(path, before)
         binaries[role] = dict(selected_path=selected, path=path, sha256=hashes[key])
     target = '--target=' + triplet

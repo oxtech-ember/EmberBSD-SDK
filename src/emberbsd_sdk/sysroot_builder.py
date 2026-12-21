@@ -429,7 +429,8 @@ class SysrootBuilder:
         prefix, triplet = self.paths['compiler'], self.target['triplet']
         if self.compiler_family() == 'clang':
             from .target_toolchain import clang_compiler
-            return clang_compiler(prefix, triplet, host=self.native.host, env=self.environment)
+            return clang_compiler(prefix, triplet, host=self.native.host, env=self.environment,
+                                  receipts=self.verification)
         binaries = {}
         for name in ('gcc', 'g++', 'cpp', 'ar', 'as', 'ld', 'nm', 'objcopy', 'objdump', 'ranlib', 'readelf', 'strip'):
             selected = os.path.join(prefix, 'bin', triplet + '-' + name)
@@ -487,18 +488,20 @@ class SysrootBuilder:
                 base = self.paths.get('llvm-runtime-base')
             command = list(self.runtime_command)
 
-            def check():
+            def check(rows):
                 reported = self.runtime_report(self.verification, command, self.environment, stage)
                 llvm_runtime.validate_identity(reported, target=self.options['target'], required_components=required)
                 recipe_check = ({} if 'llvm-runtime-original-source' in self.paths else
                     dict(ports=self.paths['ports'], ports_revision=reported['recipe']['ports_revision']))
                 record = llvm_runtime.validate_stage(stage, target=self.options['target'],
-                    required_components=required, base=base, content=False, **recipe_check)
+                    required_components=required, base=base, content=False, prefix_rows=rows,
+                    receipts=self.verification, **recipe_check)
                 if reported != record:
                     raise SDKError('LLVM runtime producer and shared validator disagree')
                 return record
             def full():
-                record = check()
+                rows = {}
+                record = check(rows)
                 if (record['llvm_version'] != self.compiler_record['version'] or
                         record['source'] != {key: self.llvm_source_record['source'][key]
                                              for key in ('archive', 'sha512')}):
@@ -510,12 +513,8 @@ class SysrootBuilder:
                     # preserving the runtime's original recorded revision.
                     self.require_os_history(record['base']['os_revision'], 'the LLVM runtime base ' + base,
                                             'select a new runtime')
-                # The stage manifest is the input key of the reused runtime; its
-                # recorded digests stand for the bytes under the runtime prefix.
-                prefix = record['prefix'] + '/'
-                rows = inventory.snapshot_tree(self.paths['runtime-prefix'], machine=self.target['elf'],
-                    digests={name[len(prefix):]: digest for name, digest in record['files'].items()
-                             if name.startswith(prefix)})
+                if self.paths['runtime-prefix'] != os.path.join(stage, record['prefix']):
+                    raise SDKError('LLVM runtime prefix differs from the measured stage')
                 if self.llvm_phase == 'final':
                     llvm_runtime.validate_bootstrap_pair(
                         self.paths['llvm-bootstrap-stage'], record, target=self.options['target'], content=False)
@@ -1724,14 +1723,22 @@ class SysrootBuilder:
             verifier = self.VERIFIER
         paths.regular_file(os.path.join(self.paths['ports'], verifier))
         paths.regular_file(os.path.join(self.paths['ports'], PRODUCER))
-        self.sources = {name: self.source(self.paths[name], name) for name in ('os', 'ports')}
+        # The clean checkouts are independent. Later phases use the same
+        # run receipts and do not start more Git processes.
+        roots = {'os': self.paths['os'], 'ports': self.paths['ports'], 'sdk': self.paths['sdk-source']}
+        if int(jobs) > 1 and self.llvm_phase == 'headers':
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(int(jobs), len(roots))) as pool:
+                checks = {name: pool.submit(self.source, root, name) for name, root in roots.items()}
+                self.sources = {name: check.result() for name, check in checks.items()}
+        else:
+            self.sources = {name: self.source(root, name) for name, root in roots.items()}
         self.require_byacc_source_support()
         self.require_texinfo_source_support()
         self.require_ntp_source_support()
         self.require_gettext_source_support()
         for producer in PREPARED_SOURCE_PRODUCERS:
             self.require_prepared_source_support(*producer)
-        self.sources['sdk'] = self.source(self.paths['sdk-source'], 'sdk')
         self.libedit_record = libedit.validate_source(self.paths['libedit-source'], ports_source=self.sources['ports'], content=False)
         self.common_source_records = (self.verify_common_sources()
                                       if any(name + '-source' in self.paths for name, _ in self.COMMON_SOURCES)

@@ -34,16 +34,22 @@ def _inputs(builder, signature):
 
 def _installed(root):
     """Identify the completed installation, overlay, archives and sidecars."""
+    return _tree_identity(root, TREES, _buildid(root))
+
+
+def _tree_identity(root, trees, excluded):
     digest = hashlib.sha256()
-    buildid = str(_buildid(root))
-    for tree in TREES:
+    skip = str(excluded)
+    for tree in trees:
         start = root / tree
         paths.real_directory(start)
         for here, dirs, files in os.walk(start, onerror=_raise):
             dirs.sort()
-            for name in dirs + sorted(files):
+            # A link to the old destination can move between dirs and files
+            # when the stage rotates. Order entries by name in both cases.
+            for name in sorted(dirs + files):
                 path = os.path.join(here, name)
-                if path == buildid:
+                if path == skip:
                     continue
                 info = os.lstat(path)
                 identity = paths.stable_identity(info)
@@ -57,6 +63,27 @@ def _installed(root):
                     raise SDKError('unexpected installation entry: ' + path)
                 digest.update(os.fsencode(path[len(str(root)):]) + b'\0' + str(identity).encode())
     return digest.hexdigest()
+
+
+def _tools(builder):
+    """The SDK updates the context file separately under the object lease."""
+    if 'tools' not in builder.paths:
+        return None
+    root = Path(builder.paths['tools'])
+    try:
+        paths.real_directory(root / 'bin')
+        return _tree_identity(root, ('.',), root / builder.CONTEXT)
+    except (OSError, SDKError, ValueError):
+        return None
+
+
+def kernel_commands(commands, reuse_tools):
+    command = commands[0]
+    if reuse_tools:
+        if command[-2] != 'tools' or not command[-1].startswith('kernel='):
+            raise SDKError('unexpected kernel producer command')
+        command = command[:-2] + command[-1:]
+    return [command]
 
 
 def _shared_sources(objects):
@@ -100,17 +127,19 @@ def _drivers_only(builder, old, shared):
 def record(builder, key, outputs):
     """Remember an inspected development tree. Index userland only on install."""
     output = Path(builder.paths['destination'])
+    tools = _tools(builder)
     reuse = builder.receipt.get('reused_distribution')
     if reuse is not None:
         if reuse['archives'] != {k: v for k, v in outputs.items() if k.startswith('release/')}:
             raise SDKError('reused set archives changed during the build')
+        builder.receipt['distribution_inputs']['tools'] = tools
         return
     try:
         shared = _shared_sources(Path(builder.paths['objects']))
         installed = _installed(output)
     except (OSError, SDKError, ValueError):
         return
-    builder.receipt['distribution_inputs'] = dict(key=key, shared=shared, installed=installed)
+    builder.receipt['distribution_inputs'] = dict(key=key, shared=shared, installed=installed, tools=tools)
 
 
 def _candidate(builder, previous, key):
@@ -140,7 +169,7 @@ def _buildid(root):
 
 
 def reuse(builder, key):
-    """Run just tools and kernel. Transfer immutable trees under the stage lock."""
+    """Build the kernel with verified tools. Transfer immutable trees under the stage lock."""
     output = Path(builder.paths['destination'])
     previous = output.with_suffix('.previous')
     try:
@@ -157,7 +186,11 @@ def reuse(builder, key):
     except (OSError, SDKError, ValueError, TypeError, KeyError, AttributeError):
         return False
 
-    builder.release_commands = builder.release_commands[:1]
+    tools = saved['distribution_inputs'].get('tools')
+    reuse_tools = bool(tools and builder.contexts['tools'] is not None
+                       and not getattr(builder, 'pending_native_refresh', None)
+                       and tools == _tools(builder))
+    builder.release_commands = kernel_commands(builder.release_commands, reuse_tools)
     builder.receipt['plan'] = [builder.runtime_command, *builder.release_commands]
     builder.dispatch(builder.release_commands[0])
     # The old BUILDID also marks an interrupted directory transfer.
@@ -172,6 +205,8 @@ def reuse(builder, key):
     builder.receipt['reused_distribution'] = dict(
         source_commit=saved.get('reused_distribution', {}).get('source_commit', saved['sources']['os']['commit']),
         archives={k: v for k, v in saved['outputs'].items() if k.startswith('release/')})
+    if reuse_tools:
+        builder.receipt['reused_distribution']['tools'] = tools
     return True
 
 

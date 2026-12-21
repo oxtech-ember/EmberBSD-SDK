@@ -70,6 +70,16 @@ class RunReceipts:
         self.content_checks = {}
         self.profile_cache = None
 
+    def input_sha256(self, path, before=None):
+        """Read a resolved regular file once per stable identity in this run."""
+        from . import inventory, paths
+        if before is None:
+            before = paths.regular_file(path)
+        key = ('input-sha256', path, paths.stable_identity(before))
+        digest = self.once(key, lambda: inventory.sha256_file(path))
+        paths.verify_stable(path, before)
+        return digest
+
     def query(self, kind, identity, files, verify):
         """Cache a clean profile query only while its file inputs still match."""
         if self.profile_cache is None:

@@ -37,7 +37,7 @@ def _digest(value, size):
 def _relative(value):
     _require(isinstance(value, str) and value and not value.startswith('/') and
              '\\' not in value and all(part not in ('', '.', '..') for part in value.split('/')) and
-             not any(ord(char) < 32 or ord(char) == 127 for char in value),
+             not paths.has_control(value),
              'invalid LLVM runtime relative path')
     return value
 
@@ -200,7 +200,7 @@ def validate_install(root, record, *, target=None, required_components=FULL_COMP
 
 
 def validate_stage(stage, *, target=None, required_components=(), ports=None,
-                   ports_revision=None, base=None, content=True):
+                   ports_revision=None, base=None, content=True, prefix_rows=None, receipts=None):
     """Verify stage bytes and target object types, not runtime execution or PIC.
 
     Optional base checks compare actual preexisting headers/libraries. They do
@@ -222,6 +222,19 @@ def validate_stage(stage, *, target=None, required_components=(), ports=None,
     _require(all(name == prefix or name.startswith(prefix + '/') or prefix.startswith(name + '/')
                  for name in rows), 'LLVM runtime stage contains an unrelated directory')
     _validate_artifacts(root, record)
+    if prefix_rows is not None:
+        # Preserve the bounds of the narrower prefix inventory. The stage
+        # walk already checked file modes, ELF metadata and relative links.
+        directory = os.path.join(root, prefix)
+        _require(rows.get(prefix, {}).get('kind') == 'directory', 'invalid LLVM runtime prefix')
+        for name, row in rows.items():
+            if not name.startswith(prefix + '/'):
+                continue
+            if row['kind'] == 'link':
+                _require(paths.inside(paths.canonical_existing(os.path.join(root, name)), directory),
+                         'escaped LLVM runtime prefix link: ' + name)
+            prefix_rows[name[len(prefix) + 1:]] = row
+    measure = inventory.sha256_file if receipts is None else receipts.input_sha256
     if ports_revision is not None:
         _digest(ports_revision, 40)
         _require(ports_revision == record['recipe']['ports_revision'], 'LLVM runtime Ports revision changed')
@@ -230,13 +243,13 @@ def validate_stage(stage, *, target=None, required_components=(), ports=None,
         ports = paths.canonical_existing(ports)
         for name, digest in record['recipe']['files'].items():
             path = paths.canonical_existing(os.path.join(ports, name))
-            _require(paths.inside(path, ports) and inventory.sha256_file(path) == digest,
+            _require(paths.inside(path, ports) and measure(path) == digest,
                      'LLVM runtime recipe input changed: ' + name)
     if base is not None:
         base = paths.canonical_existing(base)
         for name, digest in record['base']['files'].items():
             path = paths.canonical_existing(os.path.join(base, name))
-            _require(paths.inside(path, base) and inventory.sha256_file(path) == digest,
+            _require(paths.inside(path, base) and measure(path) == digest,
                      'LLVM runtime base inputs changed: ' + name)
         for name, target in record['base']['symlinks'].items():
             path = os.path.join(base, name)

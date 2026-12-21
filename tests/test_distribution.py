@@ -68,12 +68,19 @@ class DistributionTest(TemporaryCase):
         self.assertEqual((root / 'bin/test').stat().st_mode & 0o777, 0o555)
         self.assertEqual(os.readlink(root / 'bin/link'), 'test')
 
-    def completed(self, shared=False):
+    def completed(self, shared=False, tools=False):
         # A completed stage has both the original installation receipt and
         # the final overlay. The next kernel starts with an empty destination.
         shutil.rmtree(self.output)
         self.output.mkdir()
         b = self.builder
+        if tools:
+            self.tools = self.root / 'tools'
+            (self.tools / 'bin').mkdir(parents=True)
+            (self.tools / 'bin/nbconfig').write_bytes(b'tool')
+            b.paths['tools'] = str(self.tools)
+            b.CONTEXT = 'context'
+            b.contexts = {'tools': {}}
         b.MARKER = 'incomplete'
         b.options = {'target': 'aarch64'}
         b.flags = ['MKKMOD=no', 'MKRUMP=no']
@@ -125,6 +132,42 @@ class DistributionTest(TemporaryCase):
         shutil.rmtree(self.output)
         self.output.mkdir()
         self.assertTrue(distribution.reuse(b, 'key'))
+
+    def test_intact_tools_skip_install_but_keep_the_kernel_command(self):
+        b = self.completed(tools=True)
+        (self.tools / b.CONTEXT).write_text('current')
+        self.assertTrue(distribution.reuse(b, 'key'))
+        b.dispatch.assert_called_once_with(['kernel=EMBER64'])
+        self.assertEqual(b.receipt['plan'], [['verify'], ['kernel=EMBER64']])
+        self.assertEqual(b.receipt['reused_distribution']['tools'], distribution._tools(b))
+
+    def test_tool_link_to_rotated_destination_keeps_its_identity(self):
+        b = self.completed(tools=True)
+        # os.walk classifies this link as a file while its target is absent.
+        (self.tools / 'file').write_text('tool metadata')
+        link = self.tools / 'sysroot'
+        link.symlink_to(self.output)
+        before = distribution._tools(b)
+        self.output.rename(self.root / 'rotated')
+        self.assertEqual(distribution._tools(b), before)
+        link.unlink()
+        link.symlink_to(self.root / 'rotated')
+        self.assertNotEqual(distribution._tools(b), before)
+
+    def test_changed_tool_rebuilds_tools_without_reinstalling_userland(self):
+        b = self.completed(tools=True)
+        (self.tools / 'bin/nbconfig').write_bytes(b'edit')
+        self.assertTrue(distribution.reuse(b, 'key'))
+        b.dispatch.assert_called_once_with(['tools', 'kernel=EMBER64'])
+        self.assertNotIn('tools', b.receipt['reused_distribution'])
+        distribution.record(b, 'key', self.hashes)
+        self.assertEqual(b.receipt['distribution_inputs']['tools'], distribution._tools(b))
+
+    def test_missing_tool_context_requires_tools(self):
+        b = self.completed(tools=True)
+        b.contexts['tools'] = None
+        self.assertTrue(distribution.reuse(b, 'key'))
+        b.dispatch.assert_called_once_with(['tools', 'kernel=EMBER64'])
 
     def test_recover_interrupted_directory_transfer(self):
         self.completed()

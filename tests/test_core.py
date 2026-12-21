@@ -446,6 +446,19 @@ class GitSourceMaterializationTests(TemporaryCase):
         with self.assertRaisesRegex(SDKError, 'clean Git root'):
             provenance.git_source(str(repository))
 
+    def test_index_filter_preserves_exceptional_records(self):
+        repository = self.repository({'a': 'first', 'b': 'middle', 'café': 'last'})
+        root = str(repository)
+        self.assertEqual(provenance.git_source(root)['external_gitlinks'], [])
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            def update(prefix):
+                subprocess.run(['git', '-C', root, 'update-index', '--' + prefix + flag, 'b'],
+                               check=True, env=git_environment())
+            update('')
+            with self.assertRaisesRegex(SDKError, 'must not hide tracked paths'):
+                provenance.git_source(root)
+            update('no-')
+
     def test_git_source_does_not_lstat_every_tracked_path_after_clean_status(self):
         names = [f'a/b/c/file{index}' for index in range(4)] + ['a/b/other', 'a/top', 'd/e/file', 'root-file']
         repository = self.repository({name: name + '\n' for name in names})
