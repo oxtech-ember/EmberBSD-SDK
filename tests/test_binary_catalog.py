@@ -793,6 +793,32 @@ class QemuFirmwareInspectionTests(unittest.TestCase):
         with self.assertRaisesRegex(SDKError, 'target header: share/qemu/later.img'):
             self.inspect()
 
+    def test_hexagon_images_are_specific_to_the_qemu_release(self):
+        from emberbsd_sdk.binary_release import _GUEST_FIRMWARE
+        package = ('emulators/qemu', 'qemu-11.2.0')
+        pins = _GUEST_FIRMWARE[package]
+        hexagon = {f'share/qemu/hexagon_{loader}_{board}'
+                   for loader in ('booter', 'loadlinux')
+                   for board in ('qcs6490_cdsp', 'sa8775p_cdsp', 'sa8797p_nsp0',
+                                 'sc8480xp_nsp0', 'sm8975_nsp')}
+        self.assertEqual(set(pins), set(_GUEST_FIRMWARE[self.PACKAGE]) | hexagon)
+        name = 'share/qemu/hexagon_booter_qcs6490_cdsp'
+        image = (b'\x7fELF\x01\x01\x01' + bytes(9) +
+                 struct.pack('<HHI3II6H', 2, 164, 1, 0, 52, 0, 0, 52, 32, 0, 40, 0, 0))
+        self.build([(name, image, 0o644)])
+        with self.assertRaisesRegex(SDKError, 'invalid guest firmware member'):
+            self.inspect(package=package)
+        with self.assertRaisesRegex(SDKError, 'target header'):
+            self.inspect(package=self.PACKAGE)
+        with patch.dict(pins, {name: (len(image), hashlib.sha256(image).hexdigest())}):
+            self.assertEqual(self.inspect(package=package), len(image))
+            self.build([(name, image[:-1] + b'X', 0o644)])
+            with self.assertRaisesRegex(SDKError, 'differs from its release'):
+                self.inspect(package=package)
+            self.build([(name, image, 0o644), ('bin/qemu-system-hexagon', image, 0o755)])
+            with self.assertRaisesRegex(SDKError, 'target header: bin/qemu-system-hexagon'):
+                self.inspect(package=package)
+
     def test_requires_exact_firmware_bytes_mode_and_path(self):
         good = (self.HPPA, self.firmware, 0o644)
         for files, error in (

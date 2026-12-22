@@ -49,24 +49,56 @@ _MACHO = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xfe\
 # Take the sizes and SHA256 digests from pc-bios in the QEMU release tarball.
 # For Alpha, the Ports recipe replaces palcode-clipper with the NetBSD
 # palcode-clipper-qemu-5.2.0nb8 distfile. Check both distfiles against distinfo.
+_QEMU_COMMON_FIRMWARE = {
+    'share/qemu/openbios-ppc':
+        (673104, '032884eab588cd8d45903ed7be718f7a23fecaa4fc45c2dbf18c1220f13218ef'),
+    'share/qemu/openbios-sparc32':
+        (382048, 'bf6e231eeea72b17f97055a20de1195005cf79cbd6c118b7ca89287b4a77fd1f'),
+    'share/qemu/openbios-sparc64':
+        (1593408, '0f9a2ef7db57d9c4ece8e94fdc1a35c7e127288034001f149192c4c9a0cef23f'),
+    'share/qemu/palcode-clipper':
+        (159808, '9884528c6ea1e4794a892cdaa22956b935ff7db78314e17c5fb88a15791252b4'),
+    'share/qemu/u-boot.e500':
+        (421720, 'f0250e391566bca7b5e643c43b761ab9629a0b82427792a772e80c8b97836425'),
+}
 _GUEST_FIRMWARE = {
     ('emulators/qemu', 'qemu-11.1.4'): {
+        **_QEMU_COMMON_FIRMWARE,
         'share/qemu/hppa-firmware.img':
             (633992, '04f20553e93b723cdfc252ca098c50ed4d950920d0e26b4ae50fadee26b1a98d'),
         'share/qemu/hppa-firmware64.img':
             (666392, 'ae9ddea11aad5c059625fd52e123f5d285b62b92ef7b810087bb467b3786e4a1'),
-        'share/qemu/openbios-ppc':
-            (673104, '032884eab588cd8d45903ed7be718f7a23fecaa4fc45c2dbf18c1220f13218ef'),
-        'share/qemu/openbios-sparc32':
-            (382048, 'bf6e231eeea72b17f97055a20de1195005cf79cbd6c118b7ca89287b4a77fd1f'),
-        'share/qemu/openbios-sparc64':
-            (1593408, '0f9a2ef7db57d9c4ece8e94fdc1a35c7e127288034001f149192c4c9a0cef23f'),
-        'share/qemu/palcode-clipper':
-            (159808, '9884528c6ea1e4794a892cdaa22956b935ff7db78314e17c5fb88a15791252b4'),
         'share/qemu/s390-ccw.img':
             (104216, '9c2fcdee7d89d7804f5711c20af352aeb17bb5bdb67618bdbecb03666533dfc4'),
-        'share/qemu/u-boot.e500':
-            (421720, 'f0250e391566bca7b5e643c43b761ab9629a0b82427792a772e80c8b97836425'),
+    },
+    ('emulators/qemu', 'qemu-11.2.0'): {
+        **_QEMU_COMMON_FIRMWARE,
+        'share/qemu/hexagon_booter_qcs6490_cdsp':
+            (285292, 'b1142add36b5a4756d6f6aa4ca5a46a690d056c435406ed6655c0339b2f7ec84'),
+        'share/qemu/hexagon_booter_sa8775p_cdsp':
+            (281224, 'ef07ff371d0a12263d34e4bcab5a70c96f302df1233299d3fd61f3258842bbc9'),
+        'share/qemu/hexagon_booter_sa8797p_nsp0':
+            (288904, '8de829d832c7de31461bc7bd48a1b7e4f8e81f64ce8f4e97cf5b418c449a923c'),
+        'share/qemu/hexagon_booter_sc8480xp_nsp0':
+            (288908, '7cf0d4e0cebdcbcb02017e37a84ad81cd9c2e0aeeb3b0b15dae8268896cdfc44'),
+        'share/qemu/hexagon_booter_sm8975_nsp':
+            (288900, '48823f1eeb1c217ff5612f650fee27f5d1ceed963a906e2b92ed6b462d25b28c'),
+        'share/qemu/hexagon_loadlinux_qcs6490_cdsp':
+            (200428, '04f6deae289a28853360dfcc13d933a050901c46d3995dcf5f9c1a48d858f58c'),
+        'share/qemu/hexagon_loadlinux_sa8775p_cdsp':
+            (200456, 'f0fd876e8eb7e6d9bd2380db9cbdc69020feca48afe3cb2dedc894390c5f0cca'),
+        'share/qemu/hexagon_loadlinux_sa8797p_nsp0':
+            (208136, '72ed3ce5d28a839290b0077e97c14c785a238e371357515fac34cc140ff14815'),
+        'share/qemu/hexagon_loadlinux_sc8480xp_nsp0':
+            (208140, '232006aed2b3e07d3ee0da2cc6dfda1f91a1fa1b9167c66ac4a7dd550b8339dc'),
+        'share/qemu/hexagon_loadlinux_sm8975_nsp':
+            (208132, '75fc84614520c42f55a75ddd3052846c4f2281683614d6842478047a31abb0dd'),
+        'share/qemu/hppa-firmware.img':
+            (634968, '6cfd9447b0a81a23f7492cccb193f1784f99225be2505e59b386c833218146d1'),
+        'share/qemu/hppa-firmware64.img':
+            (682880, '0e025fbeae6f0b7481556cad010ea8f4a349f0848acc58b43c8f78f178dfd555'),
+        'share/qemu/s390-ccw.img':
+            (112408, '501969ce16467ceb759577e3c92abea329723ef4a7a09682860188ba74863fe3'),
     },
     # The PowerVR driver loads these ELF32 MIPS images into the GPU.
     # Take the sizes and SHA256 digests from the recipe distfiles.

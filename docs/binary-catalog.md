@@ -314,7 +314,14 @@ PROVIDES carries no SONAME, so the path must match exactly.
 For system libraries, see [the NetBSD 11 ABI check](#check-the-netbsd-11-package-abi).
 Declared redistribution checks do not replace
 license review. Target payloads are inspected without extraction: direct little-endian
-ELF headers must match the CPU; ordinary Mach-O/PE host files are rejected.
+ELF headers must match the CPU. The inspector rejects ordinary Mach-O and PE host files.
+QEMU and device drivers can supply ELF firmware for a different CPU.
+For each package path and version, the inspector accepts only the regular
+firmware files listed in [the firmware table](../src/emberbsd_sdk/binary_release.py).
+The path, mode (0644), size and SHA-256 digest must match. Verify the firmware
+against the distfiles in the Ports recipe before you add an entry.
+The inspector still checks the host paths in the firmware and the target CPU
+of each emulator executable.
 Native package composition requires exactly one qualified prefix-independent or
 text relocation declaration in the packing list. This declaration does not
 prove that binaries work after relocation; producers still run relocation-time
