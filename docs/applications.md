@@ -106,6 +106,16 @@ For repeated builds from an SDK checkout, let Python cache imported modules.
 Add `-B` to suppress cache writes. Both modes check tools and package inputs before they run Ninja.
 A local sysroot reuses its compiler commands until the inputs or the SDK driver revision change.
 
+To measure local changes, use a prepared CMake SDK and sysroot. Run from the SDK checkout.
+
+```sh
+"$sdk/bin/python3.15" -IS tests/measure_app_build.py --config "$config" --target aarch64
+```
+
+The test creates two temporary projects. It reports the median of five separate client runs per case.
+It checks which objects Ninja updates after each edit. Setup and inspection time stay outside the measurement.
+Compare runs on the same idle host with a warm compiler cache.
+
 Builds use local inputs and the [shared CPU budget](build-profile.md#build-the-profile).
 Use `--jobs` to limit a command. Keep dependency downloads out of project configuration.
 Tests and releases include test programs. Release uses a separate output directory.
