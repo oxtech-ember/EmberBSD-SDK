@@ -188,9 +188,19 @@ Publish a current compatible client before enabling
 ### Withdraw a package from the current channel
 
 Use the package artifact ID and SHA-256 from an authenticated current
-snapshot. Keep the original snapshot for restoration. Remove the package
-and its reverse runtime dependents from the selectable catalog, summary and
-sets. Keep their artifact records and dependency edges in the release.
+snapshot. Keep the original snapshot for restoration.
+
+If a clean rebuild is ready, select it in the same release as the withdrawal.
+Keep the artifact ID, platform, package directory, base name and upstream version.
+Increase the Ports revision and supply the new signed archive with a different
+hash. Pass `--current SNAPSHOT` and one `--withdraw-artifact ID=SHA256` per
+old archive to `binary-catalog.py compose`. Repeat the same pairs when you
+publish. Check the runtime dependencies before publication. The publisher checks
+the new object before it switches the channel and removes the old object.
+
+Without a replacement, remove the package and its reverse runtime dependents
+from the selectable catalog, summary and sets. Keep their artifact records and
+dependency edges in the release.
 
 Store the denied pairs in a signed `package-index` ending in
 `/withdrawals.json`. Its schema is `emberbsd.withdrawals.v1`. Its

@@ -343,6 +343,46 @@ class BinaryCatalogUpdateTests(BinaryReleaseFixture):
             self.compose(current=current, output=output)
         self.assertFalse(output.exists())
 
+    def test_compose_records_an_exact_withdrawal_with_a_new_revision(self):
+        from emberbsd_sdk.binary_release import compose
+        from emberbsd_sdk.package_withdrawals import parse_withdrawals
+
+        repo, previous, current = self.baseline()
+        old = next(a for a in previous['artifacts'] if a['path'].endswith('/app-1.0.tgz'))
+        value = graph()
+        next(n for n in value['nodes'] if n['id'] == 'target:net/app')['version'] = '1.0nb1'
+        self.graph_path.write_bytes(json_bytes(value))
+        repo.update(sets=[], roots=['net/app'],
+                    packages={'target:net/app': self.package('net/app', version='1.0nb1', depends=('lib>=1',))})
+        self.spec.update(release_id='rebuild', created_at=3)
+        output = self.work / 'rebuild'
+
+        def rebuild(withdrawals):
+            return compose(self.crypto, self.spec, self.ports, output, self.leaf,
+                           self.ca.certificate, current=current, withdrawals=withdrawals)
+
+        with self.assertRaisesRegex(SDKError, 'current package'):
+            rebuild({old['id']: 'a' * 64})
+        with self.assertRaisesRegex(SDKError, 'current package'):
+            rebuild({'absent': old['sha256']})
+        rebuild({old['id']: old['sha256']})
+        result, catalogs = self.load(output)
+        updated = next(a for a in result['artifacts'] if a['id'] == old['id'])
+        self.assertEqual(updated['path'], 'arm64/app-1.0nb1.tgz')
+        self.assertNotEqual(updated['sha256'], old['sha256'])
+        self.assertTrue(any(p['artifact'] == old['id'] for p in catalogs[0]['packages']))
+        self.assertEqual(parse_withdrawals((output / 'arm64/withdrawals.json').read_bytes()),
+                         {(old['id'], old['sha256'])})
+        current, output = output, self.work / 'next-rebuild'
+        self.spec.update(release_id='next-rebuild', created_at=4)
+        next(n for n in value['nodes'] if n['id'] == 'target:net/app')['version'] = '1.0nb2'
+        self.graph_path.write_bytes(json_bytes(value))
+        repo['packages']['target:net/app'] = self.package('net/app', version='1.0nb2', depends=('lib>=1',))
+        rebuild({updated['id']: updated['sha256']})
+        self.load(output)
+        self.assertEqual(parse_withdrawals((output / 'arm64/withdrawals.json').read_bytes()),
+                         {(old['id'], old['sha256']), (updated['id'], updated['sha256'])})
+
     def test_replacement_keeps_root_artifact_id_and_unrelated_repo_bootstrap(self):
         repo, _, current = self.baseline()
         # The unrelated repository and host bootstrap are deliberately omitted

@@ -26,7 +26,7 @@ from .cpu_capacity import resolve_jobs
 from .errors import SDKError
 from .jsonio import json_bytes, read_json
 from .package_selection import _package_sets, _parse_root, _read_roots
-from .package_withdrawals import parse_withdrawals
+from .package_withdrawals import extend_withdrawals, higher_revision, parse_withdrawals
 from .paths import open_regular, regular_file, verify_stable
 from .publication import publish_directory_noreplace
 from .release_abi import PackageABI, linkage, netbsd_version, reference_roots
@@ -982,7 +982,8 @@ def _stage_sysroot(repo, artifacts, scratch, signed_paths, sources, entries):
 
 
 def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
-            additions=False, statistics=None, checksums=None, forbidden_prefixes=(), restore_key=None):
+            additions=False, statistics=None, checksums=None, forbidden_prefixes=(), restore_key=None,
+            withdrawals=None):
     """Sign selected packages, generate pkg_summary, then seal their release."""
     _object(spec, ('schema', 'release_id', 'created_at', 'sources', 'repositories'), 'package build')
     if spec['schema'] != 'emberbsd.package-build.v1' or not isinstance(spec['repositories'], list):
@@ -1006,6 +1007,31 @@ def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
     names = [repo['id'] for repo, _, _ in prepared]
     if len(names) != len(set(names)):
         raise SDKError('duplicate repository identity')
+    if withdrawals:
+        pending = dict(withdrawals)
+        for repo, _, entries in prepared:
+            pairs = set()
+            for item in entries.values():
+                key = item['artifact']
+                if key not in pending or item.get('reused'):
+                    continue
+                old = repositories.get(repo['id'], {}).get('entries', {}).get(item['node']['root'])
+                if (old is None or old['artifact'] != key or
+                        old['release_artifact']['sha256'] != pending[key] or
+                        not higher_revision(old['name'], item['name'])):
+                    raise SDKError('expected the exact current package and a higher revision: ' + key)
+                pairs.add((key, pending.pop(key)))
+            if pairs:
+                path = repo['id'] + '/withdrawals.json'
+                data = extend_withdrawals(indexes.get(path), pairs)
+                indexes[path] = data
+                record = next((item for item in previous['artifacts'] if item['path'] == path), None)
+                if record is None:
+                    record = _artifact(repo, repo['id'] + '-withdrawals', path, 'package-index')
+                    previous['artifacts'].append(record)
+                record['unpacked_size'] = len(data)
+        if pending:
+            raise SDKError('no replacement for current package: ' + ', '.join(sorted(pending)))
     restored = 0
     if additions and restore_key:
         for repo, _, entries in prepared:

@@ -177,6 +177,28 @@ class WithdrawalTests(unittest.TestCase):
             release_delivery._authorize_withdrawals(
                 candidate, self.release, self.catalogs, {self.identity: self.digest})
 
+    def test_withdraw_and_replace_one_package_revision(self):
+        old = dict(self.package, target={'arch': 'x86_64'}, host=None, path='repo/demo-1.0.tgz')
+        new = dict(old, path='repo/demo-1.0nb1.tgz', sha256='b' * 64)
+        catalogs = [dict(packages=[dict(artifact=self.identity, pkgname='demo-1.0nb1')])]
+
+        def authorize(record, selected=catalogs):
+            return release_delivery._authorize_withdrawals(
+                dict(artifacts=[record]), dict(artifacts=[old]), selected,
+                {self.identity: self.digest})
+
+        self.assertEqual(authorize(new), {self.identity})
+        for change in (dict(path=old['path']), dict(path='repo/other-1.0nb1.tgz'),
+                       dict(path='repo/demo-1.0nb0.tgz'), dict(sha256=self.digest),
+                       dict(target={'arch': 'aarch64'}), dict(kind='host-package')):
+            with self.subTest(change=change), self.assertRaises(SDKError):
+                authorize(dict(new, **change))
+        with self.assertRaises(SDKError):
+            authorize(new, self.catalogs)
+        old['path'] = 'repo/demo-1.0nb2.tgz'
+        with self.assertRaises(SDKError):
+            authorize(new)
+
     def test_package_index_cannot_be_withdrawn(self):
         index = dict(artifacts=[dict(self.package, kind='package-index')])
         with self.assertRaisesRegex(SDKError, 'exact current package record'):

@@ -22,7 +22,7 @@ from .jsonio import json_bytes, read_json, write_json
 from .package_cache import directory_lock
 from .package_reuse import restore_key
 from .package_selection import _parse_root
-from .package_withdrawals import parse_withdrawals
+from .package_withdrawals import package_revision, parse_withdrawals
 from .paths import entry, open_regular, real_directory, stable_identity
 from .release_abi import reference_roots
 from .release_catalog import MAX_ENVELOPE, parse_channel, parse_release
@@ -77,21 +77,17 @@ def _state_packages(state, name, role, selected=()):
 
 
 def _archive_conflicts(planned, published, occupied, withdrawn):
-    def version(name):
-        match = re.fullmatch(r'(.+?)nb([0-9]+)', name)
-        return (match[1], int(match[2])) if match else (name, 0)
-
     owners = {name: root for root, name in published.items()}
     reserved = occupied | withdrawn | owners.keys()
     latest = {}
     for name in reserved | set(planned.values()):
-        base, revision = version(name)
+        base, revision = package_revision(name)
         latest[base] = max(revision, latest.get(base, 0))
     conflicts = []
     for root, name in sorted(planned.items()):
         if published.get(root) == name or name not in reserved:
             continue
-        base, _ = version(name)
+        base, _ = package_revision(name)
         latest[base] += 1
         conflict = dict(root=root, pkgname=name, occupied=name in occupied,
                         withdrawn=name in withdrawn, next_revision=latest[base])

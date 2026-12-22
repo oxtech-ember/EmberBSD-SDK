@@ -17,6 +17,7 @@ from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.host_prefix import load_host_prefix
 from emberbsd_sdk.jsonio import json_bytes, read_json
 from emberbsd_sdk.package_publish import publication_candidates
+from emberbsd_sdk.package_withdrawals import withdrawal_arguments
 from emberbsd_sdk.release_signing import ReleaseCrypto, SigningIdentity
 
 
@@ -34,6 +35,8 @@ def main(argv=None):
                           help='reject new archives that contain this absolute producer path')
     producer.add_argument('--current', type=Path,
                           help='authenticated snapshot directory; reuse its packages by metadata and merge additions')
+    producer.add_argument('--withdraw-artifact', action='append', default=[], metavar='ID=SHA256',
+                          help='record an exact current package replaced by a higher revision')
     candidates = commands.add_parser('publication-candidates', help='list completed Ports roots missing or changed in a signed catalog')
     candidates.add_argument('input', type=Path, help='package-build JSON for one producer graph and repository')
     candidates.add_argument('--ready', action='store_true',
@@ -91,7 +94,8 @@ def main(argv=None):
                             args.trust_root, args.release_id, roots=args.root)
         elif args.command == 'compose':
             value = compose(crypto, read_json(args.input), args.ports_root, args.output, signer, args.trust_root,
-                            current=args.current, forbidden_prefixes=args.forbid_prefix)
+                            current=args.current, forbidden_prefixes=args.forbid_prefix,
+                            withdrawals=withdrawal_arguments(args.withdraw_artifact))
         else:
             if args.command == 'plan' and not args.repository:
                 raise SDKError('plan requires explicit --repository selections (host and/or targets)')

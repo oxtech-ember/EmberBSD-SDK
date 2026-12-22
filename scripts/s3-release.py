@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.jsonio import json_bytes
 from emberbsd_sdk.package_publish import check_package_names
+from emberbsd_sdk.package_withdrawals import withdrawal_arguments
 from emberbsd_sdk.release_delivery import _reuse_index, fetch_artifact, fetch_release, fetch_reused_package, publish_release
 from emberbsd_sdk.release_s3 import HTTPStore, S3Store
 from emberbsd_sdk.release_signing import ReleaseCrypto, SigningIdentity
@@ -82,12 +83,7 @@ def main(argv=None):
             if args.command == 'publish':
                 identity = SigningIdentity(args.signer_directory / 'certificate.pem',
                                            args.signer_directory / 'private-key.pem')
-                withdrawals = {}
-                for value in args.withdraw_artifact:
-                    artifact_id, separator, digest = value.partition('=')
-                    if not separator or not artifact_id or not digest or artifact_id in withdrawals:
-                        parser.error('--withdraw-artifact requires unique ID=SHA256 values')
-                    withdrawals[artifact_id] = digest
+                withdrawals = withdrawal_arguments(args.withdraw_artifact)
                 retirements = {}
                 for value in args.retire_os_set:
                     profile, _, spec = value.partition(':')
