@@ -203,6 +203,13 @@ class LibeditTests(TemporaryCase):
         with self.assertRaisesRegex(SDKError, 'clean Git'):
             self.prepare()
 
+    def test_binary_revision_does_not_override_sources(self):
+        path = self.ports / RECIPE / 'Makefile'
+        path.write_text(path.read_text() + 'PKGREVISION=\t1\n')
+        self.commit()
+        self.prepare()
+        validate_source(self.output, ports=self.ports)
+
     def test_dynamic_recipe_refused(self):
         path = self.ports / RECIPE / 'Makefile'
         path.write_text(path.read_text().replace('libedit-20260512-3.1', '${DISTNAME}')); self.commit()
@@ -213,6 +220,7 @@ class LibeditTests(TemporaryCase):
         path = self.ports / RECIPE / 'Makefile'
         original = path.read_text()
         for extra in ('do-patch:\n\t@:\n', 'post-extract:\n\t@:\n', 'DISTFILES=other.tar.gz\n',
+                      'PKGREVISION!=echo 1\n', 'PKGREVISION=${OTHER}\n',
                       'PATCHDIR=../other\n', 'EXTRACT_SUFX=.tar.xz\n', 'PATCH_ARGS+=-R\n',
                       'SUBST_CLASSES+=rewrite\n', 'SUBST_STAGE.rewrite=pre-configure\n',
                       '.include \"custom-patches.mk\"\n', 'pre-configure:\n\tsed -i s/original/changed/ src/input0\n'):

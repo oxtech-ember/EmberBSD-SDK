@@ -52,6 +52,9 @@ def _recipe(ports, *, git='git', source=None):
     for line in text.splitlines():
         if not line or line.lstrip().startswith('#'):
             continue
+        # A binary package revision does not change the source preparation.
+        if re.fullmatch(r'PKGREVISION\s*=\s*[0-9]+\s*(?:#.*)?', line):
+            continue
         if line.startswith('\t'):
             if stage == 'pre-configure':
                 _require(line.strip() in configure_commands, 'unsupported libedit source command before configure')
