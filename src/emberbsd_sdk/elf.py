@@ -177,7 +177,7 @@ def read_elf_header(path, machine=None, required_type=None, *, riscv32_soft_floa
     return result
 
 
-def _elf_layout(handle, size, path, machine, *, elf64_only=False):
+def _elf_layout(handle, size, path, machine, *, elf64_only=False, segments=None):
     def read_at(offset, length):
         if offset < 0 or length < 0 or offset > size or length > size - offset:
             raise SDKError(f'ELF data outside file bounds: {path}')
@@ -216,6 +216,8 @@ def _elf_layout(handle, size, path, machine, *, elf64_only=False):
             kind, flags, offset, address, physical, filesz, memsz, align = struct.unpack_from('<IIQQQQQQ', table, index * 56)
         if filesz > memsz or address + memsz > addr_limit or offset > size or filesz > size - offset:
             raise SDKError(f'ELF segment outside file bounds: {path}')
+        if segments is not None:
+            segments.append((kind, offset, filesz))
         if kind == 1:
             loads.append((address, offset, filesz))
             memory_loads.append((address, memsz))
@@ -282,6 +284,28 @@ def is_elf64_executable(path, *, machine=None):
     return executable
 
 
+def _dynamic_strings(read_at, loads, tags, path, bits):
+    if 5 not in tags or 10 not in tags:
+        raise SDKError(f'missing ELF dynamic string table: {path}')
+    address, length = tags[5][0], tags[10][0]
+    if length == 0 or length > MAX_STRTAB:
+        raise SDKError(f'invalid ELF dynamic string-table size: {path}')
+    strings = read_at(_elf_file_offset(loads, address, length, path, 'string table', bits=bits), length)
+
+    def string_at(index):
+        if index >= len(strings):
+            raise SDKError(f'ELF string index outside table: {path}')
+        end = strings.find(b'\0', index)
+        if end == -1:
+            raise SDKError(f'unterminated ELF dynamic string: {path}')
+        try:
+            return strings[index:end].decode('utf-8', 'strict')
+        except UnicodeError as exc:
+            raise SDKError(f'invalid ELF dynamic string: {path}') from exc
+
+    return string_at
+
+
 def read_elf_dynamic(path, *, machine=None):
     handle, before = open_regular(path)
     with handle:
@@ -293,24 +317,7 @@ def read_elf_dynamic(path, *, machine=None):
         if dynamics:
             strings_needed = any(tag in tags for tag in (1, 14, 15, 29))
             if strings_needed or 5 in tags or 10 in tags:
-                if 5 not in tags or 10 not in tags:
-                    raise SDKError(f'missing ELF dynamic string table: {path}')
-                address, length = tags[5][0], tags[10][0]
-                if length == 0 or length > MAX_STRTAB:
-                    raise SDKError(f'invalid ELF dynamic string-table size: {path}')
-                strings = read_at(_elf_file_offset(loads, address, length, path, 'string table', bits=bits), length)
-
-                def string_at(index):
-                    if index >= len(strings):
-                        raise SDKError(f'ELF string index outside table: {path}')
-                    end = strings.find(b'\0', index)
-                    if end == -1:
-                        raise SDKError(f'unterminated ELF dynamic string: {path}')
-                    try:
-                        return strings[index:end].decode('utf-8', 'strict')
-                    except UnicodeError as exc:
-                        raise SDKError(f'invalid ELF dynamic string: {path}') from exc
-
+                string_at = _dynamic_strings(read_at, loads, tags, path, bits)
                 result['needed'] = [string_at(index) for index in tags.get(1, [])]
                 for tag, key in ((14, 'soname'), (15, 'rpath'), (29, 'runpath')):
                     if tag in tags:

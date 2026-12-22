@@ -25,7 +25,7 @@ def main(argv=None):
     parser.add_argument('--host-prefix', required=True)
     commands = parser.add_subparsers(dest='command', required=True)
     producer = commands.add_parser('compose', help='sign packages and produce a complete new release directory')
-    producer.add_argument('input', type=Path)
+    producer.add_argument('input', type=Path, help='package-build JSON with abi_roots for netbsd-11 system libraries')
     producer.add_argument('--ports-root', required=True, type=Path)
     producer.add_argument('--output', required=True, type=Path)
     producer.add_argument('--signer-directory', required=True, type=Path)

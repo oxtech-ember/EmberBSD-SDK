@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import test_release_s3 as http_fixture
+from abi_elf_fixture import elf, roots
 from test_binary_catalog import BinaryReleaseFixture, graph
 from emberbsd_sdk.binary_release import inspect_package, load_catalogs
 from emberbsd_sdk.errors import SDKError
@@ -766,6 +767,20 @@ class PackagePublishTests(BinaryReleaseFixture):
             with self.assertRaisesRegex(SDKError, 'offline'):
                 self.update(workdir)
         return workdir
+
+    def test_resume_rechecks_the_base_before_upload(self):
+        payload = elf(needed=('libc.so.12',), imports=('puts',))
+        repo, _, workdir = self.prepare_addition(payload=payload)
+        repo['abi_roots'] = roots(self.work)
+        with patch('emberbsd_sdk.package_publish.publish_release', side_effect=SDKError('offline')):
+            with self.assertRaisesRegex(SDKError, 'offline'):
+                self.update(workdir)
+        library = Path(repo['abi_roots']['11.1']) / 'lib/libc.so.12'
+        library.write_bytes(elf(soname='libc.so.12', version=1101000000))
+        with patch('emberbsd_sdk.package_publish.publish_release') as upload:
+            with self.assertRaisesRegex(SDKError, '11.1 lacks symbol puts'):
+                self.update(workdir)
+            upload.assert_not_called()
 
     def test_new_home_check_resumes_the_same_prepared_signatures(self):
         workdir = self.prepared_without_home_check(b'portable')

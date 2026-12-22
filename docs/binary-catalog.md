@@ -66,6 +66,48 @@ its own role: `@native` for host tools, unsuffixed roots for targets. Unknown
 sets and missing or ambiguous roots fail. Unselected archive-map entries are
 not read or copied.
 
+### Check the NetBSD 11 package ABI
+
+For each `netbsd-11` target or NetBSD host repository, add this field to its
+producer entry in `repositories`. Use two local base trees of that CPU.
+
+```json
+{
+  "abi_roots": {
+    "11.1": "/work/reference/aarch64/11.1",
+    "11.2": "/work/reference/aarch64/11.2"
+  }
+}
+```
+
+Use directories from verified EmberBSD base sets or prepared SDK sysroots.
+Keep the original `lib`, `usr/lib` and their link targets. Reuse the same
+read-only trees across releases. Keep these inputs outside the publication
+work directory. The publisher checks the ELF machine and the NetBSD version
+note in each `libc.so.12`. The paths stay out of the signed catalog.
+
+Composition and resumed publication check new packages before upload.
+Data-only packages without system requirements and unchanged catalog entries
+need no reference trees. The publisher reads system libraries on demand and
+shares the results across the repository. It checks these inputs.
+
+- System `REQUIRES` paths under `/lib` and `/usr/lib` must resolve in both
+  trees under the SDK's target library rules.
+- Each system `DT_NEEDED` library and its dependencies must be present.
+  The publisher reads dynamic symbols and version requirements from ELF
+  load segments. An unchanged SONAME alone is insufficient. For example,
+  `libc.so.12` only provides `free_sized` from 11.2.
+- Modules loaded with `dlopen` can bind to the process's `libc` without
+  a direct dependency. The publisher checks these imports too.
+  Undefined weak imports can remain unresolved. For plugins and mixed
+  package and system dependencies, the check covers versioned system
+  imports and symbols supplied by either base. It cannot attribute other
+  unversioned imports to a specific provider.
+
+If a check fails, rebuild the package with the common ABI and retry.
+Also run the consumer on the supported bases with `LD_BIND_NOW=1`.
+Static inspection cannot check names computed at run time for `dlsym` or kernel behavior.
+
 ### Publish an LLVM sysroot and its packages together
 
 For each target, export the completed [sysroot transfer](sysroot-transfer.md).
@@ -262,8 +304,8 @@ or malformed metadata, nonempty NO_BIN_ON_FTP/RESTRICTED and payload size
 exceeding SIZE_PKG are rejected. For target packages, each `/usr/pkg/` REQUIRES path must be present in
 PROVIDES of the package itself or its reachable runtime dependency closure.
 PROVIDES carries no SONAME, so the path must match exactly.
-Requirements outside `/usr/pkg/` belong to the target base and are not verified
-by this package-only check. Declared redistribution checks do not replace
+For system libraries, see [the NetBSD 11 ABI check](#check-the-netbsd-11-package-abi).
+Declared redistribution checks do not replace
 license review. Target payloads are inspected without extraction: direct little-endian
 ELF headers must match the CPU; ordinary Mach-O/PE host files are rejected.
 Native package composition requires exactly one qualified prefix-independent or

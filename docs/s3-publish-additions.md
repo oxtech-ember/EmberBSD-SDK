@@ -15,6 +15,8 @@ to declare the selected repository, host or target ABI, source revisions and a n
 can export just its runtime edges. No second resolver or build graph is inferred
 from the untyped bulk-build edges. Existing `packages` maps work directly;
 archive filenames must be the producer's `PKGNAME.tgz` and match their metadata.
+For `netbsd-11`, supply the [reference base trees](binary-catalog.md#check-the-netbsd-11-package-abi)
+in the repository entry. A retry checks the same signed additions before upload.
 
 To collect a completed Ports batch without writing hundreds of archive paths,
 select one repository in the input and supply its state and archive directory:

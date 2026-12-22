@@ -99,7 +99,9 @@ The other platform field is null. `host` is `{os,arch,abi,runtime}`, for example
 contract; the installer must match its consumer. Verification authenticates
 declarations, not binary ABI compatibility. A NetBSD stable release uses
 `netbsd-<major>`, for example `netbsd-11`. NetBSD trunk uses the same
-label, so `11.99.11` is `netbsd-11`.
+label, so `11.99.11` is `netbsd-11`. The package publisher also
+[checks system library compatibility](binary-catalog.md#check-the-netbsd-11-package-abi)
+before admitting new NetBSD 11 packages.
 
 A NetBSD host repository (`host.os` is `NetBSD`) uses the same label as a
 native target. For a package with an

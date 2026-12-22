@@ -23,7 +23,7 @@ from emberbsd_sdk.release_signing import ReleaseCrypto, SigningIdentity
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('input', type=Path, help='existing package-build JSON with the producer graph and platform')
+    parser.add_argument('input', type=Path, help='package-build JSON with the graph, platform and netbsd-11 abi_roots')
     parser.add_argument('--host-prefix', required=True)
     parser.add_argument('--ports-root', required=True, type=Path)
     parser.add_argument('--workdir', required=True, type=Path, help='private reusable state for publication and retry')

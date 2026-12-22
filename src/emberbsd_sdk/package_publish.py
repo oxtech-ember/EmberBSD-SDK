@@ -14,7 +14,7 @@ import time
 
 from .binary_catalog import load_release_catalogs, node_root, parse_catalog, runtime_projection
 from .binary_release import (compose, inspect_package, load_catalogs, _crypto_host_prefix,
-                             _publication_prefixes, _sysroot_input,
+                             _publication_prefixes, _repository_abi, _sysroot_input,
                              _matches, _newer_than, _source_reuse_key, _statistics)
 from .errors import SDKError
 from .jsonio import json_bytes, read_json, write_json
@@ -23,6 +23,7 @@ from .package_reuse import restore_key
 from .package_selection import _parse_root
 from .package_withdrawals import parse_withdrawals
 from .paths import entry, open_regular, real_directory, stable_identity
+from .release_abi import reference_roots
 from .release_catalog import MAX_ENVELOPE, parse_channel, parse_release
 from .release_delivery import (MetadataCache, _key, fetch_release, package_object_directory,
                                publish_release, release_snapshot)
@@ -307,6 +308,7 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
         inputs = [ports_root]
         for repo in spec['repositories']:
             paths = [repo['graph'], *repo['packages'].values()]
+            paths.extend(reference_roots(repo).values())
             if 'sysroot' in repo:
                 paths.append(_sysroot_input(repo))
             for value in paths:
@@ -368,17 +370,26 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
         else:
             previous = parse_release(crypto.verify_cms(read_bytes(snapshot / 'release.p7m'), trust))
             release = parse_release(crypto.verify_cms(read_bytes(output / 'release.p7m'), trust))
-            # A resumed batch may have been sealed before the local home was
-            # checked. Inspect the signed additions without changing their bytes.
-            if set(effective_prefixes).difference(map(str, forbidden_prefixes)):
-                existing = {(item['path'], item['sha256']) for item in previous['artifacts']}
-                packages = {package['artifact']: (package['root'], package['pkgname'])
-                            for catalog in load_release_catalogs(release, output)
-                            for package in catalog['packages']}
-                for item in release['artifacts']:
-                    if item['kind'] in ('host-package', 'target-package') and (item['path'], item['sha256']) not in existing:
-                        inspect_package(output / item['path'], item['target'], forbidden_prefixes=effective_prefixes,
-                                        package=packages.get(item['id']))
+            # A sealed batch may predate the current publisher checks.
+            # Inspect only its additions and keep the signed bytes intact.
+            existing = {(item['path'], item['sha256']) for item in previous['artifacts']}
+            packages = {package['artifact']: (package['root'], package['pkgname'])
+                        for catalog in load_release_catalogs(release, output)
+                        for package in catalog['packages']}
+            repos = {repo['id']: repo for repo in spec['repositories']}
+            checks = {key: _repository_abi(repo) for key, repo in repos.items()}
+            for item in release['artifacts']:
+                if (item['kind'] not in ('host-package', 'target-package')
+                        or (item['path'], item['sha256']) in existing):
+                    continue
+                key = item['path'].split('/')[0]
+                if key not in repos:
+                    raise SDKError('missing producer repository for resumed package: ' + key)
+                repo = repos[key]
+                inspect_package(output / item['path'], item['target'], host=item['host'],
+                                exact_prefix=repo.get('exact_prefix'), abi=checks[key],
+                                forbidden_prefixes=(*effective_prefixes, *reference_roots(repo).values()),
+                                package=packages.get(item['id']))
             statistics = _statistics(previous, release)
         channel = publish_release(crypto, store, public, output / 'release.p7m', identity, trust,
                                   prefix=prefix, ttl=ttl, expected_current=expected_current,

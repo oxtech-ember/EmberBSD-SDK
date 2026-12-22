@@ -29,6 +29,7 @@ from .package_selection import _package_sets, _parse_root, _read_roots
 from .package_withdrawals import parse_withdrawals
 from .paths import open_regular, regular_file, verify_stable
 from .publication import publish_directory_noreplace
+from .release_abi import PackageABI, linkage, netbsd_version, reference_roots
 from .release_catalog import (_object, _pattern, _SHA256, _SLUG, file_reference, local_artifact,
                               parse_release)
 from .release_cli import seal_release
@@ -42,8 +43,6 @@ _NETBSD_OSABI = (0, 2)  # SYSV, as in NetBSD amd64 binaries, and ELFOSABI_NETBSD
 # SHF_GNU_RETAIN section, also in a NetBSD link.
 _GNU_OSABI = 3
 _NETBSD_LOADERS = (b'/libexec/ld.elf_so', b'/usr/libexec/ld.elf_so')
-# The start of the NetBSD identification note: name size, value size, type, name.
-_NETBSD_IDENT = struct.pack('<III', 7, 4, 1) + b'NetBSD\0\0'
 _MACHO = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xfe\xed\xfa\xce'}
 
 # QEMU installs these ELF files in its data directory for guest loaders.
@@ -181,17 +180,21 @@ def _producer_paths(prefixes):
     return prefix_pattern(sorted(values), streaming=True), max(map(len, values))
 
 
-def _contains_member_path(stream, initial, pattern, overlap):
-    if pattern is None:
+def _contains_member_path(stream, initial, pattern, overlap, capture=None):
+    if pattern is None and capture is None:
         return False
+    if capture is not None:
+        capture.write(initial)
     tail = initial
     while True:
         chunk = stream.read(1024 * 1024)
         data = tail + chunk
-        if pattern.search(data):
+        if capture is not None:
+            capture.write(chunk)
+        if pattern and pattern.search(data):
             return True
         if not chunk:
-            return bool(pattern.search(tail + b'\0'))
+            return bool(pattern and pattern.search(tail + b'\0'))
         tail = data[-overlap:]
 
 
@@ -204,8 +207,8 @@ class _ProducerPathScanner:
     def text(self, data):
         return bool(self.pattern and self.pattern.search(data + b'\0'))
 
-    def stream(self, source, initial=b''):
-        return _contains_member_path(source, initial, self.pattern, self.overlap)
+    def stream(self, source, initial=b'', *, capture=None):
+        return _contains_member_path(source, initial, self.pattern, self.overlap, capture)
 
 
 def scan_prefix_paths(root, forbidden_prefixes, *, jobs=None):
@@ -319,19 +322,6 @@ def _never_loaded(name, header):
     return False
 
 
-def _has_netbsd_note(data, start, end):
-    """Say whether a NetBSD identification note is a record of the segment."""
-    while start + 12 <= end:
-        name_size, value_size = struct.unpack_from('<II', data, start)
-        following = start + 12 + (name_size + 3 & ~3) + (value_size + 3 & ~3)
-        if following > end:
-            return False
-        if data[start:start + len(_NETBSD_IDENT)] == _NETBSD_IDENT:
-            return True
-        start = following
-    return False
-
-
 def _netbsd_gnu_elf(data):
     """Say why an ELF file with the GNU OS/ABI byte is not a NetBSD file.
 
@@ -358,13 +348,21 @@ def _netbsd_gnu_elf(data):
             interpreters += 1
             if interpreters > 1 or length > 64 or bytes(data[begin:begin + length]).rstrip(b'\0') not in _NETBSD_LOADERS:
                 return 'the program interpreter is not the NetBSD ld.elf_so'
-        elif _has_netbsd_note(data, begin, begin + length):
+        elif netbsd_version(data, begin, begin + length) is not None:
             identified = True
     return None if identified else 'no NetBSD identification note'
 
 
+def _repository_abi(repo):
+    roots = reference_roots(repo)
+    platform = repo['host'] or repo['target']
+    if platform.get('os', 'NetBSD') == 'NetBSD' and platform['abi'] == 'netbsd-11':
+        return PackageABI(roots, _MACHINES.get(_arch(platform['arch'])))
+    return None
+
+
 def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=(),
-                    exact_prefix=None, host=None, hooks=None, package=None):
+                    exact_prefix=None, host=None, hooks=None, package=None, abi=None):
     """Inspect producer tar payloads without extracting or executing them.
 
     Header checks catch foreign dynamic payloads. They do not replace the recipe's
@@ -382,7 +380,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     checked, and no other member may link to them. Static archives are not opened. Installation
     commands and scripts are appended to hooks, if it is a list.
     """
-    platform = target or (host if exact_prefix is not None else None)
+    platform = target or (host if exact_prefix is not None or abi else None)
+    objects, requirements = [], {'REQUIRES': [], 'PROVIDES': []}
     require_native_relocation = require_native_relocation or exact_prefix is not None
     hooks = [] if hooks is None else hooks
     info_seen = False
@@ -451,6 +450,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                     fields = initial.decode('utf-8').splitlines()
                     for line in fields:
                         key, separator, value = line.partition('=')
+                        if abi and separator and key in requirements:
+                            requirements[key].append(value)
                         if (separator and key in ('CONFIGURE_ENV', 'CONFIGURE_ARGS', 'CMAKE_CONFIGURE_ARGS')
                                 and value.strip()):
                             raise SDKError(f'public package contains a producer {key}')
@@ -476,7 +477,7 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                             machine = _MACHINES.get(_arch(platform['arch']))
                             if machine is None:
                                 raise SDKError('binary inspection does not support this architecture yet')
-                            parse_elf_header(header, label=name, machine=machine)
+                            parsed = parse_elf_header(header, label=name, machine=machine)
                             if exact_prefix is not None and header[7] not in _NETBSD_OSABI:
                                 reason = f'OS/ABI {header[7]}'
                                 if header[7] == _GNU_OSABI:
@@ -486,6 +487,15 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                                     reason = _netbsd_gnu_elf(initial)
                                 if reason:
                                     raise SDKError(f'ELF file is not for SYSV or NetBSD ({reason}): {name}')
+                            if abi and parsed['type'] in (2, 3):
+                                # Reuse the streaming path scan. Never unpack a member by its name.
+                                with tempfile.SpooledTemporaryFile(max_size=8 << 20) as handle:
+                                    if scanner.stream(stream, initial, capture=handle):
+                                        raise SDKError(f'package member contains a producer path: {name}')
+                                    obj = linkage(handle, member.size, name, machine)
+                                if obj:
+                                    objects.append((name, obj))
+                                continue
                 if scanner.stream(stream, initial):
                     raise SDKError(f'package member contains a producer path: {name}')
     except (tarfile.TarError, UnicodeError) as exc:
@@ -501,6 +511,8 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
         raise SDKError('native package missing packing list')
     if exact_prefix is not None and not info_seen:
         raise SDKError('package has no build info')
+    if abi:
+        abi.check(requirements, objects)
     verify_stable(path, before)
     return payload_size
 
@@ -558,7 +570,8 @@ def _source_reuse_key(path, name, digest):
 def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None, *, additions=False,
                         checksums=None, forbidden_prefixes=()):
     fields = ('id', 'host', 'target', 'graph', 'packages', 'sets')
-    optional = [name for name in ('roots', 'exact_prefix', 'sysroot') if isinstance(spec, dict) and name in spec]
+    optional = [name for name in ('roots', 'exact_prefix', 'sysroot', 'abi_roots')
+                if isinstance(spec, dict) and name in spec]
     _object(spec, (*fields, *optional), 'package repository')
     if 'sysroot' in spec:
         _sysroot_input(spec)
@@ -568,6 +581,9 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
     probe = _artifact(spec, spec['id'], spec['id'] + '/probe', role + '-package')
     parse_release(json_bytes(dict(schema='emberbsd.release.v1', release_id='probe', created_at=1,
                                   sources=sources, artifacts=[probe])))
+    abi = _repository_abi(spec)
+    if abi:
+        forbidden_prefixes = (*forbidden_prefixes, *abi.roots.values())
     exact = None
     if 'exact_prefix' in spec:
         # Only a NetBSD host may publish non-relocatable ELF packages. Other
@@ -710,7 +726,7 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
         try:
             payload_size = inspect_package(path, spec['target'], require_native_relocation=role == 'host',
                                            forbidden_prefixes=forbidden_prefixes, exact_prefix=exact,
-                                           host=spec['host'], hooks=hooks, package=(pkgpath, name))
+                                           host=spec['host'], hooks=hooks, package=(pkgpath, name), abi=abi)
         except SDKError as exc:
             root = node['root'].removesuffix('@native')
             raise SDKError(f'{root} {name}: {exc}') from exc

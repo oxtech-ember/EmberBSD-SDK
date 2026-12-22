@@ -453,11 +453,12 @@ class BinaryReleaseTests(BinaryReleaseFixture):
         with self.assertRaisesRegex(SDKError, 'runtime file absent'):
             self.compose()
 
-    def test_base_requires_is_deferred(self):
+    def test_base_requires_needs_reference_roots_before_signing(self):
         repo = self.repository(app_options={'extra_build_info': 'REQUIRES=/lib/libc.so.12.224\n'})
         repo['sets'] = []
         repo['roots'] = ['net/app']
-        self.compose()
+        with self.assertRaisesRegex(SDKError, 'abi_roots'):
+            self.compose()
 
     def test_repeated_dependency_matches_are_cached_per_composition(self):
         from emberbsd_sdk import binary_release
