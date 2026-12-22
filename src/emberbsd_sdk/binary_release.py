@@ -69,6 +69,14 @@ _GUEST_FIRMWARE = {
         'share/qemu/u-boot.e500':
             (421720, 'f0250e391566bca7b5e643c43b761ab9629a0b82427792a772e80c8b97836425'),
     },
+    # The PowerVR driver loads these ELF32 MIPS images into the GPU.
+    # Take the sizes and SHA256 digests from the recipe distfiles.
+    ('sysutils/powervr-firmware', 'powervr-firmware-1.1.6976702'): {
+        'libdata/firmware/powervr/rogue_22.102.54.38_v1.fw':
+            (118784, 'b571cdd90312c20fe87f14aae43484f7279859921ae3abe58e935412040c7f98'),
+        'libdata/firmware/powervr/rogue_36.56.104.183_v1.fw':
+            (131072, '1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2'),
+    },
 }
 
 
