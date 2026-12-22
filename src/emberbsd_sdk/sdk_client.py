@@ -1075,6 +1075,17 @@ def install_selection(plan, config, installer, cache, store, *, accepted_release
     return reused
 
 
+def _install_config(config, target):
+    """Select the host tools and only the package destinations for this sysroot."""
+    if target is None:
+        return config
+    from .targets import target_definition
+    triplet = target_definition(target)['triplet']
+    return dict(config, repositories={
+        name: repo for name, repo in config['repositories'].items()
+        if repo.get('host') or repo['target']['triplet'] == triplet})
+
+
 def include_sysroot(plan, release, config, cache, target):
     if target is None:
         return plan
@@ -1354,6 +1365,8 @@ def execute(args, *, default_config=None):
             # channel pointer is read from the network when nothing changed.
             metadata = MetadataCache(cache.root / 'metadata')
             # A configured platform can have source recipes before its first publication.
+            if args.command in ('plan', 'install') and not updating:
+                config = _install_config(config, args.target)
             repositories = tuple(config['repositories'])
             for attempt in range(2):
                 with release_snapshot(crypto, store, trust, state, prefix=config.get('url_prefix', ''),

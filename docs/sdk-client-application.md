@@ -12,7 +12,11 @@ ember-sdk install --set sdk-c --target aarch64
 aarch64--netbsd-cc hello.c -o hello
 ```
 
-`--target` adds one signed `sysroot` artifact to the selection. It uses the
+`--target` adds one signed `sysroot` artifact to the selection.
+For `plan` and `install`, it also limits target packages to this architecture.
+Native tools stay in the shared host prefix. Without `--target`, package
+selection includes all configured target repositories.
+The client uses the
 matching target repository's configured `sysroot`, or `HOST_PREFIX/sysroots/TARGET`
 when only a native repository is configured. An explicit target repository selects
 its exact ABI and runtime. If the channel has several sysroots for the same target

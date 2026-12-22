@@ -71,6 +71,24 @@ class ClientTests(unittest.TestCase):
             dict(root='net/app@native', pkgname='app-1', artifact='app'),
             dict(root='devel/lib@native', pkgname='lib-1', artifact='lib')])]
 
+    def test_explicit_target_scopes_packages_and_keeps_host_tools(self):
+        from emberbsd_sdk.sdk_client import _install_config
+        for name, arch in [('arm', 'aarch64'), ('pc', 'x86_64')]:
+            target = dict(arch=arch, triplet=arch + '--netbsd', abi='netbsd-11', runtime='libc++')
+            self.cfg['repositories'][name] = dict(target=target, sysroot=str(self.root / name),
+                                                  prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb')
+            self.release['artifacts'].append(dict(self.release['artifacts'][1], id=name, host=None,
+                target=target, kind='target-package', path=name + '/zlib-1.tgz'))
+            self.catalogs.append(dict(repository=name, sets={}, packages=[
+                dict(root='devel/zlib', pkgname='zlib-1', artifact=name)]))
+        for target, expected in [('amd64', {'pc'}), ('aarch64', {'arm'}), (None, {'arm', 'pc'})]:
+            with self.subTest(target=target):
+                config = _install_config(self.cfg, target)
+                plan = installation_plan(self.release, self.catalogs, config, self.installer, self.cache,
+                                         sets=['task'], roots=['devel/zlib'])
+                self.assertEqual({p['repository'] for p in plan['packages']}, expected | {'native'})
+        self.assertEqual(set(self.cfg['repositories']), {'native', 'pc', 'arm'})
+
     def test_profile_node_uses_the_configured_target_directory(self):
         from emberbsd_sdk.sdk_client import run_profile_node
         config = dict(host_prefix=str(self.root / 'sdk'), source=dict(ports_root=str(self.root / 'ports')),
