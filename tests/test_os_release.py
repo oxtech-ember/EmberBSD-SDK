@@ -563,9 +563,12 @@ class BuilderReleaseTests(TemporaryCase):
             self.assertEqual(writes[1], ['passed'] * 3 + ['running'])
             self.assertEqual(writes[2], ['passed'] * 4)
             group.return_value.poll.return_value = 1
-            with self.assertRaisesRegex(SDKError, 'build command failed'):
+            with self.assertRaisesRegex(SDKError, r'build command failed \(exit status 1\): nbmake -C four cleandir; '):
                 builder.dispatch(['nbmake', '-C', 'four', 'cleandir'])
             self.assertEqual(writes[-1], ['passed'] * 4 + ['failed'])
+            group.return_value.poll.return_value = -9
+            with self.assertRaisesRegex(SDKError, r'build command failed \(signal 9\): '):
+                builder.dispatch(['nbmake', '-C', 'five', 'cleandir'])
 
     def test_refresh_wrapper_matches_each_canonical_release_operation_layout(self):
         from types import SimpleNamespace

@@ -2131,7 +2131,10 @@ class SysrootBuilder:
             if not cleaning or status != 0:
                 self.save_receipt()
             if status != 0:
-                raise SDKError(f'build command failed; inspect {os.path.join(self.paths["destination"], self.LOG)}')
+                # The failed command can keep its own log, so name it here.
+                reason = f'signal {-status}' if status < 0 else f'exit status {status}'
+                raise SDKError(f'build command failed ({reason}): {shlex.join(argv)}; '
+                               f'inspect {os.path.join(self.paths["destination"], self.LOG)}')
         except KeyboardInterrupt:
             for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
                 signal.signal(getattr(signal, name), signal.SIG_IGN)
