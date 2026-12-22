@@ -2,19 +2,12 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Bind exact compiler argument vectors for executable-only consumers."""
 
-import hashlib
-from importlib import resources
 import os
-from pathlib import Path
 import re
-import shlex
-import shutil
 import signal
-import subprocess
 import sys
-import tempfile
 
-from . import command_directory, elf, jsonio, link_slots, paths
+from . import elf, jsonio, link_slots, paths
 from .errors import SDKError
 
 COMPILER_BINDINGS_API = 3
@@ -88,6 +81,7 @@ def _operation_words(arguments, seen=()):
             budget['bytes'] += len(content_bytes)
             if budget['bytes'] > _RESPONSE_TOTAL_MAX_BYTES:
                 raise SDKError('compiler response files exceed aggregate inspection limit')
+            import shlex
             visit(shlex.split(content_bytes.decode('utf-8')), (*active, path))
 
     visit(arguments, seen)
@@ -127,6 +121,7 @@ def _cxx_abi_namespace(content):
 
 
 def _validate_cxx_abi_identity(runtime):
+    from pathlib import Path
     identity = runtime.get('abi_identity')
     if not isinstance(identity, dict) or set(identity) != {'namespace', 'linker_target'}:
         raise SDKError('invalid native C++ ABI identity')
@@ -223,6 +218,7 @@ def _native_cxx_options(runtime, arguments, *, context=None, legacy_abi=False):
     if 'abi_identity' in runtime:
         _validate_cxx_abi_identity(runtime)
     elif legacy_abi:
+        from pathlib import Path
         # Legacy native records were created for the platform __1 ABI.
         config = Path(runtime['include_dir']) / '__config_site'
         if config.is_file():
@@ -411,6 +407,13 @@ def bind_compilers(destination, *, commands, flags, python, aliases=None, link_f
     This publishes command routing, not tool qualification. Callers obtain the
     commands and Python from their selected native prefix before binding them.
     """
+    import hashlib
+    from importlib import resources
+    from pathlib import Path
+    import shutil
+    import tempfile
+    from . import command_directory
+
     if not isinstance(commands, dict) or not {'cc', 'cxx', 'cpp'} <= set(commands) <= _ROLES:
         raise SDKError('compiler binding requires selected C, C++ and preprocessor commands')
     if not isinstance(flags, dict) or set(flags) != _FLAGS:
@@ -506,7 +509,7 @@ def bind_compilers(destination, *, commands, flags, python, aliases=None, link_f
             modules[name] = resources.files(__package__).joinpath(name).read_bytes()
     content = {'commands.json':jsonio.json_bytes(record)}
     for role in sorted(commands):
-        content[role] = (f'#!{python} -I\nimport sys\nsys.dont_write_bytecode=True\n'
+        content[role] = (f'#!{python} -IS\nimport sys\nsys.dont_write_bytecode=True\n'
             f'sys.path.insert(0, {os.path.join(destination, _SNAPSHOT)!r})\n'
             'from emberbsd_sdk.compiler_bindings import execute\n'
             f'execute({os.path.join(destination, "commands.json")!r}, {role!r}, sys.argv[1:])\n').encode()
@@ -572,6 +575,7 @@ def bind_compilers(destination, *, commands, flags, python, aliases=None, link_f
 
 
 def _run(command):
+    import subprocess
     status = subprocess.run(command).returncode
     if status < 0:
         signal.signal(-status, signal.SIG_DFL)

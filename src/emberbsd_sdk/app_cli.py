@@ -2,7 +2,6 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Build an application with an installed SDK. Use deps for SDK tools and vendor for modules."""
 
-import argparse
 from contextlib import nullcontext
 import os
 from pathlib import Path
@@ -270,6 +269,7 @@ def _build(config, project, source, work, args, host, root, repos, descriptors):
 
 
 def _parser():
+    import argparse
     parser = argparse.ArgumentParser(prog='ember-sdk app', description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
     init = actions.add_parser('init', help='select an existing project or create an example')
@@ -299,7 +299,12 @@ def _parser():
 
 
 def main(config, argv):
-    args = _parser().parse_args(argv)
+    if len(argv) == 1 and argv[0] == 'build':
+        # The common invocation has no options or help text to parse.
+        from types import SimpleNamespace
+        args = SimpleNamespace(action='build', jobs=None, explain=False)
+    else:
+        args = _parser().parse_args(argv)
     source = Path.cwd()
     if args.action == 'init':
         return _init(source, args)

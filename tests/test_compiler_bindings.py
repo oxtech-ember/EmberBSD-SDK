@@ -36,6 +36,18 @@ class CompilerBindingTests(TemporaryCase):
         result = subprocess.run([tools[role], *arguments], cwd=self.root, capture_output=True, text=True)
         return result, json.loads(result.stdout)
 
+    def test_target_driver_starts_without_site_or_binding_generation_modules(self):
+        tools = compiler_bindings.bind_compilers(self.destination,
+            commands=self.commands, flags=self.flags, python=sys.executable)
+        command = Path(tools['cc'])
+        self.assertEqual(command.read_text().splitlines()[0], '#!' + sys.executable + ' -IS')
+        # Only the generator needs the directory publisher.
+        probe = ('import sys; sys.modules["emberbsd_sdk.command_directory"] = None; '
+                 'sys.argv = sys.argv[1:]; exec(open(sys.argv[0]).read())')
+        result = subprocess.run([sys.executable, '-IS', '-c', probe, command, '-c', 'source.c'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_binding_uses_host_python_modules_in_a_cross_build_environment(self):
         target_modules = self.root / 'target-python'
         target_modules.mkdir()

@@ -97,6 +97,15 @@ ember-sdk app test
 ember-sdk app release
 ```
 
+For repeated builds from an SDK checkout, let Python cache imported modules.
+
+```sh
+"$sdk/bin/python3.15" -IS "$checkout/scripts/packages.py" --config "$config" app build
+```
+
+Add `-B` to suppress cache writes. Both modes check tools and package inputs before they run Ninja.
+A local sysroot reuses its compiler commands until the inputs or the SDK driver revision change.
+
 Builds use local inputs and the [shared CPU budget](build-profile.md#build-the-profile).
 Use `--jobs` to limit a command. Keep dependency downloads out of project configuration.
 Tests and releases include test programs. Release uses a separate output directory.

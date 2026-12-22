@@ -2,7 +2,6 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Route local application commands before importing network and release modules."""
 
-import argparse
 from pathlib import Path
 import re
 import subprocess
@@ -74,9 +73,19 @@ def app_command(argv=None, *, default_config=None):
             return 0
         if len(argv) == offset + 3 and argv[-1] in ('--help', '-h'):
             app_cli._parser().parse_args(argv[offset+1:])
-        select = argparse.ArgumentParser(prog='ember-sdk')
-        select.add_argument('--config', type=Path, required=default_config is None)
-        cfg = select.parse_args(argv[:offset]).config
+        # The dispatcher already located the sole global option. Leave
+        # missing or malformed values to the CLI parser for diagnostics.
+        if offset == 2 and argv[1] and not argv[1].startswith('-'):
+            cfg = Path(argv[1])
+        elif offset == 1:
+            cfg = Path(argv[0].partition('=')[2])
+        elif offset == 0 and default_config is not None:
+            cfg = None
+        else:
+            import argparse
+            select = argparse.ArgumentParser(prog='ember-sdk')
+            select.add_argument('--config', type=Path, required=default_config is None)
+            cfg = select.parse_args(argv[:offset]).config
         try:
             return app_cli.main(load_config(cfg) if cfg else validate_config(default_config), argv[offset+1:])
         except subprocess.CalledProcessError as exc:
@@ -87,6 +96,7 @@ def app_command(argv=None, *, default_config=None):
 
 
 def _client_parser(*, require_config):
+    import argparse
     groups = {
         'Packages': ('catalog', 'list', 'show', 'plan', 'install', 'installed', 'update',
                      'auto-update', 'cache-clean'),

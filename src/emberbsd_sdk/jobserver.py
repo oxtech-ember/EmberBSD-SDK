@@ -22,8 +22,6 @@ import re
 import select
 import signal
 import stat
-import tempfile
-import threading
 
 from .errors import SDKError
 
@@ -118,6 +116,7 @@ def _limited_pool(path, parent, limit, *, implicit=0):
             return descriptor
 
         upstream, local = channel(parent), channel(path)
+        import threading
         stop = threading.Event()
         borrowed = bytearray()
 
@@ -183,6 +182,7 @@ def budget(path, jobs, makeflags):
             jobs = 1
         if any(character.isspace() for character in str(path)):
             # GNU make and Ninja delimit the authentication word with whitespace.
+            import tempfile
             directory = stack.enter_context(tempfile.TemporaryDirectory(dir='/tmp', prefix='emberbsd-jobserver-'))
             path = Path(directory, 'fifo')
         if inherited:

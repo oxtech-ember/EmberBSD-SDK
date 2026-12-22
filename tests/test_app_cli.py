@@ -65,6 +65,23 @@ class Applications(TemporaryCase):
             with self.assertRaises((SDKError, ValueError)):
                 app_cli._project(value)
 
+    def test_plain_build_keeps_parser_defaults_and_input_checks(self):
+        from emberbsd_sdk import client_entry
+        self.invoke('init', '--target', 'aarch64', '--name', 'demo')
+        defaults = vars(app_cli._parser().parse_args(['build']))
+        with (patch.object(app_cli, '_parser', side_effect=AssertionError),
+              patch.object(client_entry, 'load_config', return_value=self.config) as load,
+              patch.object(app_cli, '_build', wraps=app_cli._build) as build,
+              patch.object(app_cli, '_run', side_effect=self.command_stub)):
+            for flags in (['--config', 'local.json'], ['--config=local.json']):
+                self.assertEqual(client_entry.main([*flags, 'app', 'build']), 0)
+                load.assert_called_with(Path('local.json'))
+                self.assertEqual(vars(build.call_args.args[4]), defaults)
+            (self.host / 'bin/clang').unlink()
+            with self.assertRaisesRegex(SDKError, 'missing SDK tool clang'):
+                self.invoke('build')
+        self.assertEqual([Path(c[0]).name for c in self.commands], ['cmake', 'ninja', 'ninja'])
+
     def test_local_build_and_separate_checks(self):
         self.invoke('init', '--target', 'aarch64', '--name', 'demo')
         with patch.object(app_cli, '_run', side_effect=self.command_stub), \
@@ -144,6 +161,10 @@ class Applications(TemporaryCase):
         with patch.object(Path, 'mkdir', side_effect=AssertionError), \
                 patch('emberbsd_sdk.workspace.writable_directory', side_effect=AssertionError):
             self.assertEqual(app_cmake.binding(*args, local_state=self.source), destination)
+        with patch.object(app_cmake, 'LOCAL_DRIVER_REVISION', app_cmake.LOCAL_DRIVER_REVISION + 1), \
+                patch('emberbsd_sdk.application_toolchain.load_clang_runtime'), \
+                patch('emberbsd_sdk.sysroot_package.prepare_compiler_binding'):
+            self.assertNotEqual(app_cmake.binding(*args), destination)
         (self.target / INCOMPLETE).touch()
         with self.assertRaisesRegex(SDKError, 'incomplete'):
             app_cmake.binding(*args, local_state=self.source)

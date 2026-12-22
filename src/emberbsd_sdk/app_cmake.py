@@ -5,10 +5,13 @@
 import hashlib
 import os
 from pathlib import Path
-import shlex
 
 from . import jsonio, paths
 from .errors import SDKError
+
+
+# Increase this revision when a generated driver must replace a local snapshot.
+LOCAL_DRIVER_REVISION = 2
 
 
 def stamp(path):
@@ -35,7 +38,7 @@ def binding(config, target, definition, root, *, local_state=None):
     files.extend(root / name for name in (BUILD, IMPORT, ARTIFACT))
     identity = [(str(path), stamp(path)) for path in files]
     identity.append((str(incomplete), None))
-    key = hashlib.sha256(jsonio.json_bytes([target, identity])).hexdigest()
+    key = hashlib.sha256(jsonio.json_bytes([LOCAL_DRIVER_REVISION, target, identity])).hexdigest()
     parent = Path(config['state_dir']) / 'app-toolchains'
     destination = parent / key
     if (destination / 'commands.json').is_file():
@@ -81,6 +84,7 @@ def _checked_drivers(host, root, commands, definition):
 
 def toolchain(host, root, commands, definition):
     """Only plain object compilation bypasses the operation-aware driver."""
+    import shlex
     values = {
         'SYSTEM_NAME': 'NetBSD', 'SYSTEM_PROCESSOR': definition['arch'],
         'FIND_ROOT_PATH': root, 'FIND_ROOT_PATH_MODE_PROGRAM': 'NEVER',

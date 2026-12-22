@@ -15,7 +15,6 @@ from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
-import secrets
 
 from .errors import SDKError
 
@@ -79,7 +78,7 @@ def _register(database):
         return _readonly_reader(writer)
     readers.mkdir(parents=True, exist_ok=True)
     while True:
-        name = readers / f'{os.getpid()}-{secrets.token_hex(8)}'
+        name = readers / f'{os.getpid()}-{os.urandom(8).hex()}'
         descriptor = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o644)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         lock = _open_writer(writer)

@@ -7,7 +7,6 @@ import math
 import os
 import re
 import stat
-import secrets
 from .errors import SDKError
 from .paths import canonical_existing, entry, open_regular, path_string, verify_stable
 
@@ -99,6 +98,7 @@ def json_bytes(value):
 
 def write_json(path, value, exclusive=True, mode=0o644):
     """Create a durable file, or atomically replace a regular file with a new inode."""
+    import secrets
     data = json_bytes(value)
     path = path_string(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
