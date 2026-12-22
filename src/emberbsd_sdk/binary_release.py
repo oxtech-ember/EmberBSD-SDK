@@ -29,7 +29,7 @@ from .package_selection import _package_sets, _parse_root, _read_roots
 from .package_withdrawals import parse_withdrawals
 from .paths import open_regular, regular_file, verify_stable
 from .publication import publish_directory_noreplace
-from .release_catalog import (_object, _pattern, _SLUG, file_reference, local_artifact,
+from .release_catalog import (_object, _pattern, _SHA256, _SLUG, file_reference, local_artifact,
                               parse_release)
 from .release_cli import seal_release
 from .release_signing import read_bytes, write_new
@@ -558,8 +558,10 @@ def _source_reuse_key(path, name, digest):
 def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None, *, additions=False,
                         checksums=None, forbidden_prefixes=()):
     fields = ('id', 'host', 'target', 'graph', 'packages', 'sets')
-    optional = [name for name in ('roots', 'exact_prefix') if isinstance(spec, dict) and name in spec]
+    optional = [name for name in ('roots', 'exact_prefix', 'sysroot') if isinstance(spec, dict) and name in spec]
     _object(spec, (*fields, *optional), 'package repository')
+    if 'sysroot' in spec:
+        _sysroot_input(spec)
     _pattern(spec['id'], _SLUG, 'repository id')
     # Reuse the release contract for platform shape and role checks.
     role = 'host' if spec['host'] is not None else 'target'
@@ -856,6 +858,80 @@ def _reject_withdrawn_bytes(path, identity, withdrawn):
         raise SDKError(f'withdrawn package bytes cannot be republished: {identity}')
 
 
+def _sysroot_input(repo):
+    if repo.get('host') is not None or not repo.get('target'):
+        raise SDKError('only a target repository can replace a sysroot')
+    value = repo['sysroot']
+    _object(value, ('directory', 'manifest_sha256'), 'sysroot transfer')
+    _pattern(value['manifest_sha256'], _SHA256, 'sysroot manifest SHA256')
+    if not isinstance(value['directory'], str) or not Path(value['directory']).is_absolute():
+        raise SDKError('sysroot transfer requires an absolute directory')
+    return value['directory']
+
+
+def _stage_sysroot(repo, artifacts, scratch, signed_paths, sources, entries):
+    """Check the final transfer and the signed runtime with the client overlay rules."""
+    # Package installation also uses the archive reader in this module.
+    from . import package_runtime, sysroot_package, sysroot_transfer
+    from .targets import TARGETS
+
+    directory = _sysroot_input(repo)
+    pin = repo['sysroot']['manifest_sha256']
+    platform = repo['target']
+    matches = [item for item in artifacts.values()
+               if item['kind'] == 'sysroot' and item['target'] == platform]
+    if len(matches) != 1 or matches[0]['depends']:
+        raise SDKError('expected one self-contained current sysroot for ' + repo['id'])
+    old = matches[0]
+    target = next((name for name, definition in TARGETS.items()
+                   if all(platform[key] == definition[key] for key in ('arch', 'triplet'))), None)
+    if target is None or platform['runtime'] != 'libc++':
+        raise SDKError('expected a supported libc++ sysroot target')
+    required = {'lang/' + component + suffix for component in ('libcxx', 'libcxxabi', 'libunwind')
+                for suffix in ('', '-devel')}
+    archives = dict(signed_paths)
+    # A package can keep its signed bytes when only the OS changes. Require
+    # the exact current archive for the comparison, without signing it again.
+    reused = {item['node']['root']: (repo['packages'][key], item['release_artifact'])
+              for key, item in entries.items() if item.get('reused') and key in repo['packages']
+              and item['node']['root'] in required | {'lang/compiler-rt'}}
+    missing = required - archives.keys() - reused.keys()
+    if missing:
+        raise SDKError('missing matching sysroot runtime packages: ' + ', '.join(sorted(missing)))
+    relative = f'sysroots/{target}/emberbsd-sysroot-{target}-{pin}.tar'
+    path = scratch / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    packed = sysroot_package.package(directory, path, target=target, manifest_sha256=pin)
+    size = packed['unpacked_size']
+    with sysroot_package.open_bundle(path, target=target, max_bytes=size) as (bundle, digest, manifest):
+        if digest != pin or manifest['version'] != 2 or manifest['unpacked_bytes'] != size:
+            raise SDKError('packed sysroot differs from the selected LLVM transfer')
+        if any(manifest['provenance']['sources'][k] != sources[k] for k in ('os', 'ports')):
+            raise SDKError('sysroot OS or Ports revision differs from release sources')
+        version = manifest['runtime']['manifest']['llvm_version']
+        with tempfile.TemporaryDirectory(dir=scratch) as work:
+            for root, (source, artifact) in reused.items():
+                copy = Path(work) / Path(artifact['path']).name
+                regular_file(source)
+                shutil.copyfile(source, copy)
+                if file_reference(copy) != {k: artifact[k] for k in ('size', 'sha256')}:
+                    raise SDKError('runtime package differs from signed current: ' + root)
+                archives[root] = copy
+            tree = Path(work) / 'tree'
+            sysroot_transfer.import_sysroot(bundle, tree, target=target, manifest_sha256=pin, max_bytes=size)
+            config = dict(target=platform, sysroot=str(tree), prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb')
+            overlay = package_runtime.selected(config, staged=(tree, manifest))
+            for root in sorted(required | (archives.keys() & {'lang/compiler-rt'})):
+                name = Path(archives[root]).stem
+                expected = root.split('/')[1] + '-' + version
+                if not re.fullmatch(re.escape(expected) + r'(?:nb[0-9]+)?', name):
+                    raise SDKError('expected matching sysroot package ' + expected)
+                overlay.recheck(dict(pkgname=name, action='install'), archives[root])
+                if root in required and not overlay.written[name]:
+                    raise SDKError(name + ': package supplies no sysroot runtime files')
+    artifacts[old['id']] = _artifact(repo, old['id'], relative, 'sysroot', size=size, licenses=old['licenses'])
+
+
 def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
             additions=False, statistics=None, checksums=None, forbidden_prefixes=()):
     """Sign selected packages, generate pkg_summary, then seal their release."""
@@ -882,7 +958,7 @@ def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
     if len(names) != len(set(names)):
         raise SDKError('duplicate repository identity')
     if additions and previous and all(
-            all(item.get('reused') for item in entries.values()) and
+            'sysroot' not in repo and all(item.get('reused') for item in entries.values()) and
             all(repositories[repo['id']]['catalog']['sets'].get(name) == roots for name, roots in sets.items())
             for repo, sets, entries in prepared):
         if statistics is not None:
@@ -965,6 +1041,8 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
                     break
                 affected.update(extra)
             _check_runtime(crypto, checks, 'host' if repo['host'] else 'target', changed, affected)
+            if 'sysroot' in repo:
+                _stage_sysroot(repo, artifacts, scratch, signed_paths, spec['sources'], entries)
             summary = _summary_bytes(records[root] for root in sorted(records))
             (directory / 'pkg_summary.gz').write_bytes(gzip.compress(summary, mtime=0))
             summary_id = repo['id'] + '-summary'

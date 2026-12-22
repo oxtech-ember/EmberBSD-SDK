@@ -14,7 +14,7 @@ import time
 
 from .binary_catalog import load_release_catalogs, node_root, parse_catalog, runtime_projection
 from .binary_release import (compose, inspect_package, load_catalogs, _crypto_host_prefix,
-                             _publication_prefixes,
+                             _publication_prefixes, _sysroot_input,
                              _matches, _newer_than, _statistics)
 from .errors import SDKError
 from .jsonio import json_bytes, read_json, write_json
@@ -287,7 +287,10 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
         # Check before any cleanup, including aliases through symlink parents.
         inputs = [ports_root]
         for repo in spec['repositories']:
-            for value in [repo['graph'], *repo['packages'].values()]:
+            paths = [repo['graph'], *repo['packages'].values()]
+            if 'sysroot' in repo:
+                paths.append(_sysroot_input(repo))
+            for value in paths:
                 if any(Path(value).resolve().is_relative_to(path.resolve()) for path in (snapshot, output)):
                     raise SDKError('publication inputs must not be inside operation outputs')
                 inputs.append(value)
@@ -415,6 +418,8 @@ def follow_completions(crypto, store, public, spec, ports_root, workdir, identit
     """Yield release results while this Ports build owns its build.lock."""
     if interval < 1 or len(spec['repositories']) != 1:
         raise SDKError('follow requires a positive interval and one producer repository')
+    if 'sysroot' in spec['repositories'][0]:
+        raise SDKError('publish the sysroot and its runtime packages in one completed batch')
     if receipt is None:
         receipt = 'packaged' if spec['repositories'][0]['host'] is None else 'done'
     workdir, state = Path(workdir).absolute(), Path(state)

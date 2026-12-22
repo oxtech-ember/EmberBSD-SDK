@@ -66,6 +66,33 @@ its own role: `@native` for host tools, unsuffixed roots for targets. Unknown
 sets and missing or ambiguous roots fail. Unselected archive-map entries are
 not read or copied.
 
+### Publish an LLVM sysroot and its packages together
+
+For each target, export the completed [sysroot transfer](sysroot-transfer.md).
+Build the runtime packages from that same sysroot. Add the transfer to the
+target repository in the package build file:
+
+```json
+"sysroot": {
+  "directory": "/work/transfers/amd64",
+  "manifest_sha256": "<SHA-256 from export-sysroot.py>"
+}
+```
+
+Include archives for `lang/libunwind`, `lang/libcxxabi`, `lang/libcxx`
+and their three `-devel` roots. For an unchanged package, pass the exact
+signed archive from the current release. The publisher verifies its size
+and digest and reuses it without signing or uploading it again.
+Select the same OS and Ports commits as the
+transfer. Put all affected repositories in one [publication](s3-publish.md)
+with one expected current pointer. Use a completed batch without `--follow`.
+
+Composition replaces only the existing sysroot for the exact target ABI.
+It checks the packed transfer and compares the signed packages with its
+runtime using the client installation rules. A missing package, a different
+LLVM version or a conflicting file stops the release before publication.
+To install the result, test a fresh prefix and an update for each target.
+
 <a id="exact-prefix-host-packages"></a>
 ### Exact-prefix host packages
 
