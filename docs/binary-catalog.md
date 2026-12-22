@@ -322,9 +322,10 @@ lookups do not scan previous builds. A missing or stale record supplies no
 key. Composition reports coverage for new unsigned target packages, counts
 signed inputs separately and names up to three missing keys by package.
 Keep both record directories next to `All` when staging a build for publication.
-Only the publisher can add a key to the signed summary. A retained
-package keeps the original record. Catalog selection and the summary must
-agree. A withdrawn package cannot supply its retained artifact through this
+The [additions publisher](s3-publish-additions.md#publish-target-packages-with-reuse-keys)
+requires a verified key for each new unsigned target package. It can add a
+missing key after it compares a rebuild with the authenticated current archive.
+A retained package keeps any existing key. Catalog selection and the summary must agree. A withdrawn package cannot supply its retained artifact through this
 mechanism.
 
 The SDK accepts existing indexes without keys for normal installation. The

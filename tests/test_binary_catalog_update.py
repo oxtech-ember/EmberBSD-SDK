@@ -275,6 +275,7 @@ class BinaryCatalogUpdateTests(BinaryReleaseFixture):
             dependencies=[dict(id='target:net/app', kind='runtime')]))
         self.graph_path.write_bytes(json_bytes(value))
         self.spec['repositories'][0]['packages']['target:net/app'] = str(self.work / 'app-1.0-NetBSD-aarch64/app-1.0.tgz')
+        self.record_reuse(self.spec['repositories'][0]['packages']['target:net/new'], '1' * 64)
         compose(self.crypto, self.spec, self.ports, self.work / 'addition-pruned',
                 self.leaf, self.ca.certificate, current=current, additions=True)
 

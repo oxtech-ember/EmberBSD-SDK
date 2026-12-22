@@ -743,6 +743,8 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
                    f"{signed_inputs} signed inputs")
         if missing:
             message += '. Check reuse-by-name and reuse-keys for ' + ', '.join(missing)
+        if additions and missing:
+            raise SDKError(message + '. Use cross-bulk.sh build and keep both indexes next to All')
         print(message, file=sys.stderr)
     # Reused archives keep their authenticated runtime edges. A current source
     # profile cannot redefine the dependencies of an unchanged binary. compose
@@ -933,7 +935,7 @@ def _stage_sysroot(repo, artifacts, scratch, signed_paths, sources, entries):
 
 
 def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
-            additions=False, statistics=None, checksums=None, forbidden_prefixes=()):
+            additions=False, statistics=None, checksums=None, forbidden_prefixes=(), restore_key=None):
     """Sign selected packages, generate pkg_summary, then seal their release."""
     _object(spec, ('schema', 'release_id', 'created_at', 'sources', 'repositories'), 'package build')
     if spec['schema'] != 'emberbsd.package-build.v1' or not isinstance(spec['repositories'], list):
@@ -957,7 +959,22 @@ def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
     names = [repo['id'] for repo, _, _ in prepared]
     if len(names) != len(set(names)):
         raise SDKError('duplicate repository identity')
-    if additions and previous and all(
+    restored = 0
+    if additions and restore_key:
+        for repo, _, entries in prepared:
+            if repo['host']:
+                continue
+            for node_id, item in entries.items():
+                if not item.get('reused') or node_id not in repo['packages']:
+                    continue
+                path = Path(repo['packages'][node_id]).absolute()
+                key = restore_key(item, path, (checksums or {}).get(str(path)))
+                if key:
+                    item['reuse_key'] = key
+                    restored += 1
+    if restored:
+        print(f'Restored Ports reuse keys for {restored} current packages', file=sys.stderr)
+    if additions and previous and not restored and all(
             'sysroot' not in repo and all(item.get('reused') for item in entries.values()) and
             all(repositories[repo['id']]['catalog']['sets'].get(name) == roots for name, roots in sets.items())
             for repo, sets, entries in prepared):
@@ -998,6 +1015,9 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
             exact = repo.get('exact_prefix')
             for item in entries.values():
                 if item.get('reused'):
+                    if item.get('reuse_key'):
+                        root = item['node']['root']
+                        records[root] = {**records[root], REUSE_FIELD: [item['reuse_key']]}
                     continue
                 name = item['name'] + '.tgz'
                 destination = directory / name
@@ -1081,7 +1101,7 @@ def _statistics(previous, release):
                 built=0)
 
 
-def load_catalogs(crypto, envelope, directory, trust, repositories):
+def load_catalogs(crypto, envelope, directory, trust, repositories, *, reuse_index=None):
     """Authenticate the release and load its selected catalog metadata."""
     release = parse_release(crypto.verify_cms(read_bytes(envelope), trust))
-    return release, load_release_catalogs(release, directory, repositories)
+    return release, load_release_catalogs(release, directory, repositories, reuse_index=reuse_index)

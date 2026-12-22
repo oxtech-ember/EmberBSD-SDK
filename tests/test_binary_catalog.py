@@ -185,6 +185,17 @@ class BinaryReleaseFixture(unittest.TestCase):
         self.crypto.run_package('pkg_create', [*args, output])
         return str(output)
 
+    def record_reuse(self, path, key):
+        path = Path(path)
+        store = path.parent.parent / 'reuse-keys'
+        store.mkdir(exist_ok=True)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        name = path.name.removesuffix('.tgz')
+        (store / key).write_text(f'{name} {digest}\n')
+        reverse = store.parent / 'reuse-by-name'
+        reverse.mkdir(exist_ok=True)
+        (reverse / name).write_text(f'{key} {digest}\n')
+
     def repository(self, name='arm64', *, arch='aarch64', app_options=None, lib_options=None, other_options=None):
         repo = dict(id=name, host=None, target=dict(arch=arch, triplet=arch + '--netbsd',
                     abi='netbsd-11', runtime='libc++'), graph=str(self.graph_path),

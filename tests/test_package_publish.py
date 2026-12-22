@@ -259,6 +259,7 @@ class PackagePublishTests(BinaryReleaseFixture):
             dependencies=[dict(id='target:devel/lib', kind='runtime')]))
         self.graph_path.write_bytes(json_bytes(value))
         archive = self.package(root, depends=('lib>=1',), payload=payload)
+        self.record_reuse(archive, 'a' * 64)
         repo['sets'] = []
         repo['roots'] = [root]
         repo['packages'] = {'target:' + root: archive}
@@ -268,6 +269,60 @@ class PackagePublishTests(BinaryReleaseFixture):
     def update(self, workdir, **kwargs):
         return update_packages(self.crypto, self.store, self.public, self.spec,
             self.ports, workdir, self.leaf, self.ca.certificate, **kwargs)
+
+    def test_missing_or_stale_key_blocks_new_unsigned_target(self):
+        _, archive, workdir = self.prepare_addition()
+        reverse = archive.parent.parent / 'reuse-by-name' / archive.stem
+        pointer = self.server.objects['/bucket/current.p7m']
+        reverse.unlink()
+        for attempt in ('missing', 'stale'):
+            if attempt == 'stale':
+                reverse.write_text('a' * 64 + ' ' + '0' * 64)
+            with self.subTest(attempt=attempt), self.assertRaisesRegex(SDKError, 'cross-bulk.sh build'):
+                self.update(workdir / attempt)
+            self.assertEqual(pointer, self.server.objects['/bucket/current.p7m'])
+
+    def test_restore_current_key_without_replacing_package(self):
+        repo = self.publish_baseline()
+        pkg = repo['packages']['target:net/app']
+        repo.update(sets=[], roots=['net/app'], packages={'target:net/app': pkg})
+        self.spec.update(release_id='repair', created_at=2)
+        self.record_reuse(pkg, 'd' * 64)
+        state = self.work / 'state'
+        state.mkdir()
+        (state / 'packages').write_text('net/app app-1.0\n')
+        sha = hashlib.sha256(Path(pkg).read_bytes()).hexdigest()
+        (state / 'done').write_text('net/app app-1.0 ' + sha + '\n')
+
+        def ready(directory):
+            return publication_candidates(self.crypto, self.spec, state, Path(pkg).parent,
+                                          directory, self.ca.certificate, ready=True)['ready']
+
+        self.assertEqual(ready(self.work / 'baseline'), ['net/app'])
+        work = self.work / 'repair'
+        with patch.object(self.crypto, 'sign_package', side_effect=AssertionError):
+            result = self.update(work)
+        self.assertEqual(result['statistics']['uploaded_packages'], 0)
+        self.assertEqual(result['channel']['release']['id'], 'repair')
+        release, _ = load_catalogs(self.crypto, work / 'release/release.p7m',
+                                   work / 'release', self.ca.certificate, ['arm64'])
+        index = release_delivery._reuse_index(release, work / 'release')
+        self.assertEqual(index['d' * 64]['pkgname'], 'app-1.0')
+        self.assertEqual(ready(work / 'release'), [])
+        self.spec.update(release_id='unchanged', created_at=3)
+        with patch.object(self.crypto, 'sign_cms', side_effect=AssertionError):
+            self.assertEqual(self.update(self.work / 'again')['channel'], result['channel'])
+
+    def test_changed_payload_cannot_claim_current_key(self):
+        repo = self.publish_baseline()
+        pkg = self.package('net/app', depends=('lib>=1',), payload=b'changed')
+        repo.update(sets=[], roots=['net/app'], packages={'target:net/app': pkg})
+        self.spec.update(release_id='wrong', created_at=2)
+        self.record_reuse(pkg, 'e' * 64)
+        pointer = self.server.objects['/bucket/current.p7m']
+        with self.assertRaisesRegex(SDKError, 'differs from current'):
+            self.update(self.work / 'wrong')
+        self.assertEqual(pointer, self.server.objects['/bucket/current.p7m'])
 
     def test_explicit_parent_mismatch_preserves_current(self):
         _, _, workdir = self.prepare_addition()
@@ -494,6 +549,28 @@ class PackagePublishTests(BinaryReleaseFixture):
             shutil.rmtree(private)
             clock.sleep.side_effect = None
             self.assertEqual([event['roots'] for event in events], [[]])
+
+    def test_follow_waits_for_key_after_early_archive_receipt(self):
+        _, archive, work = self.prepare_addition()
+        state = self.work / 'early-state'
+        lock = state / 'build.lock'
+        lock.mkdir(parents=True)
+        (state / 'packages').write_text('net/new new-1.0\n')
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (state / 'packaged').write_text(f'net/new new-1.0 {sha}\n')
+        reverse = archive.parent.parent / 'reuse-by-name' / archive.stem
+        reverse.unlink()
+        events = follow_completions(self.crypto, self.store, self.public, self.spec,
+            self.ports, work, self.leaf, self.ca.certificate, state, archive.parent, interval=1)
+        with patch('emberbsd_sdk.package_publish.time.sleep') as sleep:
+            waiting = next(events)
+            self.assertEqual(waiting['pending_keys'], ['net/new'])
+            self.assertEqual(waiting['roots'], [])
+            self.record_reuse(archive, 'a' * 64)
+            sleep.side_effect = [None, AssertionError('missed producer record')]
+            self.assertEqual(next(events)['roots'], ['net/new'])
+            lock.rmdir()
+            self.assertEqual(list(events), [])
 
     def test_follow_rescans_receipts_after_a_batch_finishes(self):
         _, archive, workdir = self.prepare_addition()
@@ -733,6 +810,7 @@ class PackagePublishTests(BinaryReleaseFixture):
             dependencies=[dict(id='target:devel/lib', kind='runtime')]))
         self.graph_path.write_bytes(json_bytes(value))
         second_archive = Path(self.package(root, depends=('lib>=1',)))
+        self.record_reuse(second_archive, 'b' * 64)
         repo['roots'] = [root]
         repo['packages'] = {'target:' + root: str(second_archive)}
         self.spec.update(release_id='second-update', created_at=3)
@@ -758,6 +836,7 @@ class PackagePublishTests(BinaryReleaseFixture):
         repo['sets'] = []
         repo['roots'] = ['net/app']
         repo['packages'] = {'target:net/app': str(renamed_archive)}
+        self.record_reuse(renamed_archive, 'c' * 64)
         self.spec.update(release_id='renamed-package', created_at=2)
         result = self.update(self.work / 'rename-work')
 

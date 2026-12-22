@@ -3,7 +3,7 @@
 """Explicit maintainer publication using existing Ports and release mechanisms."""
 
 from copy import deepcopy
-from functools import cache
+from functools import cache, partial
 from graphlib import TopologicalSorter
 import hashlib
 from pathlib import Path
@@ -15,10 +15,11 @@ import time
 from .binary_catalog import load_release_catalogs, node_root, parse_catalog, runtime_projection
 from .binary_release import (compose, inspect_package, load_catalogs, _crypto_host_prefix,
                              _publication_prefixes, _sysroot_input,
-                             _matches, _newer_than, _statistics)
+                             _matches, _newer_than, _source_reuse_key, _statistics)
 from .errors import SDKError
 from .jsonio import json_bytes, read_json, write_json
 from .package_cache import directory_lock
+from .package_reuse import restore_key
 from .package_selection import _parse_root
 from .package_withdrawals import parse_withdrawals
 from .paths import entry, open_regular, real_directory, stable_identity
@@ -203,17 +204,21 @@ def packages_from_state(spec, state, packages, *, selected_roots=(), allow_empty
     return spec, checksums
 
 
-def publication_candidates(crypto, spec, state, packages, current, trust, *, ready=False, held=(), receipt='done'):
+def publication_candidates(crypto, spec, state, packages, current, trust, *, ready=False, held=(), receipt='done',
+                           live=False):
     """Compare completed receipts with an authenticated catalog without opening archives."""
     graph = read_json(spec['repositories'][0]['graph']) if ready and len(spec['repositories']) == 1 else None
-    spec, _ = packages_from_state(spec, state, packages, allow_empty=True, graph=graph, receipt=receipt)
+    spec, checksums = packages_from_state(spec, state, packages, allow_empty=True, graph=graph, receipt=receipt)
     repo = spec['repositories'][0]
-    release, (catalog,) = load_catalogs(crypto, current / 'release.p7m', current, trust, [repo['id']])
+    index = {}
+    release, (catalog,) = load_catalogs(crypto, current / 'release.p7m', current, trust, [repo['id']],
+                                       reuse_index=index if ready else None)
     summary = next(item for item in release['artifacts'] if item['id'] == catalog['summary'])
     if (repo['host'], repo['target']) != (summary['host'], summary['target']):
         raise SDKError('current repository platform differs from producer: ' + repo['id'])
     published = {entry['root']: entry['pkgname'] for entry in catalog['packages']}
-    missing, changed = [], []
+    keyed = {package['root'] for package in index.values()}
+    missing, changed, repairs, pending = [], [], [], []
     for identity, path in sorted(repo['packages'].items()):
         root = node_root(identity)
         name = Path(path).name.removesuffix('.tgz')
@@ -221,12 +226,26 @@ def publication_candidates(crypto, spec, state, packages, current, trust, *, rea
             missing.append(root)
         elif published[root] != name:
             changed.append(dict(root=root, current=published[root], built=name))
+        # A packaged row can precede the producer records while pkg_add waits.
+        # Use only the receipt here. Composition verifies the actual bytes.
+        current_name = published.get(root) == name
+        if not ready or not repo['target'] or (current_name and root in keyed):
+            continue
+        if current_name or live:
+            key = _source_reuse_key(Path(path), name, checksums[path])
+            if key and current_name:
+                repairs.append(root)
+            elif live and not key:
+                pending.append(root)
     result = dict(release_id=release['release_id'], missing=missing, changed=changed)
     if ready:
         excluded = {_parse_root(root, 'held publication root') for root in held}
+        if pending:
+            excluded.update(pending)
+            result['pending_keys'] = pending
         updates = (item['root'] for item in changed
                    if not _newer_than(crypto, item['current'], item['built'].rsplit('-', 1)[1]))
-        changed_roots = set(missing).union(updates) - excluded
+        changed_roots = set(missing).union(updates, repairs) - excluded
         names = {identity: Path(path).name.removesuffix('.tgz') for identity, path in repo['packages'].items()
                  if node_root(identity) in changed_roots}
         role = 'host' if repo['host'] is not None else 'target'
@@ -340,6 +359,7 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
             statistics = {}
             release = compose(crypto, spec, ports_root, output, identity, trust, current=snapshot,
                               additions=True, statistics=statistics, checksums=checksums,
+                              restore_key=partial(restore_key, public, prefix),
                               forbidden_prefixes=effective_prefixes)
             if not (output / 'release.p7m').is_file():
                 result = dict(channel=channel, statistics=statistics)
@@ -369,7 +389,7 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
 
 
 def _completed_batch(crypto, store, public, spec, ports_root, workdir, identity, trust,
-                     state, packages, held, prefix, ttl, forbidden_prefixes, interval, metadata_cache, receipt):
+                     state, packages, held, prefix, ttl, forbidden_prefixes, interval, metadata_cache, live, receipt):
     """Select against signed current and retry a displaced selection from a new parent."""
     key = _key(prefix, 'current.p7m')
     for attempt in range(3):
@@ -377,10 +397,13 @@ def _completed_batch(crypto, store, public, spec, ports_root, workdir, identity,
                               repositories=[spec['repositories'][0]['id']], cache=metadata_cache) as (_, snapshot):
             parent = hashlib.sha256(read_bytes(snapshot / 'current.p7m')).hexdigest()
             selection = publication_candidates(crypto, spec, state, packages, snapshot, trust,
-                                               ready=True, held=held, receipt=receipt)
+                                               ready=True, held=held, receipt=receipt, live=live)
         roots = selection['ready']
+        event = dict(parent=parent, roots=roots, waiting=selection['waiting'])
+        if selection.get('pending_keys'):
+            event['pending_keys'] = selection['pending_keys']
         if not roots:
-            return dict(parent=parent, roots=[], waiting=selection['waiting'])
+            return event
         batch, checksums = packages_from_state(spec, state, packages, selected_roots=roots, receipt=receipt)
         fingerprint = hashlib.sha256(json_bytes([parent, spec, checksums])).hexdigest()
         batch['release_id'] = spec['release_id'] + '-' + fingerprint[:20]
@@ -394,8 +417,7 @@ def _completed_batch(crypto, store, public, spec, ports_root, workdir, identity,
             if attempt == 2 or hashlib.sha256(current).hexdigest() == parent:
                 raise
             continue
-        return dict(parent=parent, release_id=batch['release_id'], roots=roots,
-                    waiting=selection['waiting'], statistics=result['statistics'])
+        return dict(event, release_id=batch['release_id'], statistics=result['statistics'])
 
 
 def _receipt_marks(directory, files):
@@ -444,7 +466,7 @@ def follow_completions(crypto, store, public, spec, ports_root, workdir, identit
         return state
 
     producer = owner()
-    previous = event = None
+    previous = event = prior_keys = None
     with directory_lock(workdir / 'follow.lock'), tempfile.TemporaryDirectory(dir=workdir) as cache_dir:
         metadata_cache = MetadataCache(cache_dir)
         while True:
@@ -461,6 +483,11 @@ def follow_completions(crypto, store, public, spec, ports_root, workdir, identit
                 time.sleep(interval)
                 continue
             changed = (receipts, marks) != previous
+            # Ports installs the reverse record last, with an atomic rename.
+            # A final pass also diagnoses missing records after the builder exits.
+            keys = _receipt_marks(Path(packages).parent, ('reuse-by-name',)) if active is not None else None
+            if event and event.get('pending_keys') and keys != prior_keys:
+                changed = True
             if not changed and event['waiting']:
                 current, _ = public.read(_key(prefix, 'current.p7m'), MAX_ENVELOPE,
                                          headers={'cache-control': 'no-cache'})
@@ -483,9 +510,11 @@ def follow_completions(crypto, store, public, spec, ports_root, workdir, identit
                     if active is None and producer is not None and marks[0] and marks[1] is None:
                         (snapshot / receipt).touch()
                     event = _completed_batch(crypto, store, public, spec, ports_root, workdir,
-                        identity, trust, snapshot, packages, held, prefix, ttl, forbidden_prefixes, interval, metadata_cache, receipt)
+                        identity, trust, snapshot, packages, held, prefix, ttl, forbidden_prefixes,
+                        interval, metadata_cache, active is not None, receipt)
                 yield event
                 previous = receipts, marks
+                prior_keys = keys
                 if active is not None and event['roots']:
                     # The builder can finish more archives while S3 is publishing.
                     next_owner = owner()

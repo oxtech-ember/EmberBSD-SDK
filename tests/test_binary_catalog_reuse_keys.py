@@ -37,15 +37,7 @@ class LocalPublic:
 
 class ReuseKeyTests(BinaryReleaseFixture):
     def record(self, path, key=KEY):
-        path = Path(path)
-        store = path.parent.parent / 'reuse-keys'
-        store.mkdir(exist_ok=True)
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        name = path.name.removesuffix('.tgz')
-        (store / key).write_text(f'{name} {digest}\n')
-        reverse = store.parent / 'reuse-by-name'
-        reverse.mkdir(exist_ok=True)
-        (reverse / name).write_text(f'{key} {digest}\n')
+        self.record_reuse(path, key)
 
     def snapshot(self, directory, release):
         envelope = (directory / 'release.p7m').read_bytes()

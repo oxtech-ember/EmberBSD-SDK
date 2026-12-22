@@ -32,7 +32,7 @@ python3 scripts/publish-additions.py package-build.json \
 The input can leave `packages` empty in this mode. `STATE/packages` names must
 match successful `STATE/done` entries and graph versions. Completed packages
 outside the supplied graph are ignored, so tasks can share one STATE directory.
-For ready archives from a target build or a Ports `cross-bulk.sh package` run,
+For ready archives from a target build or a native Ports `cross-bulk.sh package` run,
 pass `--receipt packaged` to the publisher or to `publication-candidates`. This selects archive checksums from
 `STATE/packaged` and excludes roots in `STATE/package-failed`. Use the same
 producer graph and archive directory. The option also works with `--follow`.
@@ -126,13 +126,39 @@ their normal complete runtime requirements. It verifies the producer's recorded
 SHA256 for each archive it actually uses. State records do not replace the
 producer's runtime or hardware acceptance checks.
 
-The command authenticates live current, preserves all unrelated repositories,
-packages, sets, bootstrap, sysroots and OS sets, and prepares only changed
-packages and small metadata. Same root and full package name already published are reused from
-current without opening or signing a local duplicate. A changed build must bump
-its package version or revision. Downgrades and incompatible retained consumers
-are refused. Old payload bodies are not downloaded to the publishing machine.
-No compilation is performed.
+The command authenticates current and preserves unrelated repositories, sets,
+bootstrap, sysroots and OS sets. It rejects downgrades and incompatible retained
+consumers. Increase the package version or revision when the installed output changes.
+
+## Publish target packages with reuse keys
+
+Build target packages with Ports `cross-bulk.sh build` or `selected-build`.
+A direct `bmake package` invocation omits the producer records.
+Keep `PACKAGES/All`, `PACKAGES/reuse-by-name` and `PACKAGES/reuse-keys` together.
+The publisher checks [both records](binary-catalog.md#reuse-target-packages-from-another-build) against each new unsigned target archive.
+A missing or stale record stops publication before the channel changes.
+Native packages and signed inputs use their existing verification procedures.
+
+Ports can report `STATE/packaged` before it writes the two records.
+During a live build, `--follow` lists those roots in `pending_keys` and
+continues with independent packages. It checks pending records when it detects
+a reverse index change or the end of the build.
+
+To add a missing key, rebuild with the same inputs and submit the archive
+with a new `release_id`. The publisher fetches only the affected current
+archives and checks their signed sizes and digests. It compares the files,
+permissions, links, hooks and package metadata. It permits archive timestamps
+and `BUILD_DATE` to differ. For timestamp-based Python caches, it checks
+the source timestamp, size and packing-list checksum before comparing the code.
+A match updates the signed summary and keeps the existing package bytes.
+An existing key stays unchanged. A repeated publication skips those downloads.
+
+Compare the keys with the [authenticated key list](s3-read.md).
+Repeat the build with empty `STATE`, `PACKAGES` and `WRKOBJDIR` directories
+and the same providers. Check each root for `signed-current` in `STATE/reuse`.
+Use `STATE/reuse-misses` to diagnose a source build.
+
+## Check the result and resume
 
 JSON output includes the channel and counts for added, replaced and reused
 packages, plus upload candidate count/bytes and `built: 0`. The same counts are
