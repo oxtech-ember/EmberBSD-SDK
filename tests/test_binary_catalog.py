@@ -1064,6 +1064,11 @@ class ExactPrefixTests(BinaryReleaseFixture):
         self.spec['repositories'].append(repo)
         return repo
 
+    def test_missing_host_runtime_provider_is_rejected(self):
+        self.exact(extra='REQUIRES=/usr/pkg/lib/libz.so.1\n')
+        with self.assertRaisesRegex(SDKError, 'runtime file absent.*libz.so.1'):
+            self.compose()
+
     def test_publishes_without_relocation_marker_and_records_the_prefix(self):
         from emberbsd_sdk.binary_release import load_catalogs
         self.exact()

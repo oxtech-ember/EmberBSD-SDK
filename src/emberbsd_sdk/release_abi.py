@@ -240,13 +240,24 @@ class PackageABI:
             self._bases = tuple(_Base(self.roots[v], v, self.machine) for v in _RELEASES)
         return self._bases
 
-    def check(self, record, objects):
+    def system_link(self, path):
+        """A base library can have a link into the package prefix."""
+        if not self.roots:
+            return False
+        for base in self.bases():
+            target = resolve_target(base.root, path)
+            if not target or not any(resolve_target(base.root, directory + Path(path).name) == target
+                                     for directory in ('/lib/', '/usr/lib/')):
+                return False
+        return True
+
+    def check(self, record, objects, *, providers=()):
         try:
-            self._check(record, objects)
+            self._check(record, objects, providers)
         except (OSError, RuntimeError) as exc:
             raise SDKError(f'cannot read NetBSD reference libraries: {exc}') from exc
 
-    def _check(self, record, objects):
+    def _check(self, record, objects, providers):
         # Use the same minor-version and symlink rules as target installation.
         requires = record.get('REQUIRES', ())
         for path in requires:
@@ -260,12 +271,17 @@ class PackageABI:
         external = {Path(p).name for key in ('PROVIDES', 'REQUIRES') for p in record.get(key, ())
                     if not p.startswith(('/lib/', '/usr/lib/'))}
         external.update(obj.soname for _, obj in objects if obj.soname)
+        # pkgsrc can omit REQUIRES for plugins. Use exact library names
+        # from this consumer's runtime closure, never another selected root.
+        packaged = {Path(p).name for p in providers if not p.startswith(('/lib/', '/usr/lib/'))}
         for member, obj in objects:
             if not obj.needed and not obj.imports:
                 continue
             system = set()
             for soname in obj.needed:
                 if any(p == soname or p.startswith(soname + '.') for p in external):
+                    continue
+                if soname in packaged and not any(base.library(soname) for base in self.bases()):
                     continue
                 system.add(soname)
             if not system and not obj.imports:

@@ -92,6 +92,20 @@ class BaseTests(unittest.TestCase):
             (lib / 'libc.so.12').symlink_to('/lib/libc.so.12.225')
         self.inspect(program(imports=('puts',)), REQUIRES=['/lib/libc.so.12.224'])
 
+    def test_system_link_must_reach_the_same_file_in_both_bases(self):
+        name = '/usr/pkg/llvm/lib/libunwind.so.1'
+        for root in self.roots.values():
+            path = Path(root) / name.lstrip('/')
+            path.parent.mkdir(parents=True)
+            path.write_bytes(elf(soname=path.name))
+            link = Path(root) / 'usr/lib' / path.name
+            link.parent.mkdir(exist_ok=True)
+            link.symlink_to(name)
+        self.assertTrue(self.abi.system_link(name))
+        link.unlink()
+        link.write_bytes(path.read_bytes())
+        self.assertFalse(self.abi.system_link(name))
+
     def test_truncated_symbol_table(self):
         data = bytearray(program(imports=('puts',)))
         tag = data.index(struct.pack('<qQ', 11, 24))
@@ -101,6 +115,27 @@ class BaseTests(unittest.TestCase):
 
 
 class PublishTests(BinaryReleaseFixture):
+    def test_module_uses_a_library_from_its_runtime_graph(self):
+        repo = self.repository(
+            app_options={'payload': program(needed=('libplugin.so.2',), imports=('puts',))},
+            lib_options={'extra_build_info': 'PROVIDES=/usr/pkg/lib/libplugin.so.2\n'})
+        repo['abi_roots'] = roots(self.work)
+        self.compose()
+
+    def test_unrelated_root_cannot_supply_a_module(self):
+        repo = self.repository(
+            app_options={'payload': program(needed=('libplugin.so.2',))},
+            other_options={'extra_build_info': 'PROVIDES=/usr/pkg/lib/libplugin.so.2\n'})
+        repo['abi_roots'] = roots(self.work)
+        self.refuse('lacks library libplugin.so.2')
+
+    def test_package_provider_does_not_mask_a_base_import(self):
+        repo = self.repository(
+            app_options={'payload': program(imports=('free_sized',))},
+            lib_options={'extra_build_info': 'PROVIDES=/usr/pkg/lib/libc.so.12\n'})
+        repo['abi_roots'] = roots(self.work)
+        self.refuse('11.1 lacks symbol free_sized')
+
     def test_valid_release_omits_local_abi_paths(self):
         repo = self.repository(app_options={'payload': program(imports=('puts',))})
         repo['abi_roots'] = roots(self.work)

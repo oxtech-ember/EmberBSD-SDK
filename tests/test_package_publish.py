@@ -768,6 +768,25 @@ class PackagePublishTests(BinaryReleaseFixture):
                 self.update(workdir)
         return workdir
 
+    def test_resume_uses_the_new_provider_and_the_signed_runtime_graph(self):
+        repo, _, workdir = self.prepare_addition(payload=elf(needed=('libffi.so.8',)))
+        repo['abi_roots'] = roots(self.work)
+        value = json.loads(self.graph_path.read_text())
+        value['nodes'].append(dict(id='target:devel/ffi', version='1.0',
+            input_sha256='d' * 64, dependencies=[]))
+        node = next(n for n in value['nodes'] if n['id'] == 'target:net/new')
+        node['dependencies'].append(dict(id='target:devel/ffi', kind='runtime'))
+        self.graph_path.write_bytes(json_bytes(value))
+        provider = self.package('devel/ffi', extra_build_info='PROVIDES=/usr/pkg/lib/libffi.so.8\n')
+        repo['packages']['target:devel/ffi'] = provider
+        self.record_reuse(provider, 'b' * 64)
+        with patch('emberbsd_sdk.package_publish.publish_release', side_effect=SDKError('offline')):
+            with self.assertRaisesRegex(SDKError, 'offline'):
+                self.update(workdir)
+        with patch.object(self.crypto, 'sign_package', side_effect=AssertionError('already signed')):
+            result = self.update(workdir)
+        self.assertEqual(result['statistics']['added'], 2)
+
     def test_resume_rechecks_the_base_before_upload(self):
         payload = elf(needed=('libc.so.12',), imports=('puts',))
         repo, _, workdir = self.prepare_addition(payload=payload)

@@ -362,7 +362,7 @@ def _repository_abi(repo):
 
 
 def inspect_package(path, target, *, require_native_relocation=False, forbidden_prefixes=(),
-                    exact_prefix=None, host=None, hooks=None, package=None, abi=None):
+                    exact_prefix=None, host=None, hooks=None, package=None, abi=None, providers=()):
     """Inspect producer tar payloads without extracting or executing them.
 
     Header checks catch foreign dynamic payloads. They do not replace the recipe's
@@ -512,7 +512,11 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     if exact_prefix is not None and not info_seen:
         raise SDKError('package has no build info')
     if abi:
-        abi.check(requirements, objects)
+        if exact_prefix is not None:
+            missing = _missing_prefix_file(requirements, exact_prefix, providers, abi)
+            if missing:
+                raise SDKError(f'package runtime file absent from dependency closure: {missing}')
+        abi.check(requirements, objects, providers=providers)
     verify_stable(path, before)
     return payload_size
 
@@ -694,6 +698,15 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
     if len(records) != len(paths):
         raise SDKError('pkg_info did not return one record per archive')
     entries = dict(reused)
+    ids = {key: (previous[node['root']]['artifact'] if node['root'] in previous else
+                 spec['id'] + '-' + hashlib.sha256(key.encode()).hexdigest()[:24])
+           for key, node in nodes.items()}
+    providers = {}
+    if abi and paths:
+        graph = _signed_runtime(previous)
+        for (key, *_), record in zip(paths, records):
+            graph[ids[key]] = (record, [ids[child] for child in nodes[key]['dependencies']])
+        providers = _runtime_files(graph)
     keyed = unsigned = signed_inputs = 0
     missing = []
     bases = {item['name'].rsplit('-', 1)[0] for item in reused.values()}
@@ -726,7 +739,8 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
         try:
             payload_size = inspect_package(path, spec['target'], require_native_relocation=role == 'host',
                                            forbidden_prefixes=forbidden_prefixes, exact_prefix=exact,
-                                           host=spec['host'], hooks=hooks, package=(pkgpath, name), abi=abi)
+                                           host=spec['host'], hooks=hooks, package=(pkgpath, name), abi=abi,
+                                           providers=providers.get(ids[identity], ()))
         except SDKError as exc:
             root = node['root'].removesuffix('@native')
             raise SDKError(f'{root} {name}: {exc}') from exc
@@ -752,8 +766,7 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
         entries[identity] = dict(node=node, path=path, before=before, record=record, name=name, size=size, signed=signed,
                                  reuse_key=key,
                                  license=_package_license(record),
-                                 artifact=old['artifact'] if old else
-                                 spec['id'] + '-' + hashlib.sha256(identity.encode()).hexdigest()[:24])
+                                 artifact=ids[identity])
     if unsigned or signed_inputs:
         message = (f"{spec['id']}: Ports reuse keys for {keyed}/{unsigned} new unsigned packages, "
                    f"{signed_inputs} signed inputs")
@@ -768,13 +781,40 @@ def _prepare_repository(crypto, spec, ports_root, sources, trust, previous=None,
     return spec, sets, entries
 
 
-def _check_runtime(crypto, entries, role, changed_archives, affected):
-    errors = runtime_issues(crypto, entries, role, changed_archives, affected)
+def _signed_runtime(entries):
+    return {item['artifact']: (item['record'], item['release_artifact']['depends'])
+            for item in entries.values()}
+
+
+def _runtime_files(graph):
+    """Resolve only the files reachable through each package's runtime edges."""
+    provided = {key: set(record.get('PROVIDES', ())) for key, (record, _) in graph.items()}
+    while True:
+        changed = False
+        for key, (_, children) in graph.items():
+            before = len(provided[key])
+            for child in children:
+                provided[key].update(provided[child])
+            changed |= len(provided[key]) != before
+        if not changed:
+            return provided
+
+
+def _missing_prefix_file(record, prefix, providers, abi):
+    for path in record.get('REQUIRES', ()):
+        if path.startswith(prefix + '/') and path not in providers:
+            if not abi or not abi.system_link(path):
+                return path
+    return None
+
+
+def _check_runtime(crypto, entries, role, changed_archives, affected, *, abi=None):
+    errors = runtime_issues(crypto, entries, role, changed_archives, affected, abi=abi)
     if errors:
         raise SDKError(next(iter(errors.values())))
 
 
-def runtime_issues(crypto, entries, role, changed_archives, affected):
+def runtime_issues(crypto, entries, role, changed_archives, affected, *, abi=None):
     """Check affected consumers against fixed producer edges, using pkg_tools versions."""
     if not changed_archives and not affected:
         return {}
@@ -795,26 +835,17 @@ def runtime_issues(crypto, entries, role, changed_archives, affected):
                 count += match_cache[key]
             if count != 1:
                 errors.setdefault(identity, f'archive dependency absent or ambiguous in resolved runtime graph: {identity}: {pattern}')
-    if role == 'target':
-        # Resolve provided package-prefix paths through the already selected
-        # runtime graph.  A separate root cannot satisfy this consumer.
-        provided = {key: set(item['record'].get('PROVIDES', []))
-                    for key, item in entries.items()}
-        while True:
-            changed = False
-            for key, item in entries.items():
-                before = len(provided[key])
-                for child in item['node']['dependencies']:
-                    provided[key].update(provided[child])
-                changed |= len(provided[key]) != before
-            if not changed:
-                break
+    if role == 'target' or any(EXACT_PREFIX_FIELD in item['record'] for item in entries.values()):
+        provided = _runtime_files({key: (item['record'], item['node']['dependencies'])
+                                   for key, item in entries.items()})
         for key, item in entries.items():
             if key not in affected:
                 continue
-            for path in item['record'].get('REQUIRES', []):
-                if path.startswith('/usr/pkg/') and path not in provided[key]:
-                    errors.setdefault(key, f'package runtime file absent from dependency closure: {key}: {path}')
+            prefix = item['record'].get(EXACT_PREFIX_FIELD, ['/usr/pkg'])[0]
+            missing = _missing_prefix_file(item['record'], prefix, provided[key],
+                                           abi if role == 'host' else None)
+            if missing:
+                errors.setdefault(key, f'package runtime file absent from dependency closure: {key}: {missing}')
     return errors
 
 
@@ -1076,7 +1107,8 @@ def write_catalogs(crypto, spec, output, identity, trust, prepared, snapshot, *,
                 if extra <= affected:
                     break
                 affected.update(extra)
-            _check_runtime(crypto, checks, 'host' if repo['host'] else 'target', changed, affected)
+            _check_runtime(crypto, checks, 'host' if repo['host'] else 'target', changed, affected,
+                           abi=_repository_abi(repo))
             if 'sysroot' in repo:
                 _stage_sysroot(repo, artifacts, scratch, signed_paths, spec['sources'], entries)
             summary = _summary_bytes(records[root] for root in sorted(records))

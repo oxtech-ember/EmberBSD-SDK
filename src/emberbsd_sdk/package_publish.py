@@ -12,9 +12,10 @@ import shutil
 import tempfile
 import time
 
-from .binary_catalog import load_release_catalogs, node_root, parse_catalog, runtime_projection
+from .binary_catalog import node_root, parse_catalog, runtime_projection
 from .binary_release import (compose, inspect_package, load_catalogs, _crypto_host_prefix,
-                             _publication_prefixes, _repository_abi, _sysroot_input,
+                             _publication_prefixes, _repository_abi, _runtime_files, _signed_runtime,
+                             _snapshot, _sysroot_input,
                              _matches, _newer_than, _source_reuse_key, _statistics)
 from .errors import SDKError
 from .jsonio import json_bytes, read_json, write_json
@@ -369,15 +370,16 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
                 return result
         else:
             previous = parse_release(crypto.verify_cms(read_bytes(snapshot / 'release.p7m'), trust))
-            release = parse_release(crypto.verify_cms(read_bytes(output / 'release.p7m'), trust))
+            release, signed, _ = _snapshot(crypto, output, trust)
             # A sealed batch may predate the current publisher checks.
             # Inspect only its additions and keep the signed bytes intact.
             existing = {(item['path'], item['sha256']) for item in previous['artifacts']}
             packages = {package['artifact']: (package['root'], package['pkgname'])
-                        for catalog in load_release_catalogs(release, output)
-                        for package in catalog['packages']}
+                        for repository in signed.values()
+                        for package in repository['catalog']['packages']}
             repos = {repo['id']: repo for repo in spec['repositories']}
             checks = {key: _repository_abi(repo) for key, repo in repos.items()}
+            providers = {}
             for item in release['artifacts']:
                 if (item['kind'] not in ('host-package', 'target-package')
                         or (item['path'], item['sha256']) in existing):
@@ -386,8 +388,11 @@ def update_packages(crypto, store, public, spec, ports_root, workdir, identity, 
                 if key not in repos:
                     raise SDKError('missing producer repository for resumed package: ' + key)
                 repo = repos[key]
+                if checks[key] and key not in providers:
+                    providers[key] = _runtime_files(_signed_runtime(signed[key]['entries']))
                 inspect_package(output / item['path'], item['target'], host=item['host'],
                                 exact_prefix=repo.get('exact_prefix'), abi=checks[key],
+                                providers=providers.get(key, {}).get(item['id'], ()),
                                 forbidden_prefixes=(*effective_prefixes, *reference_roots(repo).values()),
                                 package=packages.get(item['id']))
             statistics = _statistics(previous, release)

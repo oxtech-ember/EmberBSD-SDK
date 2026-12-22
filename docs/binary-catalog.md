@@ -94,6 +94,9 @@ shares the results across the repository. It checks these inputs.
 - System `REQUIRES` paths under `/lib` and `/usr/lib` must resolve in both
   trees under the SDK's target library rules.
 - Each system `DT_NEEDED` library and its dependencies must be present.
+  A plugin can omit package libraries from `REQUIRES`. For these libraries,
+  the publisher checks exact names in the runtime graph of the consumer.
+  A library from an unrelated root cannot satisfy the check.
   The publisher reads dynamic symbols and version requirements from ELF
   load segments. An unchanged SONAME alone is insufficient. For example,
   `libc.so.12` only provides `free_sized` from 11.2.
@@ -104,6 +107,10 @@ shares the results across the repository. It checks these inputs.
   imports and symbols supplied by either base. It cannot attribute other
   unversioned imports to a specific provider.
 
+Both target packages and NetBSD host packages with an exact prefix need a
+provider in their runtime graph for each required file under the prefix.
+For a host library in the prefix, a system link can also supply the file.
+The link must resolve to that file in both base trees.
 If a check fails, rebuild the package with the common ABI and retry.
 Also run the consumer on the supported bases with `LD_BIND_NOW=1`.
 Static inspection cannot check names computed at run time for `dlsym` or kernel behavior.
