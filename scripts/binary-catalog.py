@@ -36,7 +36,7 @@ def main(argv=None):
     producer.add_argument('--current', type=Path,
                           help='authenticated snapshot directory; reuse its packages by metadata and merge additions')
     producer.add_argument('--withdraw-artifact', action='append', default=[], metavar='ID=SHA256',
-                          help='record an exact current package replaced by a higher revision')
+                          help='withdraw an unselected archive or replace a selected package with a newer build')
     candidates = commands.add_parser('publication-candidates', help='list completed Ports roots missing or changed in a signed catalog')
     candidates.add_argument('input', type=Path, help='package-build JSON for one producer graph and repository')
     candidates.add_argument('--ready', action='store_true',

@@ -2,6 +2,7 @@
 """Read exact package identities and hashes from a signed release index."""
 
 import re
+import subprocess
 
 from .errors import SDKError
 from .jsonio import json_bytes, loads_json
@@ -14,10 +15,27 @@ def package_revision(name):
     return (match[1], int(match[2])) if match else (name, 0)
 
 
-def higher_revision(old, new):
-    name, before = package_revision(old)
-    updated, after = package_revision(new)
-    return name == updated and after > before
+def matches(crypto, pattern, name):
+    # Version syntax belongs to pkg_tools; do not implement it in Python.
+    result = subprocess.run([crypto.prefix.tool('pkg_admin'), 'pmatch', pattern, name],
+                            env={'PATH': crypto.prefix.path, 'LC_ALL': 'C'},
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    if result.returncode not in (0, 1):
+        raise SDKError('pkg_admin pmatch failed')
+    return result.returncode == 0
+
+
+def newer_package(crypto, old, new):
+    """Require a newer version or revision of the same pkgsrc package."""
+    old_base, separator, old_version = old.rpartition('-')
+    new_base, _, new_version = new.rpartition('-')
+    if not separator or not old_base or old_base != new_base or not old_version or not new_version:
+        return False
+    before, old_revision = package_revision(old)
+    after, new_revision = package_revision(new)
+    if before == after:
+        return new_revision > old_revision
+    return matches(crypto, old_base + '>' + old_version, new)
 
 
 def withdrawal_arguments(values):

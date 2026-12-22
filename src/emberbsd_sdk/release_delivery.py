@@ -23,7 +23,7 @@ from .errors import SDKError, TransportError
 from .jsonio import json_bytes, loads_json
 from .paths import open_regular, stable_identity, verify_stable
 from .package_cache import directory_lock
-from .package_withdrawals import higher_revision, parse_withdrawals
+from .package_withdrawals import newer_package, parse_withdrawals
 from .publication import publish_directory_noreplace
 from .release_catalog import (MAX_ENVELOPE, _relative, _pattern, _SLUG, _SHA256, CHANNEL_SCHEMA,
                               file_reference, local_artifact, parse_channel, parse_release)
@@ -267,7 +267,7 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
         raise SDKError('signed withdrawal history must retain all previous records and match new requests')
     if withdrawals:
         fresh = {i: h for i, h in withdrawals.items() if (i, h) not in inherited}
-        _authorize_withdrawals(release, previous_release, catalogs, fresh)
+        _authorize_withdrawals(crypto, release, previous_release, catalogs, fresh)
     withdrawn_ids = {a['id'] for a in release['artifacts'] if (a['id'], a['sha256']) in declared}
     if any(a['kind'] == 'bootstrap' and a['id'] in withdrawn_ids for a in release['artifacts']):
         raise SDKError('withdrawn bootstrap remains selectable in the release')
@@ -423,7 +423,7 @@ def _withdrawal_history(release, read_index, cache):
     return records
 
 
-def _replacement_revision(previous, replacement, selected):
+def _replacement_revision(crypto, previous, replacement, selected):
     """Accept only a selected rebuild of the same package for the same platform."""
     if (not selected or previous['sha256'] == replacement['sha256'] or
             any(previous[key] != replacement[key] for key in ('kind', 'host', 'target'))):
@@ -431,10 +431,10 @@ def _replacement_revision(previous, replacement, selected):
     old, new = Path(previous['path']), Path(replacement['path'])
     if old.parent != new.parent or new.name != selected + '.tgz':
         return False
-    return higher_revision(old.stem, selected)
+    return newer_package(crypto, old.stem, selected)
 
 
-def _authorize_withdrawals(candidate, current, catalogs, withdrawals):
+def _authorize_withdrawals(crypto, candidate, current, catalogs, withdrawals):
     """Retire exact signed bytes, optionally with a new package revision."""
     if not withdrawals:
         return set()
@@ -457,8 +457,8 @@ def _authorize_withdrawals(candidate, current, catalogs, withdrawals):
                 previous['sha256'] != digest):
             raise SDKError(f'withdrawal must match an exact current package record: {identity}')
         if replacement != previous:
-            if not _replacement_revision(previous, replacement, selectable.get(identity)):
-                raise SDKError(f'withdrawal requires the exact current package record or a higher revision: {identity}')
+            if not _replacement_revision(crypto, previous, replacement, selectable.get(identity)):
+                raise SDKError(f'withdrawal requires the exact current package record or a newer package: {identity}')
             continue
         if identity in selectable:
             raise SDKError(f'withdrawn package remains selectable in a current catalog: {identity}')

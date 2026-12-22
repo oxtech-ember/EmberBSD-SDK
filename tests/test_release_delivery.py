@@ -163,19 +163,19 @@ class WithdrawalTests(unittest.TestCase):
 
     def test_exact_unselectable_current_package_is_authorized(self):
         result = release_delivery._authorize_withdrawals(
-            self.release, self.release, self.catalogs, {self.identity: self.digest})
+            None, self.release, self.release, self.catalogs, {self.identity: self.digest})
         self.assertEqual(result, {self.identity})
 
     def test_wrong_digest_is_rejected(self):
         with self.assertRaisesRegex(SDKError, 'exact current package record'):
             release_delivery._authorize_withdrawals(
-                self.release, self.release, self.catalogs, {self.identity: 'b' * 64})
+                None, self.release, self.release, self.catalogs, {self.identity: 'b' * 64})
 
     def test_changed_candidate_record_is_rejected(self):
         candidate = dict(artifacts=[dict(self.package, sha256='b' * 64)])
         with self.assertRaisesRegex(SDKError, 'exact current package record'):
             release_delivery._authorize_withdrawals(
-                candidate, self.release, self.catalogs, {self.identity: self.digest})
+                None, candidate, self.release, self.catalogs, {self.identity: self.digest})
 
     def test_withdraw_and_replace_one_package_revision(self):
         old = dict(self.package, target={'arch': 'x86_64'}, host=None, path='repo/demo-1.0.tgz')
@@ -184,7 +184,7 @@ class WithdrawalTests(unittest.TestCase):
 
         def authorize(record, selected=catalogs):
             return release_delivery._authorize_withdrawals(
-                dict(artifacts=[record]), dict(artifacts=[old]), selected,
+                None, dict(artifacts=[record]), dict(artifacts=[old]), selected,
                 {self.identity: self.digest})
 
         self.assertEqual(authorize(new), {self.identity})
@@ -199,26 +199,40 @@ class WithdrawalTests(unittest.TestCase):
         with self.assertRaises(SDKError):
             authorize(new)
 
+    def test_withdraw_and_upgrade_checks_the_same_package_with_pkg_admin(self):
+        old = dict(self.package, path='repo/lib-test-1.2nb3.tgz', host=None, target={'arch': 'x86_64'})
+        new = dict(old, path='repo/lib-test-1.3.tgz', sha256='b' * 64)
+        catalog = dict(packages=[dict(artifact=self.identity, pkgname='lib-test-1.3')])
+        crypto = object()
+        args = (crypto, dict(artifacts=[new]), dict(artifacts=[old]), [catalog],
+                {self.identity: self.digest})
+        with patch('emberbsd_sdk.package_withdrawals.matches', return_value=True) as match:
+            self.assertEqual(release_delivery._authorize_withdrawals(*args), {self.identity})
+            match.assert_called_once_with(crypto, 'lib-test>1.2nb3', 'lib-test-1.3')
+        with patch('emberbsd_sdk.package_withdrawals.matches', return_value=False):
+            with self.assertRaises(SDKError):
+                release_delivery._authorize_withdrawals(*args)
+
     def test_package_index_cannot_be_withdrawn(self):
         index = dict(artifacts=[dict(self.package, kind='package-index')])
         with self.assertRaisesRegex(SDKError, 'exact current package record'):
             release_delivery._authorize_withdrawals(
-                index, index, self.catalogs, {self.identity: self.digest})
+                None, index, index, self.catalogs, {self.identity: self.digest})
 
     def test_still_selectable_package_cannot_be_withdrawn(self):
         catalogs = [dict(packages=[dict(artifact=self.identity)])]
         with self.assertRaisesRegex(SDKError, 'remains selectable'):
             release_delivery._authorize_withdrawals(
-                self.release, self.release, catalogs, {self.identity: self.digest})
+                None, self.release, self.release, catalogs, {self.identity: self.digest})
 
     def test_bootstrap_withdrawal_requires_the_current_digest_and_no_selector(self):
         bootstrap = dict(artifacts=[dict(self.package, kind='bootstrap')])
         with self.assertRaisesRegex(SDKError, 'exact current bootstrap digest'):
             release_delivery._authorize_withdrawals(
-                dict(artifacts=[]), bootstrap, [], {self.identity: 'b' * 64})
+                None, dict(artifacts=[]), bootstrap, [], {self.identity: 'b' * 64})
         with self.assertRaisesRegex(SDKError, 'remove the withdrawn bootstrap record'):
             release_delivery._authorize_withdrawals(
-                bootstrap, bootstrap, [], {self.identity: self.digest})
+                None, bootstrap, bootstrap, [], {self.identity: self.digest})
 
 
 @unittest.skipUnless(os.environ.get('EMBERBSD_TEST_HOST_PREFIX'), 'select native Ports OpenSSL')
@@ -1577,6 +1591,32 @@ class PublicationRetryTests(unittest.TestCase):
         with self.assertRaises(SDKError):
             self.publish(release)
         self.assertEqual(self.server.objects, before)
+
+    def test_interrupted_publisher_requires_exact_lock_recovery(self):
+        release = self.release()
+        key = '/bucket/.publisher-lock'
+        started = int(time.time()) - 86400
+        # Interrupt the producer after lock creation and before any upload.
+        with patch.object(release_delivery, '_publish_current', side_effect=InterruptedError), \
+                patch.object(self.store, 'delete', side_effect=InterruptedError), \
+                patch.object(release_delivery.time, 'time', return_value=started):
+            with self.assertRaises(InterruptedError):
+                self.publish(release)
+        lock = self.server.objects[key]
+        record = json.loads(lock)
+        self.assertEqual(record['release_sha256'], hashlib.sha256(release.read_bytes()).hexdigest())
+        self.assertEqual(record['started_at'], started)
+        self.assertNotIn('/bucket/current.p7m', self.server.objects)
+        # Age and a matching release alone do not establish lock ownership.
+        for candidate in (release, self.release('other')):
+            with self.assertRaisesRegex(SDKError, 'publisher is busy'):
+                self.publish(candidate)
+            self.assertEqual(self.server.objects[key], lock)
+        # The test owns this stopped publisher and the isolated storage service.
+        self.assertEqual(self.server.objects.pop(key), lock)
+        self.publish(release)
+        self.assertIn('/bucket/current.p7m', self.server.objects)
+        self.assertNotIn(key, self.server.objects)
 
     def test_retry_respects_publisher_lock(self):
         release = self.release()

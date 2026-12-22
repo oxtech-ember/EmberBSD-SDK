@@ -383,6 +383,55 @@ class BinaryCatalogUpdateTests(BinaryReleaseFixture):
         self.assertEqual(parse_withdrawals((output / 'arm64/withdrawals.json').read_bytes()),
                          {(old['id'], old['sha256']), (updated['id'], updated['sha256'])})
 
+    def test_compose_replaces_selected_and_withdraws_unselected_archive(self):
+        import shutil
+        from emberbsd_sdk.package_withdrawals import parse_withdrawals
+
+        repo, previous, current = self.baseline()
+        old = next(a for a in previous['artifacts'] if a['path'].endswith('/app-1.0.tgz'))
+        orphan = dict(old, id='arm64-orphan', path='arm64/orphan-1.0.tgz')
+        shutil.copyfile(current / old['path'], current / orphan['path'])
+        orphan['size'] = (current / orphan['path']).stat().st_size
+        orphan['sha256'] = hashlib.sha256((current / orphan['path']).read_bytes()).hexdigest()
+        previous['artifacts'].append(orphan)
+        (current / 'release.p7m').unlink()
+        seal_release(self.crypto, json_bytes(previous), current, self.leaf,
+                     self.ca.certificate, current / 'release.p7m')
+
+        value = graph()
+        next(n for n in value['nodes'] if n['id'] == 'target:net/app')['version'] = '1.0nb1'
+        self.graph_path.write_bytes(json_bytes(value))
+        repo.update(sets=[], roots=['net/app'],
+                    packages={'target:net/app': self.package('net/app', version='1.0nb1',
+                                                              depends=('lib>=1',))})
+        self.record_reuse(repo['packages']['target:net/app'], '1' * 64)
+        self.spec.update(release_id='mixed-withdrawal', created_at=3)
+        output = self.work / 'mixed-withdrawal'
+        compose_args = (self.crypto, self.spec, self.ports, output, self.leaf,
+                        self.ca.certificate)
+
+        with self.assertRaises(SDKError):
+            binary_release.compose(*compose_args, current=current, additions=True,
+                                   withdrawals={old['id']: 'a' * 64,
+                                                orphan['id']: orphan['sha256']})
+        self.assertFalse(output.exists())
+
+        selected = next(a for a in previous['artifacts'] if a['path'].endswith('/lib-1.0.tgz'))
+        with self.assertRaisesRegex(SDKError, 'newer replacement'):
+            binary_release.compose(*compose_args, current=current, additions=True,
+                                   withdrawals={selected['id']: selected['sha256']})
+        binary_release.compose(*compose_args, current=current, additions=True,
+                               withdrawals={old['id']: old['sha256'],
+                                            orphan['id']: orphan['sha256']})
+        release, catalogs = self.load(output)
+        updated = next(a for a in release['artifacts'] if a['id'] == old['id'])
+        self.assertEqual(updated['path'], 'arm64/app-1.0nb1.tgz')
+        self.assertNotEqual(updated['sha256'], old['sha256'])
+        self.assertIn(old['id'], {p['artifact'] for p in catalogs[0]['packages']})
+        self.assertNotIn(orphan['id'], {p['artifact'] for p in catalogs[0]['packages']})
+        self.assertEqual(parse_withdrawals((output / 'arm64/withdrawals.json').read_bytes()),
+                         {(old['id'], old['sha256']), (orphan['id'], orphan['sha256'])})
+
     def test_replacement_keeps_root_artifact_id_and_unrelated_repo_bootstrap(self):
         repo, _, current = self.baseline()
         # The unrelated repository and host bootstrap are deliberately omitted

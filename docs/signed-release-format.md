@@ -191,14 +191,19 @@ Use the package artifact ID and SHA-256 from an authenticated current
 snapshot. Keep the original snapshot for restoration.
 
 If a clean rebuild is ready, select it in the same release as the withdrawal.
-Keep the artifact ID, platform, package directory, base name and upstream version.
-Increase the Ports revision and supply the new signed archive with a different
-hash. Pass `--current SNAPSHOT` and one `--withdraw-artifact ID=SHA256` per
+Keep the artifact ID, platform, package directory and base name.
+Increase the Ports revision or use a newer upstream version. The SDK checks
+version changes with `pkg_admin pmatch`. Supply a different archive hash. Pass `--current SNAPSHOT` and one `--withdraw-artifact ID=SHA256` per
 old archive to `binary-catalog.py compose`. Repeat the same pairs when you
 publish. Check the runtime dependencies before publication. The publisher checks
 the new object before it switches the channel and removes the old object.
 
-Without a replacement, remove the package and its reverse runtime dependents
+You can withdraw archives that the current catalogs no longer select in the
+same command. Pass their exact ID and hash too. Keep the signed artifact
+records and dependency edges. The SDK records each withdrawal in the index
+of its original repository. It rejects an unchanged selected package.
+
+To withdraw a selected package without a replacement, first remove the package and its reverse runtime dependents
 from the selectable catalog, summary and sets. Keep their artifact records and
 dependency edges in the release.
 

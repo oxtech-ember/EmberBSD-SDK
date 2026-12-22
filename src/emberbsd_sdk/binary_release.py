@@ -14,7 +14,6 @@ import re
 import shutil
 import stat
 import struct
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -26,7 +25,8 @@ from .cpu_capacity import resolve_jobs
 from .errors import SDKError
 from .jsonio import json_bytes, read_json
 from .package_selection import _package_sets, _parse_root, _read_roots
-from .package_withdrawals import extend_withdrawals, higher_revision, parse_withdrawals
+from .package_withdrawals import (extend_withdrawals, matches as _matches, newer_package,
+                                  parse_withdrawals)
 from .paths import open_regular, regular_file, verify_stable
 from .publication import publish_directory_noreplace
 from .release_abi import PackageABI, linkage, netbsd_version, reference_roots
@@ -521,16 +521,6 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     return payload_size
 
 
-def _matches(crypto, pattern, name):
-    # Version syntax belongs to pkg_tools; do not implement it in Python.
-    result = subprocess.run([crypto.prefix.tool('pkg_admin'), 'pmatch', pattern, name],
-                            env={'PATH': crypto.prefix.path, 'LC_ALL': 'C'},
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-    if result.returncode not in (0, 1):
-        raise SDKError('pkg_admin pmatch failed')
-    return result.returncode == 0
-
-
 def _newer_than(crypto, name, version):
     base, current = name.rsplit('-', 1)
     return current != version and _matches(crypto, base + '>' + version, name)
@@ -981,6 +971,41 @@ def _stage_sysroot(repo, artifacts, scratch, signed_paths, sources, entries):
     artifacts[old['id']] = _artifact(repo, old['id'], relative, 'sysroot', size=size, licenses=old['licenses'])
 
 
+def _record_withdrawals(crypto, previous, repositories, indexes, prepared, withdrawals):
+    """Record exact withdrawals without changing other catalog selections."""
+    artifacts = {a['id']: a for a in previous['artifacts']} if previous else {}
+    selected = {item['artifact']: item for repo in repositories.values() for item in repo['entries'].values()}
+    changes = {item['artifact']: item for _, _, entries in prepared
+               for item in entries.values() if not item.get('reused')}
+    grouped = {}
+    denied = _withdrawn_artifacts(indexes)
+    for key, digest in withdrawals.items():
+        old = artifacts.get(key)
+        if (not old or old['kind'] not in ('host-package', 'target-package') or
+                old['sha256'] != digest or digest in denied.get(key, ())):
+            raise SDKError('expected an exact current package for withdrawal: ' + key)
+        repository = old['path'].split('/')[0]
+        repo = repositories.get(repository)
+        if not repo or (repo['host'], repo['target']) != (old['host'], old['target']):
+            raise SDKError('unknown package repository for withdrawal: ' + key)
+        if key in selected or key in changes:
+            item = changes.get(key)
+            current = repo['entries'].get(item['node']['root']) if item else None
+            if (not current or current['artifact'] != key or
+                    not newer_package(crypto, current['name'], item['name'])):
+                raise SDKError('expected a newer replacement for the current package: ' + key)
+        grouped.setdefault(repository, set()).add((key, digest))
+    for repository, pairs in grouped.items():
+        path = repository + '/withdrawals.json'
+        data = extend_withdrawals(indexes.get(path), pairs)
+        indexes[path] = data
+        record = next((item for item in previous['artifacts'] if item['path'] == path), None)
+        if record is None:
+            record = _artifact(repositories[repository], repository + '-withdrawals', path, 'package-index')
+            previous['artifacts'].append(record)
+        record['unpacked_size'] = len(data)
+
+
 def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
             additions=False, statistics=None, checksums=None, forbidden_prefixes=(), restore_key=None,
             withdrawals=None):
@@ -1008,30 +1033,7 @@ def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
     if len(names) != len(set(names)):
         raise SDKError('duplicate repository identity')
     if withdrawals:
-        pending = dict(withdrawals)
-        for repo, _, entries in prepared:
-            pairs = set()
-            for item in entries.values():
-                key = item['artifact']
-                if key not in pending or item.get('reused'):
-                    continue
-                old = repositories.get(repo['id'], {}).get('entries', {}).get(item['node']['root'])
-                if (old is None or old['artifact'] != key or
-                        old['release_artifact']['sha256'] != pending[key] or
-                        not higher_revision(old['name'], item['name'])):
-                    raise SDKError('expected the exact current package and a higher revision: ' + key)
-                pairs.add((key, pending.pop(key)))
-            if pairs:
-                path = repo['id'] + '/withdrawals.json'
-                data = extend_withdrawals(indexes.get(path), pairs)
-                indexes[path] = data
-                record = next((item for item in previous['artifacts'] if item['path'] == path), None)
-                if record is None:
-                    record = _artifact(repo, repo['id'] + '-withdrawals', path, 'package-index')
-                    previous['artifacts'].append(record)
-                record['unpacked_size'] = len(data)
-        if pending:
-            raise SDKError('no replacement for current package: ' + ', '.join(sorted(pending)))
+        _record_withdrawals(crypto, previous, repositories, indexes, prepared, withdrawals)
     restored = 0
     if additions and restore_key:
         for repo, _, entries in prepared:
@@ -1047,7 +1049,7 @@ def compose(crypto, spec, ports_root, output, identity, trust, *, current=None,
                     restored += 1
     if restored:
         print(f'Restored Ports reuse keys for {restored} current packages', file=sys.stderr)
-    if additions and previous and not restored and all(
+    if additions and previous and not withdrawals and not restored and all(
             'sysroot' not in repo and all(item.get('reused') for item in entries.values()) and
             all(repositories[repo['id']]['catalog']['sets'].get(name) == roots for name, roots in sets.items())
             for repo, sets, entries in prepared):
