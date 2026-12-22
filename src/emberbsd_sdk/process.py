@@ -470,6 +470,18 @@ class ContextLocks:
             self.close()
             raise
 
+    def retain(self, paths):
+        """Release completed contexts without unlocking any active producer."""
+        keep = set(paths)
+        if len(self.handles) != len(self.paths) or not keep.issubset(self.paths):
+            raise SDKError('can only retain held context locks')
+        pairs = list(zip(self.paths, self.handles))
+        for path, handle in pairs:
+            if path not in keep:
+                handle.close()
+        self.paths = [path for path, _ in pairs if path in keep]
+        self.handles = [handle for path, handle in pairs if path in keep]
+
     def close(self):
         for handle in reversed(self.handles):
             handle.close()

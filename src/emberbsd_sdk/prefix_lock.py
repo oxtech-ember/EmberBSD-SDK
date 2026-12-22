@@ -11,7 +11,7 @@ build tree do not stop for their own build. Pass the descriptors to each
 child process that must keep the prefix unchanged (pass_fds).
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import os
 from pathlib import Path
@@ -46,13 +46,13 @@ def _open_writer(path):
             os.close(parent)
 
 
-def _readonly_reader(writer):
+def _readonly_reader(writer, mode=fcntl.LOCK_SH):
     try:
         lock = os.open(writer, os.O_RDONLY | _NOFOLLOW)
     except FileNotFoundError:
         parent = os.open(writer.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            fcntl.flock(parent, fcntl.LOCK_SH)
+            fcntl.flock(parent, mode)
             try:
                 lock = os.open(writer, os.O_RDONLY | _NOFOLLOW)
             except FileNotFoundError:
@@ -62,7 +62,7 @@ def _readonly_reader(writer):
             raise
         os.close(parent)
     try:
-        fcntl.flock(lock, fcntl.LOCK_SH)
+        fcntl.flock(lock, mode)
         return lock, None
     except BaseException:
         os.close(lock)
@@ -140,6 +140,20 @@ def reading(databases):
         yield tuple(descriptors)
     finally:
         release(descriptors, names)
+
+
+@contextmanager
+def stable_reading(databases):
+    """Pin a final read-only phase. Writers wait until every pin is released.
+
+    The caller must finish all installs before entry. Do not wait for a
+    competing writer while holding other locks or supervising a process.
+    """
+    with ExitStack() as stack:
+        for writer in sorted({_files(db)[1] for db in databases}):
+            fd, _ = _readonly_reader(writer, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            stack.callback(os.close, fd)
+        yield
 
 
 def acquire_writer(database, *, allow_own_readers=True):

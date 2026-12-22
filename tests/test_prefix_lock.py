@@ -99,6 +99,25 @@ class PrefixLockTest(TemporaryCase):
         return subprocess.run(self.wrap('write', [database], sys.executable, str(self.change), str(target)),
                               capture_output=True, text=True, env=env, timeout=20)
 
+    def test_final_read_phase_defers_writer_and_unwinds_on_contention(self):
+        from emberbsd_sdk import prefix_lock
+        first, last = self.database('a'), self.database('z')
+        with prefix_lock.writing(last):
+            with self.assertRaises(BlockingIOError), prefix_lock.stable_reading([first, last]):
+                self.fail('entered with an active writer')
+            with prefix_lock.writing(first):
+                pass
+        target = self.root / 'changed'
+        with prefix_lock.stable_reading([first, last, first]):
+            with prefix_lock.reading([first]):
+                proc = subprocess.Popen(self.wrap('write', [first], sys.executable, str(self.change), str(target)))
+                self.addCleanup(lambda: proc.poll() is None and proc.kill())
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    proc.wait(timeout=.25)
+                self.assertFalse(target.exists())
+        self.assertEqual(proc.wait(timeout=10), 0)
+        self.assertTrue(target.exists())
+
     def test_two_readers_share_and_a_foreign_writer_stops_before_change(self):
         database = self.database('host')
         first, first_ready, _ = self.start_reader([database])

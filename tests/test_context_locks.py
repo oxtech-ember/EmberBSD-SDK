@@ -46,6 +46,20 @@ class ContextLockTests(TemporaryCase):
         super().setUp()
         self.children = []
 
+    def test_retain_live_contexts_without_a_lock_gap(self):
+        done, live = (str(self.root / n) for n in ('done', 'live'))
+        with process.ContextLocks([live, done], self.root) as locks:
+            with self.assertRaises(SDKError):
+                locks.retain([done, 'unknown'])
+            handle = locks.handles[locks.paths.index(live)]
+            locks.retain([live])
+            self.assertEqual(locks.handles, [handle])
+            with process.ContextLocks([done], self.root):
+                with self.assertRaisesRegex(SDKError, 'busy'):
+                    process.ContextLocks([live], self.root).acquire()
+        with process.ContextLocks([live, done], self.root):
+            pass
+
     def tearDown(self):
         for child, release in reversed(self.children):
             release.touch(exist_ok=True)

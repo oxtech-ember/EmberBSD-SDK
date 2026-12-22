@@ -115,7 +115,10 @@ for a sysroot replacement. Update tools after active builds stop. A build that u
 stage and `profile-build` with the host prefix. A writer of the prefix, an SDK
 install or a Ports `pkg_add`, waits for other writers. It stops before it
 changes a file when another build reads the prefix (`prefix-lock.py` exits
-with 75). The installs of the reading build itself continue. The locks are
+with 75). The installs of the reading build itself continue.
+After its last install, a supervisor can call `stable_reading` to keep the prefix unchanged.
+Other readers can enter. Writers wait until the final read phase ends.
+If a writer already holds a lock, the supervisor keeps its exclusive outputs and can retry later. The locks are
 `<pkgdb>.writer` and the files in `<pkgdb>.readers`
 ([prefix locks](../src/emberbsd_sdk/prefix_lock.py)). A configured Ports
 source build and binary installation share the existing build lock. Existing
