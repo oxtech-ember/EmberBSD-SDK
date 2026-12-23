@@ -209,9 +209,16 @@ python3 scripts/os-delta.py add draft.json --directory payload --deltas deltas
 A delta belongs to the archive with the same SHA256. The command fails when the
 draft does not hold that archive. Each set ID with those bytes gets the records.
 A set that already has records keeps them. The command fails when such a record
-has the path of another archive. The publisher prints a warning for each new set
-of an updated profile that has no delta. The client format is in
+has the path of another archive. The client format is in
 `usr.sbin/ember-update/setdelta.h` of EmberBSD.
+
+A new generation of a published profile needs the delta records of each changed
+`base`, `comp` and `boot` archive. `seal-release --reuse-current` and the
+publisher refuse a release without them. The publisher verifies each local
+record on the public server and checks each reused record there. It changes
+`current` only after that. One pack serves every earlier generation, because it
+holds each file of its set. A released client does not take the full archive
+when a listed pack is absent, so keep the records while `current` lists them.
 
 Keep one current `boot`, `base`, `etc` and optional `comp` archive per profile.
 For a new generation, update the descriptor, filename and signed dependency list

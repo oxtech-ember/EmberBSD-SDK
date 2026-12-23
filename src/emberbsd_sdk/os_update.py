@@ -3,7 +3,6 @@
 """Describe a generation of OS sets in one authenticated release."""
 
 import re
-import sys
 from pathlib import Path
 
 from .errors import SDKError
@@ -128,11 +127,23 @@ def check_detached_sets(previous, candidate, requested, *, retry):
         raise SDKError('OS set retirement must preserve all other records and sources')
 
 
-def _warn_without_delta(sets, artifacts, old):
-    """A device downloads a new set in full when the set has no delta."""
+def _require_deltas(sets, artifacts, old, prior):
+    """Require the delta records of each set that a published generation lacks.
+
+    A device on an earlier generation updates with the delta of the current
+    set.  The pack holds every file of the set, so one pack serves all earlier
+    generations.  etc is always downloaded in full.  A role that the published
+    generation lacks has no earlier archive.  The publisher checks each listed
+    record on the server before it changes current.
+    """
+    published = {old[member]['sha256'] for member in prior['depends']}
     for role, member in sets.items():
-        if role != 'etc' and member not in old and delta_names(member)[0] not in artifacts:
-            print(f'warning: {member} has no delta records; see scripts/os-delta.py', file=sys.stderr)
+        # Three sets mean that the published generation has no comp.
+        if role == 'etc' or (role == 'comp' and len(prior['depends']) == len(REQUIRED)):
+            continue
+        if artifacts[member]['sha256'] not in published and delta_names(member)[0] not in artifacts:
+            raise SDKError(f'{member} has no delta records for the published generation; '
+                           'see scripts/os-delta.py')
 
 
 def check_publication(release, directory, previous=None, *, inherited=()):
@@ -155,7 +166,7 @@ def check_publication(release, directory, previous=None, *, inherited=()):
             data = read_bytes(local_artifact(directory, record['path']), MAX_DESCRIPTOR)
             sets = read_descriptor(data, record, artifacts)['sets']
             if name in old:
-                _warn_without_delta(sets, artifacts, old)
+                _require_deltas(sets, artifacts, old, old[name])
     retired = retired_members(old, artifacts)
     retained = retired.intersection(artifacts)
     if retained:

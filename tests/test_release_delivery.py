@@ -740,6 +740,23 @@ class DeliveryTests(unittest.TestCase):
                 self.publish(next_release)
             self.assertEqual(self.current_digest(), saved)
 
+    def next_os_generation(self, source, directory, current, *, deltas=('index', 'pack')):
+        """Add generation 2 of the changed sets to the artifacts of SOURCE."""
+        source['artifacts'] = [a for a in source['artifacts'] if a['id'] != 'os-update-sample']
+        record = json.loads((current.parent / 'os-update-sample-g1.json').read_bytes())
+        data = json_bytes(dict(record, generation=2))
+        path = 'os-update-sample-g2.json'
+        (directory / path).write_bytes(data)
+        source['artifacts'].append(dict(id='os-update-sample', target=record['target'], host=None,
+                                        path=path, kind='os-set', depends=list(record['sets'].values()),
+                                        unpacked_size=len(data), licenses=['BSD']))
+        for part in deltas:
+            path = 'base-v2.delta-' + part
+            (directory / path).write_bytes(b'delta ' + part.encode())
+            source['artifacts'].append(dict(id='set-base-delta-' + part, target=record['target'], host=None,
+                                            path=path, kind='os-set', depends=[], unpacked_size=1,
+                                            licenses=['BSD']))
+
     def test_sparse_os_update_keeps_member_identity_until_generation_advances(self):
         current, _ = self.os_update_release('current')
         self.publish(current)
@@ -754,14 +771,7 @@ class DeliveryTests(unittest.TestCase):
             seal_release(self.crypto, json_bytes(source), sparse, self.signer, self.ca.certificate,
                          sparse / 'release.p7m', reuse_current=current)
         self.assertFalse((sparse / 'release.p7m').exists())
-        source['artifacts'] = [a for a in source['artifacts'] if a['id'] != 'os-update-sample']
-        previous_record = json.loads((current.parent / 'os-update-sample-g1.json').read_bytes())
-        data = json_bytes(dict(previous_record, generation=2))
-        path = 'os-update-sample-g2.json'
-        (sparse / path).write_bytes(data)
-        source['artifacts'].append(dict(id='os-update-sample', target=previous_record['target'], host=None,
-                                        path=path, kind='os-set', depends=list(previous_record['sets'].values()),
-                                        unpacked_size=len(data), licenses=['BSD']))
+        self.next_os_generation(source, sparse, current)
         output = sparse / 'release.p7m'
         seal_release(self.crypto, json_bytes(source), sparse, self.signer, self.ca.certificate,
                      output, reuse_current=current)
@@ -769,10 +779,78 @@ class DeliveryTests(unittest.TestCase):
                         reuse_current=True, expected_current=self.current_digest())
         result = self.work / 'next'
         value, staged = release_delivery.fetch_os_update(self.crypto, self.public, self.ca.certificate,
-                                                         result, 'sample', 1, previous_record['target'])
+                                                         result, 'sample', 1, member['target'])
         self.assertTrue(staged)
         self.assertEqual(value['generation'], 2)
         self.assertEqual((result / 'base.tar.xz').read_bytes(), b'changed base')
+
+    def test_a_new_os_generation_needs_the_delta_of_each_changed_set(self):
+        current, _ = self.os_update_release('current')
+        self.publish(current)
+        saved = self.current_digest()
+        published = parse_release(self.crypto.verify_cms(current.read_bytes(), self.ca.certificate))
+
+        def candidate(name, **options):
+            source = json.loads(json.dumps(published))
+            source['release_id'] = name
+            directory = self.work / name
+            directory.mkdir()
+            next(a for a in source['artifacts'] if a['id'] == 'set-base')['path'] = 'base-v2.tar.xz'
+            (directory / 'base-v2.tar.xz').write_bytes(b'changed base')
+            self.next_os_generation(source, directory, current, **options)
+            return source, directory
+
+        source, directory = candidate('without', deltas=())
+        with self.assertRaisesRegex(SDKError, 'no delta records'):
+            seal_release(self.crypto, json_bytes(source), directory, self.signer, self.ca.certificate,
+                         directory / 'release.p7m', reuse_current=current)
+        self.assertFalse((directory / 'release.p7m').exists())
+        # A draft that was sealed without the published release meets the publisher.
+        for role in ('boot', 'etc'):
+            (directory / f'{role}-v1.tar.xz').write_bytes(('OS ' + role).encode())
+        source['artifacts'] = [a for a in source['artifacts'] if a['id'] != 'set-comp']
+        seal_release(self.crypto, json_bytes(source), directory, self.signer, self.ca.certificate,
+                     directory / 'release.p7m')
+        before = dict(self.server.objects)
+        with self.assertRaisesRegex(SDKError, 'no delta records'):
+            self.publish(directory / 'release.p7m')
+        self.assertEqual(self.server.objects, before)
+
+        source, directory = candidate('complete')
+        complete = directory / 'release.p7m'
+        seal_release(self.crypto, json_bytes(source), directory, self.signer, self.ca.certificate,
+                     complete, reuse_current=current)
+        pack = '/bucket/current/target/aarch64/base-v2.delta-pack'
+        put = self.store.put
+
+        def lose_the_pack(key, *args, **kwargs):
+            if not key.endswith('.delta-pack'):
+                return put(key, *args, **kwargs)
+
+        with patch.object(self.store, 'put', side_effect=lose_the_pack), self.assertRaises(SDKError):
+            publish_release(self.crypto, self.store, self.public, complete, self.signer, self.ca.certificate,
+                            reuse_current=True, expected_current=saved)
+        self.assertNotIn(pack, self.server.objects)
+        self.assertEqual(self.current_digest(), saved)
+        publish_release(self.crypto, self.store, self.public, complete, self.signer, self.ca.certificate,
+                        reuse_current=True, expected_current=saved)
+        self.assertNotEqual(self.current_digest(), saved)
+        self.assertIn(pack, self.server.objects)
+
+        # A later release reuses the records.  A pack that left the server stops it.
+        saved = self.current_digest()
+        later = self.work / 'later'
+        later.mkdir()
+        source['release_id'] = 'later'
+        output = later / 'release.p7m'
+        (later / 'os-update-sample-g2.json').write_bytes((directory / 'os-update-sample-g2.json').read_bytes())
+        seal_release(self.crypto, json_bytes(source), later, self.signer, self.ca.certificate,
+                     output, reuse_current=complete)
+        del self.server.objects[pack]
+        with self.assertRaises(SDKError):
+            publish_release(self.crypto, self.store, self.public, output, self.signer, self.ca.certificate,
+                            reuse_current=True, expected_current=saved)
+        self.assertEqual(self.current_digest(), saved)
 
     def test_fetch_artifact_in_an_image_build_directory(self):
         self.publish(self.release())
@@ -1360,6 +1438,10 @@ class PublicationRetryTests(unittest.TestCase):
         if generation == 2:
             write_member('primary-etc-g1')
             write_member('primary-comp-g2')
+            for part in ('index', 'pack'):
+                for role in ('boot', 'base'):
+                    identity = f'primary-{role}-g2-delta-{part}'
+                    write_artifact(identity, f'primary-{role}-g2.delta-{part}', identity.encode())
             if retain_old:
                 write_member('primary-boot-g1')
                 write_member('primary-base-g1')
