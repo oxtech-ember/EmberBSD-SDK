@@ -848,6 +848,38 @@ class QemuFirmwareInspectionTests(unittest.TestCase):
                 self.inspect()
 
 
+class GspFirmwareInspectionTests(unittest.TestCase):
+    PACKAGE = ('sysutils/nvidia-gsp-firmware', 'nvidia-gsp-firmware-570.144')
+    CHIP = 'libdata/firmware/nouveaukms/nvidia/gb202'
+    IMAGE = CHIP + '/gsp/gsp-570.144.bin'
+
+    def test_accepts_only_the_pinned_riscv_image_and_the_chip_links(self):
+        from emberbsd_sdk.binary_release import _GUEST_FIRMWARE, inspect_package
+        image = elf_header(machine=243)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'nvidia-gsp-firmware-570.144.tgz'
+
+            def build(data):
+                with tarfile.open(path, 'w:gz') as archive:
+                    member = tarfile.TarInfo(self.IMAGE)
+                    member.size, member.mode = len(data), 0o644
+                    archive.addfile(member, BytesIO(data))
+                    link = tarfile.TarInfo(self.CHIP[:-1] + '3')
+                    link.linkname, link.type = 'gb202', tarfile.SYMTYPE
+                    archive.addfile(link)
+
+            pin = (len(image), hashlib.sha256(image).hexdigest())
+            with patch.dict(_GUEST_FIRMWARE[self.PACKAGE], {self.IMAGE: pin}):
+                build(image)
+                self.assertEqual(inspect_package(path, {'arch': 'x86_64'}, package=self.PACKAGE), len(image))
+                build(image[:-1] + b'X')
+                with self.assertRaisesRegex(SDKError, 'differs from its release'):
+                    inspect_package(path, {'arch': 'x86_64'}, package=self.PACKAGE)
+            build(image)
+            with self.assertRaisesRegex(SDKError, 'invalid guest firmware member'):
+                inspect_package(path, {'arch': 'x86_64'}, package=self.PACKAGE)
+
+
 class ExactPrefixInspectionTests(unittest.TestCase):
     """The exact-prefix checks read plain tar files, so they need no pkg_tools."""
 

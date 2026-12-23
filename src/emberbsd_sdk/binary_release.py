@@ -108,6 +108,17 @@ _GUEST_FIRMWARE = {
         'libdata/firmware/powervr/rogue_36.56.104.183_v1.fw':
             (131072, '1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2'),
     },
+    # The nouveau driver loads these GSP images into the GPU: the FMC is an
+    # ELF32 file and the GSP-RM is a RISC-V ELF64 file. Take the sizes and
+    # SHA256 digests from the recipe distfiles.
+    ('sysutils/nvidia-gsp-firmware', 'nvidia-gsp-firmware-570.144'): {
+        'libdata/firmware/nouveaukms/nvidia/gb202/gsp/bootloader-570.144.bin':
+            (200812, 'd40b48e431d1707dc77af3605db358ed7a32ebfc2830eb74de2eddb4d3025071'),
+        'libdata/firmware/nouveaukms/nvidia/gb202/gsp/fmc-570.144.bin':
+            (199820, 'cb59a35c1d4bd1274d7267fd10243c29f843ff41c851b9cbd59f5af2ddd7fece'),
+        'libdata/firmware/nouveaukms/nvidia/gb202/gsp/gsp-570.144.bin':
+            (63571696, 'a8c3ebeed280323aedb51c061f321e73379cce7a9ae643a33dd03915df027f7f'),
+    },
 }
 
 
