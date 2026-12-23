@@ -162,7 +162,9 @@ def add_records(artifacts, directory, deltas):
         member = members[0]
         records = os_update.delta_names(member['id'])
         if any(item['id'] in records for item in artifacts):
-            raise SDKError(f'the draft already has delta records: {member["id"]}')
+            # Another profile published this archive with its delta records.
+            print(f'{member["id"]}: the draft already has delta records, kept', file=sys.stderr)
+            continue
         for name, suffix, part in zip(records, os_update.DELTA, ('index', 'pack')):
             path = member['path'][:-len('.tar.xz')] + _name(suffix)
             target = directory / path

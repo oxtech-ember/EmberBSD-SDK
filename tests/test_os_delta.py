@@ -111,6 +111,11 @@ class OSDeltaTests(unittest.TestCase):
         self.assertEqual([item['unpacked_size'] for item in draft[1:]], [7, 0])
         self.assertEqual((self.work / 'payload/os/base-new.delta-pack').read_bytes(), b'base2+base1')
         os_update.check_deltas({item['id']: item for item in draft})
+        # A set that another profile published keeps its records.
+        records = list(draft)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(os_delta.add_records(draft, self.work / 'payload', output), [])
+        self.assertEqual(draft, records)
         with self.assertRaisesRegex(SDKError, 'no single set'):
             os_delta.add_records([record('other', b'other', 'os/other.tar.xz')],
                                  self.work / 'other', output)

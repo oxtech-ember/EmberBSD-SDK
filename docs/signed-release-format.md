@@ -206,7 +206,7 @@ python3 scripts/os-delta.py add draft.json --directory payload --deltas deltas
 ```
 
 A delta belongs to the archive with the same SHA256. The command fails when the
-draft does not hold that archive. The publisher prints a warning for each new
+draft does not hold that archive. A set that already has records keeps them. The publisher prints a warning for each new
 set of an updated profile that has no delta. The client format is in
 `usr.sbin/ember-update/setdelta.h` of EmberBSD.
 
