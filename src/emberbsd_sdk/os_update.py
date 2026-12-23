@@ -3,6 +3,7 @@
 """Describe a generation of OS sets in one authenticated release."""
 
 import re
+import sys
 from pathlib import Path
 
 from .errors import SDKError
@@ -127,6 +128,13 @@ def check_detached_sets(previous, candidate, requested, *, retry):
         raise SDKError('OS set retirement must preserve all other records and sources')
 
 
+def _warn_without_delta(sets, artifacts, old):
+    """A device downloads a new set in full when the set has no delta."""
+    for role, member in sets.items():
+        if role != 'etc' and member not in old and delta_names(member)[0] not in artifacts:
+            print(f'warning: {member} has no delta records; see scripts/os-delta.py', file=sys.stderr)
+
+
 def check_publication(release, directory, previous=None, *, inherited=()):
     """Keep unchanged generations bound to the same descriptor and member records."""
     artifacts = {a['id']: a for a in release['artifacts']}
@@ -145,7 +153,9 @@ def check_publication(release, directory, previous=None, *, inherited=()):
                 raise SDKError('changed OS update selection requires a new generation')
         if name not in inherited:
             data = read_bytes(local_artifact(directory, record['path']), MAX_DESCRIPTOR)
-            read_descriptor(data, record, artifacts)
+            sets = read_descriptor(data, record, artifacts)['sets']
+            if name in old:
+                _warn_without_delta(sets, artifacts, old)
     retired = retired_members(old, artifacts)
     retained = retired.intersection(artifacts)
     if retained:

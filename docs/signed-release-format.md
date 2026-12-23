@@ -179,18 +179,35 @@ A set archive `ID` can have two companion records, `ID-delta-index` and
 Publish both or none, and always publish the full archive. The descriptor does
 not name them. Clients without delta support ignore them.
 
-Add the records to a draft before you seal it:
+Make the records for `base`, `comp` and `boot` in each OS release. The `etc`
+archive is always downloaded in full. The work has two steps.
+
+On the build host, after the sets are made, run:
 
 ```sh
-python3 scripts/os-delta.py draft.json --directory payload \
+python3 scripts/os-delta.py build --host-prefix PREFIX \
+    --url https://emberbsd-pkg.example --trust-root trust/emberbsd-release-root.pem \
     --tool EmberBSD/usr.sbin/ember-update/tools/ember-set-delta.py \
-    --delta BASE-ID=previous/base.tar.xz,older/base.tar.xz
+    --store /data/ember/os-archive --output deltas \
+    --set PROFILE:base=sets/base.tar.xz --set PROFILE:comp=sets/comp.tar.xz \
+    --set PROFILE:boot=boot/boot.tar.xz
 ```
 
-Make them for `base`, `comp` and `boot`, against the two previous archives of
-the same set. Keep those archives, because retirement removes them from S3.
-The `etc` archive is always downloaded in full, so it needs no records.
-The delta tool needs `zstd`. The client format is in
+The command reads the authenticated current release. It keeps the published
+archives of each profile in `--store` and checks each SHA256. A delta uses at
+most two earlier archives. Keep the store, because retirement removes archives
+from S3. A new store has only the current release. The delta tool needs `zstd`.
+
+Before you seal the draft, call `emberbsd_sdk.os_delta.add_records(artifacts,
+payload_directory, deltas)` in the composer, or run:
+
+```sh
+python3 scripts/os-delta.py add draft.json --directory payload --deltas deltas
+```
+
+A delta belongs to the archive with the same SHA256. The command fails when the
+draft does not hold that archive. The publisher prints a warning for each new
+set of an updated profile that has no delta. The client format is in
 `usr.sbin/ember-update/setdelta.h` of EmberBSD.
 
 Keep one current `boot`, `base`, `etc` and optional `comp` archive per profile.
