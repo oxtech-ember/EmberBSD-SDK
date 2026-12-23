@@ -122,6 +122,17 @@ _GUEST_FIRMWARE = {
 }
 
 
+def _guest_firmware(package):
+    """Return the pinned guest firmware of a (PKGPATH, PKGNAME) pair.
+
+    A PKGREVISION rebuilds the same release files, so it keeps the same pins.
+    """
+    if not package:
+        return {}
+    pkgpath, pkgname = package
+    return _GUEST_FIRMWARE.get((pkgpath, re.sub(r'nb[0-9]+$', '', pkgname)), {})
+
+
 def _artifact(repository, identity, path, kind, *, size=0, depends=(), licenses=('2-clause-bsd',)):
     return dict(id=identity, path=path, kind=kind, host=repository['host'], target=repository['target'],
                 size=0, sha256='0' * 64, unpacked_size=size, depends=list(depends), licenses=list(licenses))
@@ -429,7 +440,7 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
     hooks = [] if hooks is None else hooks
     info_seen = False
     unchecked, links = set(), []
-    firmware = _GUEST_FIRMWARE.get(package, {}) if target else {}
+    firmware = _guest_firmware(package) if target else {}
     firmware_seen = set()
     prefixes = local_producer_prefixes(forbidden_prefixes, [path])
     scanner = _ProducerPathScanner(prefixes)

@@ -786,7 +786,8 @@ class QemuFirmwareInspectionTests(unittest.TestCase):
 
     def test_does_not_infer_firmware_from_an_archive_name_or_elf_header(self):
         self.build([(self.HPPA, self.firmware, 0o644)])
-        for package in (None, ('other/qemu', 'qemu-11.1.4'), ('emulators/qemu', 'qemu-11.1.5')):
+        for package in (None, ('other/qemu', 'qemu-11.1.4'), ('emulators/qemu', 'qemu-11.1.5'),
+                        ('emulators/qemu', 'qemu-11.1.5nb1')):
             with self.subTest(package=package), self.assertRaisesRegex(SDKError, 'target header'):
                 self.inspect(package=package)
         self.build([('share/qemu/later.img', self.firmware, 0o644)])
@@ -818,6 +819,15 @@ class QemuFirmwareInspectionTests(unittest.TestCase):
             self.build([(name, image, 0o644), ('bin/qemu-system-hexagon', image, 0o755)])
             with self.assertRaisesRegex(SDKError, 'target header: bin/qemu-system-hexagon'):
                 self.inspect(package=package)
+
+    def test_a_package_revision_keeps_the_release_firmware(self):
+        self.build([(self.HPPA, self.firmware, 0o644)])
+        for name in ('qemu-11.1.4nb1', 'qemu-11.1.4nb12'):
+            with self.subTest(name=name):
+                self.assertEqual(self.inspect(package=('emulators/qemu', name)), len(self.firmware))
+        self.build([(self.HPPA, self.firmware[:-1] + b'X', 0o644)])
+        with self.assertRaisesRegex(SDKError, 'differs from its release'):
+            self.inspect(package=('emulators/qemu', 'qemu-11.1.4nb1'))
 
     def test_requires_exact_firmware_bytes_mode_and_path(self):
         good = (self.HPPA, self.firmware, 0o644)

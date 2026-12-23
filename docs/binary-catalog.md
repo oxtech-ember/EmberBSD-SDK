@@ -320,6 +320,7 @@ For each package path and version, the inspector accepts only the regular
 firmware files listed in [the firmware table](../src/emberbsd_sdk/binary_release.py).
 The path, mode (0644), size and SHA-256 digest must match. Verify the firmware
 against the distfiles in the Ports recipe before you add an entry.
+A PKGREVISION (`nbN`) keeps the entry of its version.
 The inspector still checks the host paths in the firmware and the target CPU
 of each emulator executable.
 Native package composition requires exactly one qualified prefix-independent or
