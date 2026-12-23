@@ -53,9 +53,11 @@ The target identity still must match the signed catalog exactly. Before accessin
 its database, native mode checks the running CPU, triplet and major ABI.
 NetBSD CPU detection uses `uname -p`, so an `evbarm` machine running AArch64
 is checked as `aarch64`; a 32-bit ARM system is not accepted as AArch64.
-pkg_tools `os_version` is the package ABI, so `11.0` matches a NetBSD 11.1 kernel.
-A different major release is refused. It does not change the package graph into host `@native` roots: use
-`install --package www/blanc`, for example. Normal `pkg_add` executes installation
+The pkg_tools `os_version` stays at `11.0` for the `netbsd-11` package ABI.
+New native packages require EmberBSD 11.2. On an older system, use
+`fetch-os-update` to download the update. Install and activate it with the
+OS update tools before you install packages. Use target roots such as
+`install --package www/blanc`. Normal `pkg_add` executes installation
 and deinstallation hooks; it receives no alternate root, foreign platform, or
 no-script flag. For a root installation into this matching live target, the client
 enables package user/group creation so services declared by packages built with

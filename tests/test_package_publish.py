@@ -788,16 +788,16 @@ class PackagePublishTests(BinaryReleaseFixture):
         self.assertEqual(result['statistics']['added'], 2)
 
     def test_resume_rechecks_the_base_before_upload(self):
-        payload = elf(needed=('libc.so.12',), imports=('puts',))
+        payload = elf(needed=('libc.so.12',), imports=('puts',), executable=True)
         repo, _, workdir = self.prepare_addition(payload=payload)
         repo['abi_roots'] = roots(self.work)
         with patch('emberbsd_sdk.package_publish.publish_release', side_effect=SDKError('offline')):
             with self.assertRaisesRegex(SDKError, 'offline'):
                 self.update(workdir)
-        library = Path(repo['abi_roots']['11.1']) / 'lib/libc.so.12'
-        library.write_bytes(elf(soname='libc.so.12', version=1101000000))
+        library = Path(repo['abi_roots']['11.2']) / 'lib/libc.so.12'
+        library.write_bytes(elf(soname='libc.so.12', version=1102000000))
         with patch('emberbsd_sdk.package_publish.publish_release') as upload:
-            with self.assertRaisesRegex(SDKError, '11.1 lacks symbol puts'):
+            with self.assertRaisesRegex(SDKError, '11.2 lacks symbol puts'):
                 self.update(workdir)
             upload.assert_not_called()
 

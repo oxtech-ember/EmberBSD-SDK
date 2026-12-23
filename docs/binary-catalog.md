@@ -69,30 +69,31 @@ not read or copied.
 ### Check the NetBSD 11 package ABI
 
 For each `netbsd-11` target or NetBSD host repository, add this field to its
-producer entry in `repositories`. Use two local base trees of that CPU.
+producer entry in `repositories`. Use one local EmberBSD 11.2 base tree for
+that CPU. The `netbsd-11` tag identifies the ABI family. The only supported
+release for new packages is 11.2.
 
 ```json
 {
   "abi_roots": {
-    "11.1": "/work/reference/aarch64/11.1",
     "11.2": "/work/reference/aarch64/11.2"
   }
 }
 ```
 
-Use directories from verified EmberBSD base sets or prepared SDK sysroots.
+Use a verified EmberBSD base set or a prepared SDK sysroot.
 Keep the original `lib`, `usr/lib` and their link targets. Reuse the same
-read-only trees across releases. Keep these inputs outside the publication
+read-only tree across releases. Keep this input outside the publication
 work directory. The publisher checks the ELF machine and the NetBSD version
-note in each `libc.so.12`. The paths stay out of the signed catalog.
+note in `libc.so.12`. The path stays out of the signed catalog.
 
 Composition and resumed publication check new packages before upload.
 Data-only packages without system requirements and unchanged catalog entries
-need no reference trees. The publisher reads system libraries on demand and
+need no reference tree. The publisher reads system libraries on demand and
 shares the results across the repository. It checks these inputs.
 
-- System `REQUIRES` paths under `/lib` and `/usr/lib` must resolve in both
-  trees under the SDK's target library rules.
+- System `REQUIRES` paths under `/lib` and `/usr/lib` must resolve in the
+  reference tree under the SDK's target library rules.
 - Each system `DT_NEEDED` library and its dependencies must be present.
   A plugin can omit package libraries from `REQUIRES`. For these libraries,
   the publisher checks exact names in the runtime graph of the consumer.
@@ -104,15 +105,14 @@ shares the results across the repository. It checks these inputs.
   a direct dependency. The publisher checks these imports too.
   Undefined weak imports can remain unresolved. For plugins and mixed
   package and system dependencies, the check covers versioned system
-  imports and symbols supplied by either base. It cannot attribute other
-  unversioned imports to a specific provider.
+  imports. It cannot attribute unversioned imports to a specific provider.
 
 Both target packages and NetBSD host packages with an exact prefix need a
 provider in their runtime graph for each required file under the prefix.
 For a host library in the prefix, a system link can also supply the file.
-The link must resolve to that file in both base trees.
-If a check fails, rebuild the package with the common ABI and retry.
-Also run the consumer on the supported bases with `LD_BIND_NOW=1`.
+The link must resolve to that file in the 11.2 base tree.
+If a check fails, rebuild the package against the 11.2 sysroot and retry.
+Also run the consumer on EmberBSD 11.2 with `LD_BIND_NOW=1`.
 Static inspection cannot check names computed at run time for `dlsym` or kernel behavior.
 
 ### Publish an LLVM sysroot and its packages together

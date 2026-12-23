@@ -11,7 +11,8 @@ from .errors import SDKError
 from .paths import open_regular, verify_stable
 from .requires import in_target, resolve_target
 
-_RELEASES = {'11.1': 1101000000, '11.2': 1102000000}
+PACKAGE_RELEASE = '11.2'
+_NETBSD_VERSION = 1102000000
 _MAX_SYMBOLS = 1_000_000
 _MAX_VERSIONS = 32768
 _NETBSD_IDENT = struct.pack('<III', 7, 4, 1) + b'NetBSD\0\0'
@@ -171,29 +172,28 @@ def reference_roots(repo):
     platform = repo.get('target') or repo.get('host') or {}
     roots = repo['abi_roots']
     if (platform.get('os', 'NetBSD') != 'NetBSD' or platform.get('abi') != 'netbsd-11'
-            or not isinstance(roots, dict) or roots.keys() != _RELEASES.keys()
+            or not isinstance(roots, dict) or roots.keys() != {PACKAGE_RELEASE}
             or any(not isinstance(p, str) or not Path(p).is_absolute() for p in roots.values())):
-        raise SDKError('netbsd-11 abi_roots requires absolute directories for 11.1 and 11.2')
+        raise SDKError(f'netbsd-11 abi_roots requires one absolute directory for {PACKAGE_RELEASE}')
     return roots
 
 
 class _Base:
     """Read only libraries in the package's system dependency closure."""
 
-    def __init__(self, root, version, machine):
-        self.version = version
+    def __init__(self, root, machine):
         self.machine = machine
         self.root = Path(root).resolve(strict=True)
         self.cache = {}
         self.required = set()
         libc = self.library('libc.so.12')
-        if libc is None or libc.version != _RELEASES[version]:
-            raise SDKError(f'expected NetBSD {version} identification in libc.so.12: {root}')
+        if libc is None or libc.version != _NETBSD_VERSION:
+            raise SDKError(f'expected NetBSD {PACKAGE_RELEASE} identification in libc.so.12: {root}')
 
     def require(self, path):
         if path not in self.required:
             if not in_target(self.root, path):
-                raise SDKError(f'NetBSD {self.version} lacks required file {path}')
+                raise SDKError(f'NetBSD {PACKAGE_RELEASE} lacks required file {path}')
             self.required.add(path)
 
     def library(self, name):
@@ -209,7 +209,7 @@ class _Base:
                     item = linkage(handle, before.st_size, str(path), self.machine, provider=True)
                 verify_stable(path, before)
                 if item is None or item.soname != name:
-                    raise SDKError(f'invalid NetBSD {self.version} provider for {name}: {path}')
+                    raise SDKError(f'invalid NetBSD {PACKAGE_RELEASE} provider for {name}: {path}')
             self.cache[name] = item
         return self.cache[name]
 
@@ -221,7 +221,7 @@ class _Base:
                 continue
             item = self.library(name)
             if not item:
-                raise SDKError(f'NetBSD {self.version} lacks library {name}')
+                raise SDKError(f'NetBSD {PACKAGE_RELEASE} lacks library {name}')
             result[name] = item.exports
             pending.extend(item.needed)
         return result
@@ -231,25 +231,23 @@ class PackageABI:
     """One reference cache per repository. Check only new package payloads."""
 
     def __init__(self, roots, machine):
-        self.roots, self.machine, self._bases = roots, machine, None
+        self.roots, self.machine, self._base = roots, machine, None
 
-    def bases(self):
-        if self._bases is None:
-            if not self.roots:
-                raise SDKError('netbsd-11 publication requires abi_roots for 11.1 and 11.2')
-            self._bases = tuple(_Base(self.roots[v], v, self.machine) for v in _RELEASES)
-        return self._bases
+    def base(self):
+        if self._base is None:
+            if not self.roots or self.roots.keys() != {PACKAGE_RELEASE}:
+                raise SDKError(f'netbsd-11 publication requires abi_roots for {PACKAGE_RELEASE}')
+            self._base = _Base(self.roots[PACKAGE_RELEASE], self.machine)
+        return self._base
 
     def system_link(self, path):
         """A base library can have a link into the package prefix."""
         if not self.roots:
             return False
-        for base in self.bases():
-            target = resolve_target(base.root, path)
-            if not target or not any(resolve_target(base.root, directory + Path(path).name) == target
-                                     for directory in ('/lib/', '/usr/lib/')):
-                return False
-        return True
+        root = self.base().root
+        target = resolve_target(root, path)
+        return bool(target) and any(resolve_target(root, directory + Path(path).name) == target
+                                    for directory in ('/lib/', '/usr/lib/'))
 
     def check(self, record, objects, *, providers=()):
         try:
@@ -262,8 +260,7 @@ class PackageABI:
         requires = record.get('REQUIRES', ())
         for path in requires:
             if path.startswith(('/lib/', '/usr/lib/')):
-                for base in self.bases():
-                    base.require(path)
+                self.base().require(path)
         if not objects:
             return
         # Do not resolve Ports libraries against an unrelated host or sysroot.
@@ -281,7 +278,7 @@ class PackageABI:
             for soname in obj.needed:
                 if any(p == soname or p.startswith(soname + '.') for p in external):
                     continue
-                if soname in packaged and not any(base.library(soname) for base in self.bases()):
+                if soname in packaged and not self.base().library(soname):
                     continue
                 system.add(soname)
             if not system and not obj.imports:
@@ -291,21 +288,15 @@ class PackageABI:
             base_names = system if obj.executable else system | {'libc.so.12'}
             complete = obj.executable and system == set(obj.needed)
             try:
-                views = [(base.version, base.closure(base_names)) for base in self.bases()]
+                exports = self.base().closure(base_names)
             except SDKError as exc:
                 raise SDKError(f'{member}: {exc}') from exc
             for owner, symbol in obj.imports:
-                if owner and owner not in base_names:
+                if owner:
+                    if owner not in base_names or symbol in exports[owner]:
+                        continue
+                elif not complete or any(symbol in names for names in exports.values()):
+                    # A plugin can import unversioned symbols from its loader.
                     continue
-                # Plugins can import symbols from their loader. With mixed
-                # providers, attribute only imports known to a base library.
-                available = [
-                    symbol in exports[owner] if owner else
-                    any(symbol in names for names in exports.values())
-                    for _, exports in views]
-                if not any(available) and not owner and not complete:
-                    continue
-                for (version, _), present in zip(views, available):
-                    if not present:
-                        source = owner or ', '.join(sorted(base_names))
-                        raise SDKError(f'{member}: NetBSD {version} lacks symbol {symbol} ({source})')
+                source = owner or ', '.join(sorted(base_names))
+                raise SDKError(f'{member}: NetBSD {PACKAGE_RELEASE} lacks symbol {symbol} ({source})')

@@ -25,7 +25,7 @@ class NativeTargetTests(unittest.TestCase):
         self.host = patch.multiple('emberbsd_sdk.package_install.platform',
                                    system=Mock(return_value='NetBSD'),
                                    machine=Mock(return_value='amd64'),
-                                   release=Mock(return_value='11.0'))
+                                   release=Mock(return_value='11.2'))
         self.host.start()
         self.addCleanup(self.host.stop)
         self.cpu = patch('emberbsd_sdk.package_install.native_cpu', return_value='amd64')
@@ -54,8 +54,20 @@ class NativeTargetTests(unittest.TestCase):
         with patch('emberbsd_sdk.package_install.native_cpu', return_value='aarch64'):
             with self.assertRaises(SDKError):
                 install_paths(self.cfg)
-        with patch('emberbsd_sdk.package_install.platform.release', return_value='11.1'):
-            self.assertEqual(install_paths(self.cfg)[0], Path(self.cfg['prefix']))
+
+    def test_native_packages_require_the_supported_release(self):
+        crypto = Mock()
+        installer = PackageInstaller(crypto, self.root / 'trust')
+        host = dict(self.cfg, host=dict(os='NetBSD', abi='netbsd-11', arch='amd64'))
+        del host['target']
+        for release in ('11.0', '11.1', '11.20', '11.99.11'):
+            with self.subTest(release=release), \
+                    patch('emberbsd_sdk.package_install.platform.release', return_value=release):
+                for config in (self.cfg, host):
+                    with self.assertRaisesRegex(SDKError, 'update EmberBSD to 11.2'):
+                        installer.install(self.root / 'fixture.tgz', config)
+        crypto.verify_package.assert_not_called()
+        self.assertFalse(Path(self.cfg['pkgdb']).exists())
 
     def test_pkg_add_native_arguments_and_hook_path(self):
         trust = self.root / 'trust'; trust.write_bytes(b'trust')

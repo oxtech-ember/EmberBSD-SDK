@@ -6,8 +6,8 @@ import struct
 
 
 def elf(*, machine=183, needed=(), imports=(), weak=(), exports=(),
-        soname=None, version=None):
-    """Return a little-endian, sectionless ELF64 shared object."""
+        soname=None, version=None, executable=False):
+    """Return a little-endian, sectionless ELF64 object."""
     names = [b'']
     offsets = {b'': 0}
 
@@ -73,7 +73,7 @@ def elf(*, machine=183, needed=(), imports=(), weak=(), exports=(),
         phdrs.append(struct.pack('<IIQQQQQQ', 4, 4, note_off, note_off,
                                  note_off, len(note), len(note), 4))
     ident = b'\x7fELF' + bytes((2, 1, 1, 0, 0)) + bytes(7)
-    header = struct.pack('<16sHHIQQQIHHHHHH', ident, 3, machine, 1, 0,
+    header = struct.pack('<16sHHIQQQIHHHHHH', ident, 2 if executable else 3, machine, 1, 0,
                          phoff, 0, 0, 64, phsize, phnum, 0, 0, 0)
     image = bytearray(cursor + len(note))
     image[:64] = header
@@ -87,14 +87,10 @@ def elf(*, machine=183, needed=(), imports=(), weak=(), exports=(),
 
 
 def roots(directory, machine=183):
-    """Two bases share a SONAME but only 11.2 supplies free_sized."""
-    result = {}
-    for release, number, names in [('11.1', 1101000000, ('puts',)),
-                                   ('11.2', 1102000000, ('puts', 'free_sized'))]:
-        root = directory / release
-        lib = root / 'lib'
-        lib.mkdir(parents=True)
-        (lib / 'libc.so.12').write_bytes(elf(machine=machine, soname='libc.so.12',
-                                             exports=names, version=number))
-        result[release] = str(root.resolve())
-    return result
+    """The 11.2 libc provides free_sized under the same SONAME."""
+    root = directory / '11.2'
+    lib = root / 'lib'
+    lib.mkdir(parents=True)
+    (lib / 'libc.so.12').write_bytes(elf(machine=machine, soname='libc.so.12',
+                                        exports=('puts', 'free_sized'), version=1102000000))
+    return {'11.2': str(root.resolve())}

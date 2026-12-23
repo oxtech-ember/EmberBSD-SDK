@@ -18,13 +18,14 @@ from .host_identity import native_cpu
 from .package_inventory import installed_inventory
 from .paths import open_regular, verify_stable
 from . import package_relocation, prefix_lock
+from .release_abi import PACKAGE_RELEASE
 from .release_signing import read_bytes
 
 PORTABLE_PREFIX = package_relocation.INDEPENDENT
 
 
 def native_abi(release):
-    """ABI label of a running NetBSD release: netbsd-<major>, also for trunk."""
+    """Return the major ABI label of a NetBSD release."""
     return 'netbsd-' + release.split('.', 1)[0]
 
 
@@ -33,9 +34,8 @@ def _native_target(config):
     target = config['target']
     definitions = [value for value in TARGETS.values() if _arch(value['arch']) == _arch(target['arch'])]
     release = platform.release()
-    # pkg_tools os_version stays on the package ABI (11.0) while uname -r
-    # can be a later kernel in the same major release (11.1). The ABI field
-    # still has to be netbsd-<major>.
+    # Check the major identity here so an older system can fetch an OS
+    # update. Check the supported release before installing packages.
     if (platform.system() != 'NetBSD' or _arch(native_cpu()) != _arch(target['arch']) or
             len(definitions) != 1 or target['triplet'] != definitions[0]['triplet'] or
             str(config.get('os_version', '')).split('.', 1)[0] != release.split('.', 1)[0] or
@@ -236,6 +236,10 @@ class PackageInstaller:
         return str(Path(package).absolute()), json.dumps(config, sort_keys=True)
 
     def check(self, package, config, *, visit=None):
+        identity = config.get('target') or config.get('host') or {}
+        if (identity.get('abi') == 'netbsd-11' and install_mode(config) == 'native'
+                and platform.system() == 'NetBSD' and platform.release() != PACKAGE_RELEASE):
+            raise SDKError(f'update EmberBSD to {PACKAGE_RELEASE} before installing packages')
         self.crypto.verify_package(package, self.trust)
         result = inspect_install_paths(package, config, visit=visit)
         self._checked[self._check_key(package, config)] = result
