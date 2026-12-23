@@ -136,6 +136,72 @@ Rectangle { width: 400; height: 400
         self.assertIn(", 1000) != 0", result)
         self.assertIn("int64_t _eqml_wide_", result)
 
+    def test_behavior_easing_on_item_and_image_coordinates(self):
+        source = """import QtQuick
+Rectangle { width: 40; height: 40
+    Item { id: pages; width: 80; height: 40
+        Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } } }
+    MouseArea { anchors.fill: parent; onClicked: pages.x = -40 }
+}"""
+        self.assertIn("eqml_ui_animate(ui, 1, EQML_AXIS_X, -40, 300, EQML_OUT_CUBIC) != 0",
+                      compile_scene(source))
+
+    def test_declared_animations_become_tracks(self):
+        source = """import QtQuick
+Rectangle { width: 40; height: 40
+    Item { width: 5; height: 5
+        NumberAnimation on opacity { from: 0.2; to: 1; duration: 900; loops: Animation.Infinite; easing.type: Easing.InOutSine }
+        SequentialAnimation on x {
+            loops: 3
+            NumberAnimation { from: -5; to: 9; duration: 100; easing.type: Easing.OutBack }
+            PauseAnimation { duration: 50 }
+            NumberAnimation { to: 0; duration: 10 }
+        }
+    }
+}"""
+        result = compile_scene(source)
+        for line in (
+            "{ .to = 255, .duration = 900, .easing = EQML_IN_OUT_SINE },",
+            "{ .node = 1, .axis = EQML_AXIS_OPACITY, .from = 51, .has_from = 1, .loops = 0, "
+            ".keys = _eqml_keys_0, .key_count = 1 },",
+            "{ .to = 9, .duration = 100, .easing = EQML_OUT_BACK },",
+            "{ .duration = 50, .pause = 1 },",
+            "{ .node = 1, .axis = EQML_AXIS_X, .from = -5, .has_from = 1, .loops = 3, "
+            ".keys = _eqml_keys_1, .key_count = 3 },",
+            ".tracks = tracks, .track_count = sizeof(tracks) / sizeof(tracks[0])"):
+            self.assertIn(line, result)
+
+    def test_refuse_unsupported_or_conflicting_animations(self):
+        number = "NumberAnimation on x { to: 9; duration: 5 }"
+        cases = [
+            ("Item { NumberAnimation on width { to: 9; duration: 5 } }", "only x, y or opacity"),
+            ("Item { NumberAnimation on x { duration: 5 } }", "requires to"),
+            ("Item { NumberAnimation on x { to: 5 } }", "requires duration"),
+            ("Item { NumberAnimation on x { to: 5; duration: 0 } }", "duration above zero"),
+            ("Item { NumberAnimation on x { to: 5; duration: 5; loops: 0 } }", "integer outside"),
+            ("Item { NumberAnimation on opacity { to: 2; duration: 5 } }", "between zero and one"),
+            ("Item { NumberAnimation on x { to: 5; duration: 5; easing.type: Easing.InExpo } }", "Easing.Linear"),
+            ("Item { SequentialAnimation on x { PauseAnimation { duration: 5 } "
+             "NumberAnimation { from: 1; to: 5; duration: 5 } } }", "supports only to, duration"),
+            ("Item { SequentialAnimation on x { ColorAnimation { } } }", "supports one loops field"),
+            (f"Item {{ {number}; {number} }}", "duplicate animation on x"),
+            (number, "requires a nested"),
+            ("Rectangle { width: 5; height: 5; anchors.horizontalCenter: parent.horizontalCenter; "
+             f"{number} }} MouseArea {{ }}", "conflicts with anchors"),
+            (f"Item {{ anchors.left: parent.left; {number} }}", "conflicts with anchors"),
+            ("Item { anchors.top: parent.top; NumberAnimation on y { to: 9; duration: 5 } }",
+             "conflicts with anchors"),
+            (f"Rectangle {{ id: box; {number}; Behavior on x {{ NumberAnimation {{ duration: 5 }} }} }}",
+             "conflicts with Behavior on x"),
+            (f"Rectangle {{ id: box; {number} }} MouseArea {{ onClicked: box.x = 4 }}",
+             "controlled by an animation"),
+            (f"Rectangle {{ id: box; {number} }} MouseArea {{ drag.target: box; drag.axis: Drag.XAxis; "
+             "drag.minimumX: 0; drag.maximumX: 9 }", "conflicts with a drag"),
+        ]
+        for body, reason in cases:
+            with self.subTest(body=body), self.assertRaisesRegex(QmlError, reason):
+                compile_scene("import QtQuick\nRectangle { width: 40; height: 40\n" + body + "\n}")
+
     def test_coordinate_assignment_is_immediate_without_behavior(self):
         source = '''import QtQuick
 Rectangle { width: 40; height: 40
@@ -177,7 +243,7 @@ Rectangle { width: 40; height: 40
                     Behavior on x { NumberAnimation { duration: 200; loops: 2 } }
                 }
                 MouseArea {}
-            }''', "NumberAnimation supports only one duration"),
+            }''', "NumberAnimation supports only duration, easing.type"),
             ('''Rectangle { width: 20; height: 20
                 Rectangle { id: box; width: 5; height: 5
                     Behavior on x { NumberAnimation { duration: 2147483648 } }

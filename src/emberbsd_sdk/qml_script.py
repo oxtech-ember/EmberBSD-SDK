@@ -510,6 +510,13 @@ class Emitter:
                           "{ errno = E2BIG; return -1; }")
         return Value(name, "string")
 
+    def set_coordinate(self, prefix, spec, value):
+        easing = spec.get("easing", "EQML_LINEAR")
+        call = "eqml_ui_set_coordinate" if easing == "EQML_LINEAR" else "eqml_ui_animate"
+        last = "" if easing == "EQML_LINEAR" else f", {easing}"
+        self.lines.append(prefix + f"if ({call}(ui, {spec['node']}, {spec['axis']}, {value.c}, "
+                          f"{spec['duration_ms']}{last}) != 0) return -1;")
+
     def statement(self, statement, indent=1):
         prefix = "\t" * indent
         if statement.op == "block":
@@ -556,7 +563,7 @@ class Emitter:
                         self.fail(spec.get("anchor_error", f"{path} is not writable"))
                     if value.type != "int":
                         self.fail(f"coordinate assignment requires an integer: {path}")
-                    self.lines.append(prefix + f"if (eqml_ui_set_coordinate(ui, {spec['node']}, {spec['axis']}, {value.c}, {spec['duration_ms']}) != 0) return -1;")
+                    self.set_coordinate(prefix, spec, value)
                     return
                 spec = self.slot(path)
                 if "visible_node" in spec:
@@ -599,7 +606,7 @@ class Emitter:
             if right.type != "int":
                 self.fail("coordinate arithmetic requires an integer")
             value = self.integer_math(current, statement.args[0][0], right)
-            self.lines.append(prefix + f"if (eqml_ui_set_coordinate(ui, {spec['node']}, {spec['axis']}, {value.c}, {spec['duration_ms']}) != 0) return -1;")
+            self.set_coordinate(prefix, spec, value)
         elif statement.op == "expr":
             expr = statement.args[0]
             if expr.op == "call":

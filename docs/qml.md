@@ -79,7 +79,7 @@ Mouse input fields, supported Qt button/modifier constants, text slots,
 labels may be literal strings; mutable labels use stable Runtime string slots.
 Handlers may read and assign `id.visible` as a boolean. Initial visibility
 defaults to true and accepts a boolean literal. Hiding a parent also hides its
-children. Interactive rectangles accept literal opacity from zero through one
+children. Interactive `Rectangle`, `Item` and `Image` nodes accept literal opacity from zero through one
 and the existing `containsPress` binding. A transparent visible item can still
 receive pointer events.
 
@@ -100,13 +100,40 @@ signal through its Runtime signal handler. `console.log()` uses the separate
 diagnostic callback. Signal names must be unique within the supported scene
 namespace. Signals have no arguments or return value.
 
-Identified `Rectangle` nodes also support `x` and `y` reads and assignments in
-handlers. `+=` uses checked signed 32-bit arithmetic. An axis with no anchor
+Identified `Rectangle`, `Item` and `Image` nodes also support `x` and `y` reads
+and assignments in handlers. `+=` uses checked signed 32-bit arithmetic. An axis with no anchor
 updates immediately; `Behavior on x` or `Behavior on y` accepts only
-`NumberAnimation { duration: <integer> }` and animates assignments to that
-axis. Coordinate writes to an anchored axis and behaviors on anchored axes are
-rejected. Other animation properties and animation types are outside this
-profile.
+`NumberAnimation` with `duration` and an optional `easing.type`, and animates
+assignments to that axis. Coordinate writes to an anchored axis and behaviors on
+anchored axes are rejected.
+
+### Declared animations
+
+A nested `Rectangle`, `Item` or `Image` can declare one animation for each of
+`x`, `y` and `opacity`. It starts with the scene and needs no handler:
+
+```qml
+Image {
+    source: "planet.png"
+    SequentialAnimation on y {
+        loops: Animation.Infinite
+        NumberAnimation { to: 40; duration: 900; easing.type: Easing.InOutSine }
+        PauseAnimation { duration: 200 }
+        NumberAnimation { to: 90; duration: 900; easing.type: Easing.InOutSine }
+    }
+    NumberAnimation on opacity { from: 0.3; to: 1; duration: 1500; loops: Animation.Infinite }
+}
+```
+
+`to` and `duration` are required. `from` is permitted in a `NumberAnimation` on a
+property and in the first object of a `SequentialAnimation`. `loops` is a
+positive integer or `Animation.Infinite`. `easing.type` accepts `Linear`,
+`InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `InSine`,
+`OutSine`, `InOutSine`, `InBack`, `OutBack`, `InBounce` and `OutBounce`. The
+compiler refuses a `Behavior`, an anchor, a drag or an assignment for a property
+that has such an animation. Other animation types are outside this profile. A
+scene with a declared animation is interactive, also without a `MouseArea`.
+
 Unsupported QML or JavaScript constructs fail with a source location instead
 of being emitted as target code.
 

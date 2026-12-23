@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
 """Compile the EmberBSD embedded QML profile to the eqml scene ABI."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
@@ -42,12 +42,28 @@ class Item:
     handlers: dict
     properties: dict
     behaviors: dict
+    animations: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class RawValue:
     source: str
     token: Token
+
+
+@dataclass(frozen=True)
+class Animation:
+    """One property animation: a list of (to, duration, easing) keys."""
+    token: Token
+    start: object
+    loops: int
+    keys: list
+
+
+# QML Easing types and the Runtime curves with the same formulas.
+EASINGS = {name: "EQML_" + re.sub(r"(?<!^)([A-Z])", r"_\1", name).upper() for name in (
+    "Linear", "InQuad", "OutQuad", "InOutQuad", "InCubic", "OutCubic", "InOutCubic",
+    "InSine", "OutSine", "InOutSine", "InBack", "OutBack", "InBounce", "OutBounce")}
 
 
 # The opaque basic SVG color keywords. Qt's "green" is distinct from "lime".
@@ -283,11 +299,107 @@ class Parser:
         check_anchors(fields, end)
         return Item("Text", fields, [], handlers, {}, {})
 
+    def easing(self):
+        token = self.current
+        kind, dot, name = self.path().partition(".")
+        if kind != "Easing" or name not in EASINGS:
+            raise token.error("easing.type requires one of Easing." + ", ".join(EASINGS))
+        return EASINGS[name]
+
+    def animated_value(self, prop):
+        if prop != "opacity":
+            return self.integer(-(2**31), 2**31 - 1)
+        token = self.take()
+        if not re.fullmatch(r"[01](\.[0-9]+)?", token.text) or float(token.text) > 1:
+            raise token.error("opacity must be between zero and one")
+        return int(float(token.text) * 255 + 0.5)
+
+    def animation_fields(self, start, allowed, prop=None):
+        """Read the body of an animation object after its name."""
+        fields = {}
+        self.take("{")
+        while self.current.text != "}":
+            token = self.current
+            key = self.path()
+            if key not in allowed:
+                raise token.error(f"{start.text} supports only {', '.join(allowed)}")
+            if key in fields:
+                raise token.error(f"duplicate {start.text} field {key}")
+            self.take(":")
+            if key == "duration":
+                fields[key] = self.integer(0, 2**31 - 1)
+            elif key == "easing.type":
+                fields[key] = self.easing()
+            elif key == "loops":
+                fields[key] = self.loops()
+            else:
+                fields[key] = self.animated_value(prop)
+            self.finish_field()
+        self.take("}")
+        if "duration" not in fields:
+            raise start.error(f"{start.text} requires duration")
+        return fields
+
+    def loops(self):
+        if self.current.text != "Animation":
+            return self.integer(1, 2**31 - 1)
+        token = self.current
+        if self.path() != "Animation.Infinite":
+            raise token.error("loops requires a positive integer or Animation.Infinite")
+        return 0
+
+    def property_animation(self, start):
+        """NumberAnimation or SequentialAnimation as a property value source."""
+        self.take("on")
+        token = self.name()
+        prop = token.text
+        if prop not in ("x", "y", "opacity"):
+            raise token.error("animations support only x, y or opacity")
+        first, loops, keys = None, 1, []
+
+        def number(name, fields):
+            if "to" not in fields:
+                raise name.error("NumberAnimation requires to")
+            keys.append((fields["to"], fields["duration"], fields.get("easing.type", "EQML_LINEAR")))
+
+        if start.text == "NumberAnimation":
+            fields = self.animation_fields(
+                start, ("from", "to", "duration", "easing.type", "loops"), prop)
+            number(start, fields)
+            first, loops = fields.get("from"), fields.get("loops", 1)
+        else:
+            self.take("{")
+            seen = False
+            while self.current.text != "}":
+                name = self.name()
+                if name.text == "loops" and not seen:
+                    seen = True
+                    self.take(":")
+                    loops = self.loops()
+                    self.finish_field()
+                elif name.text == "NumberAnimation":
+                    allowed = ("to", "duration", "easing.type")
+                    fields = self.animation_fields(
+                        name, ("from",) + allowed if not keys else allowed, prop)
+                    number(name, fields)
+                    first = fields.get("from", first)
+                elif name.text == "PauseAnimation":
+                    keys.append((None, self.animation_fields(name, ("duration",))["duration"], None))
+                else:
+                    raise name.error("SequentialAnimation supports one loops field, "
+                                     "NumberAnimation and PauseAnimation")
+                if self.current.text == ";":
+                    self.take(";")
+            self.take("}")
+        if not any(duration for _, duration, _ in keys):
+            raise start.error(f"{start.text} requires a duration above zero")
+        return prop, Animation(start, first, loops, keys)
+
     def container(self, kind, depth, properties):
         if depth > 64:
             raise self.current.error("at most 64 nested containers are supported")
         self.take("{")
-        fields, children, handlers, declared, behaviors = {}, [], {}, {}, {}
+        fields, children, handlers, declared, behaviors, animations = {}, [], {}, {}, {}, {}
         while self.current.text != "}":
             start = self.name()
             key = start.text
@@ -362,21 +474,19 @@ class Parser:
                 self.take("{")
                 if self.name().text != "NumberAnimation":
                     raise self.last.error("Behavior requires NumberAnimation")
-                self.take("{")
-                duration = None
-                while self.current.text != "}":
-                    field = self.name()
-                    if field.text != "duration" or duration is not None:
-                        raise field.error("NumberAnimation supports only one duration")
-                    self.take(":")
-                    duration = self.integer(0, 2**31 - 1)
-                    self.finish_field()
-                self.take("}")
+                number = self.animation_fields(self.last, ("duration", "easing.type"))
                 self.finish_field()
                 self.take("}")
-                if duration is None:
-                    raise start.error("NumberAnimation requires duration")
-                behaviors[axis] = duration
+                behaviors[axis] = (number["duration"], number.get("easing.type", "EQML_LINEAR"))
+                self.finish_field()
+                continue
+            elif key in ("NumberAnimation", "SequentialAnimation"):
+                if depth == 0 or kind not in ("Rectangle", "Item", "Image"):
+                    raise start.error(f"{key} requires a nested Rectangle, Item or Image")
+                prop, animation = self.property_animation(start)
+                if prop in animations:
+                    raise start.error(f"duplicate animation on {prop}")
+                animations[prop] = animation
                 self.finish_field()
                 continue
             else:
@@ -402,7 +512,7 @@ class Parser:
                     fields[key] = self.color()
                 elif key == "objectName":
                     fields[key] = self.string()
-                elif (kind == "Rectangle" and key == "opacity") or (
+                elif (kind in ("Rectangle", "Item", "Image") and key == "opacity") or (
                     kind in ("Rectangle", "Item", "MouseArea", "Image") and key == "visible"):
                     fields[key] = self.raw_value()
                 elif kind == "Grid" and key == "columns":
@@ -454,7 +564,7 @@ class Parser:
             check_anchors(fields, end)
             if kind == "Grid":
                 place_grid(fields, children, end)
-        return Item(kind, fields, children, handlers, declared, behaviors)
+        return Item(kind, fields, children, handlers, declared, behaviors, animations)
 
     def scene(self):
         self.take("import")
@@ -842,6 +952,16 @@ def _interactive_opacity(raw, nodes, ids):
     return ids[area_name], int((1.0 - opacity) * 255 + 0.5), 0
 
 
+def _anchored(fields):
+    """Tell for each axis whether an anchor controls it."""
+    return {
+        "x": any(key in fields for key in ("anchors.fill", "anchors.left", "anchors.right",
+                                             "anchors.horizontalCenter", "anchors.centerIn")),
+        "y": any(key in fields for key in ("anchors.fill", "anchors.top", "anchors.bottom",
+                                             "anchors.verticalCenter", "anchors.centerIn")),
+    }
+
+
 def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signals):
     signal_paths = {f'{root.fields["id"]}.{signal}': signal for signal in root_signals}
     if properties:
@@ -868,28 +988,29 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
         ident = item.fields.get("id")
         if not ident:
             if item.behaviors:
-                raise QmlError("Behavior requires an identified Rectangle")
+                raise QmlError("Behavior requires an identified Rectangle, Item or Image")
             continue
-        if item.behaviors and item.kind != "Rectangle":
-            raise QmlError("Behavior is supported only on Rectangle coordinates")
-        if item.kind != "Rectangle":
+        if item.kind not in ("Rectangle", "Item", "Image"):
+            if item.behaviors:
+                raise QmlError("Behavior is supported only on Rectangle, Item and Image coordinates")
             continue
         fields = item.fields
-        anchored = {
-            "x": any(key in fields for key in ("anchors.fill", "anchors.left", "anchors.right",
-                                                 "anchors.horizontalCenter", "anchors.centerIn")),
-            "y": any(key in fields for key in ("anchors.fill", "anchors.top", "anchors.bottom",
-                                                 "anchors.verticalCenter", "anchors.centerIn")),
-        }
+        anchored = _anchored(fields)
         for axis in ("x", "y"):
             if axis in item.behaviors and anchored[axis]:
                 raise QmlError(f"Behavior on {axis} conflicts with anchors")
+            if axis in item.behaviors and axis in item.animations:
+                raise item.animations[axis].token.error(
+                    f"animation on {axis} conflicts with Behavior on {axis}")
+            duration, easing = item.behaviors.get(axis, (0, "EQML_LINEAR"))
             coordinates[f"{ident}.{axis}"] = {
                 "node": index,
                 "axis": "EQML_AXIS_X" if axis == "x" else "EQML_AXIS_Y",
-                "duration_ms": item.behaviors.get(axis, 0),
-                "writable": not anchored[axis],
-                "anchor_error": f"{axis} is controlled by anchors",
+                "duration_ms": duration,
+                "easing": easing,
+                "writable": not anchored[axis] and axis not in item.animations,
+                "anchor_error": f"{axis} is controlled by " + (
+                    "anchors" if anchored[axis] else "an animation"),
             }
 
     # Find Texts whose values can be changed by handlers before assigning the
@@ -959,6 +1080,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
     # Fill node records after all ids and text slots are known. Geometry used
     # in arithmetic bindings is static for this profile except drag motion.
     records = []
+    animation_lines, tracks = [], []
     bottom_dependencies = {}
     root_fields = root.fields
     for index, item in enumerate(nodes):
@@ -1109,6 +1231,10 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
                 if axis_name not in axes:
                     raise (axis.token.error("unsupported drag.axis") if axis else QmlError("drag.target requires drag.axis"))
                 drag_axes = axes[axis_name]
+                for bit, name_ in ((1, "x"), (2, "y")):
+                    if drag_axes & bit and name_ in nodes[drag_target].animations:
+                        raise nodes[drag_target].animations[name_].token.error(
+                            f"animation on {name_} conflicts with a drag")
                 for key, dest in (("drag.minimumX", "min_x"), ("drag.maximumX", "max_x"),
                                   ("drag.minimumY", "min_y"), ("drag.maximumY", "max_y")):
                     raw = fields.get(key)
@@ -1142,6 +1268,21 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
             signal_masks[index], key=lambda value: list(("EQML_ENTERED", "EQML_EXITED", "EQML_PRESSED",
             "EQML_RELEASED", "EQML_CLICKED", "EQML_DOUBLE_CLICKED", "EQML_PRESS_AND_HOLD",
             "EQML_TEXT_CHANGED")).index(value))) or "0"
+        for prop, animation in item.animations.items():
+            if prop == "opacity" and opacity_area >= 0:
+                raise animation.token.error("animation on opacity conflicts with an opacity binding")
+            if prop in ("x", "y") and _anchored(fields)[prop]:
+                raise animation.token.error(f"animation on {prop} conflicts with anchors")
+            keys = f"_eqml_keys_{len(tracks)}"
+            animation_lines.append(f"static const struct eqml_key {keys}[] = {{")
+            for to, duration, easing in animation.keys:
+                animation_lines.append(f"    {{ .duration = {duration}, .pause = 1 }}," if to is None else
+                    f"    {{ .to = {to}, .duration = {duration}, .easing = {easing} }},")
+            animation_lines.append("};")
+            start = animation.start
+            tracks.append(f"    {{ .node = {index}, .axis = EQML_AXIS_{prop.upper()}, "
+                f".from = {start or 0}, .has_from = {int(start is not None)}, .loops = {animation.loops}, "
+                f".keys = {keys}, .key_count = {len(animation.keys)} }},")
         text_slot_index = text_slot.get(index, -1)
         node_kind = {"Rectangle": "RECT", "Item": "ITEM", "Text": "TEXT", "MouseArea": "AREA",
                      "Image": "IMAGE"}[item.kind]
@@ -1163,7 +1304,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
             bindings.append((f"node_{ident}", index))
             if index in text_slot:
                 bindings.append((f"text_{ident}", text_slot[index]))
-            for axis, duration in nodes[index].behaviors.items():
+            for axis, (duration, _) in nodes[index].behaviors.items():
                 bindings.append((f"duration_{axis}_{ident}", duration))
 
     _check_layout_cycles(parents, bottom_dependencies)
@@ -1172,6 +1313,8 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
              '#include <stdint.h>', '#include <string.h>',
              '#if EQML_SCENE_ABI != 5', '#error "Expected EmberBSD QML scene ABI 5"', '#endif', '',
              *bitmap_lines, "static const struct eqml_node nodes[] = {", *records, "};", ""]
+    if tracks:
+        lines.extend([*animation_lines, "static const struct eqml_track tracks[] = {", *tracks, "};", ""])
     lines.extend(callbacks)
     if callbacks:
         lines.append("")
@@ -1186,7 +1329,9 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
         handler = "NULL"
     lines.extend(["static const struct eqml_program program = {",
                   "    .nodes = nodes, .node_count = sizeof(nodes) / sizeof(nodes[0]),",
-                  f"    .string_count = {slot_count}, .handler = {handler}", "};", "",
+                  f"    .string_count = {slot_count}, .handler = {handler}" + ("," if tracks else ""),
+                  *(["    .tracks = tracks, .track_count = sizeof(tracks) / sizeof(tracks[0])"]
+                    if tracks else []), "};", "",
                   f"const struct eqml_scene eqml_{name} = {{",
                   f"    .width = {root.fields['width']}, .height = {root.fields['height']}, "
                   ".background = 0xffff,",
@@ -1238,7 +1383,7 @@ def _compile_scene(source, name, assets, bindings):
             raise token.error("Image width and height must match the PNG dimensions")
         fields.update(bitmap=symbol, width=width, height=height)
     bitmap_lines = assets.lines if assets else []
-    interactive = any(item.kind == "MouseArea" for item in _walk(root))
+    interactive = any(item.kind == "MouseArea" or item.animations for item in _walk(root))
     if interactive:
         if parser.static_bools:
             raise QmlError("root boolean layout properties are static-only and cannot be used in interactive scenes")
@@ -1258,7 +1403,7 @@ def _compile_scene(source, name, assets, bindings):
         if "visible" in item.fields:
             raise item.fields["visible"].token.error("visible requires an interactive scene")
         if "opacity" in item.fields:
-            raise item.fields["opacity"].token.error("unsupported Rectangle field opacity")
+            raise item.fields["opacity"].token.error(f"unsupported {item.kind} field opacity")
     _resolve_static_items(root)
     fields = root.fields
     items = paint_items(root, {key: i for i, key in enumerate(properties)})
