@@ -202,6 +202,25 @@ class OSUpdateFormatTests(unittest.TestCase):
         with self.assertRaisesRegex(SDKError, 'target changed'):
             os_update.check_publication(dict(artifacts=[new]), None, dict(artifacts=[old]))
 
+    def test_delta_records_come_in_pairs_and_leave_with_their_set(self):
+        member = dict(artifact('base-v1', kind='os-set'), path='os/base-v1.tar.xz')
+        pair = [dict(artifact('base-v1-delta-' + kind, kind='os-set'), path='os/base-v1.delta-' + kind)
+                for kind in ('index', 'pack')]
+        table = lambda *records: {item['id']: item for item in records}
+        os_update.check_deltas(table(member, *pair))
+        for records in ((member, pair[0]), (pair[0], pair[1]),
+                        (member, pair[0], dict(pair[1], depends=['base-v1'])),
+                        (member, pair[0], dict(pair[1], path='os/base-v1.tar.xz')),
+                        (member, pair[0], dict(pair[1], target=dict(member['target'], arch='other')))):
+            with self.assertRaisesRegex(SDKError, 'both delta records'):
+                os_update.check_deltas(table(*records))
+        head = dict(artifact('os-update-example', kind='os-set', depends=['base-v1']),
+                    path='os/os-update-example-g1.json', size=200)
+        newer = dict(head, path='os/os-update-example-g2.json', depends=['base-v2'])
+        self.assertEqual(os_update.retired_members(table(head, member, *pair), table(newer)),
+                         {'base-v1', 'base-v1-delta-index', 'base-v1-delta-pack'})
+        self.assertEqual(os_update.retired_members(table(head, member, *pair), table(head, member, *pair)), set())
+
     def test_roles_identity_generation_and_target_are_bound(self):
         roles = {role: role + '-v1' for role in ('boot', 'base', 'etc')}
         members = {name: dict(artifact(name, kind='os-set'), path=name + '.tar.xz') for name in roles.values()}

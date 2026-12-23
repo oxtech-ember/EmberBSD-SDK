@@ -16,6 +16,8 @@ SCHEMA = 'emberbsd.os-update.v1'
 MAX_DESCRIPTOR = 32 * 1024
 MAX_GENERATION = 2**63 - 1
 REQUIRED = {'boot', 'base', 'etc'}
+# A set can have a delta index and a delta pack.  A client finds them by ID.
+DELTA = ('-delta-index', '-delta-pack')
 
 
 def descriptor_generation(record):
@@ -35,6 +37,25 @@ def _is_member(member, descriptor):
             member['target'] == descriptor['target'] and not member['depends'] and
             not member['id'].startswith(PREFIX) and member['size'] > 0 and
             member['path'].endswith('.tar.xz'))
+
+
+def delta_names(member):
+    return tuple(member + suffix for suffix in DELTA)
+
+
+def check_deltas(artifacts):
+    """Require a complete pair of delta records next to the set that it describes."""
+    for name, record in artifacts.items():
+        for suffix in DELTA:
+            if not name.endswith(suffix):
+                continue
+            member = artifacts.get(name[:-len(suffix)])
+            if (member is None or member['kind'] != 'os-set' or not member['path'].endswith('.tar.xz') or
+                    record['kind'] != 'os-set' or record['target'] != member['target'] or
+                    record['depends'] or record['size'] <= 0 or
+                    not record['path'].endswith(suffix.replace('-delta-', '.delta-')) or
+                    any(other not in artifacts for other in delta_names(member['id']))):
+                raise SDKError(f'expected both delta records of one OS set with its target: {name}')
 
 
 def read_descriptor(data, record, artifacts):
@@ -76,6 +97,9 @@ def retired_members(previous, candidate):
     # Other profiles and non-OS artifacts can share these leaves.
     for record in candidate.values():
         retired.difference_update(record['depends'])
+    # The delta records of a set leave the release together with it.
+    retired.update(name for member in list(retired) for name in delta_names(member)
+                   if name in previous)
     return retired
 
 
@@ -126,4 +150,5 @@ def check_publication(release, directory, previous=None, *, inherited=()):
     retained = retired.intersection(artifacts)
     if retained:
         raise SDKError(f'remove superseded OS sets from the draft: {sorted(retained)}')
+    check_deltas(artifacts)
     return retired

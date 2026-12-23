@@ -171,9 +171,31 @@ the verified OS archives without rebuilding or uploading them. The SDK rejects
 a generation regression and changes to a descriptor or its member records
 under the same generation.
 
+### Delta records of a set
+
+A set archive `ID` can have two companion records, `ID-delta-index` and
+`ID-delta-pack`. Each is an `os-set` with the target of the set, an empty
+`depends` and the paths `.delta-index` and `.delta-pack` next to the archive.
+Publish both or none, and always publish the full archive. The descriptor does
+not name them. Clients without delta support ignore them.
+
+Add the records to a draft before you seal it:
+
+```sh
+python3 scripts/os-delta.py draft.json --directory payload \
+    --tool EmberBSD/usr.sbin/ember-update/tools/ember-set-delta.py \
+    --delta BASE-ID=previous/base.tar.xz,older/base.tar.xz
+```
+
+Make them for `base`, `comp` and `boot`, against the two previous archives of
+the same set. Keep those archives, because retirement removes them from S3.
+The `etc` archive is always downloaded in full, so it needs no records.
+The delta tool needs `zstd`. The client format is in
+`usr.sbin/ember-update/setdelta.h` of EmberBSD.
+
 Keep one current `boot`, `base`, `etc` and optional `comp` archive per profile.
 For a new generation, update the descriptor, filename and signed dependency list
-together. Use `emberbsd_sdk.os_update.retired_members(previous, candidate)` with
+together. `retired_members` also returns the delta records of a displaced set. Use `emberbsd_sdk.os_update.retired_members(previous, candidate)` with
 the authenticated previous and proposed inventories, each a dictionary from
 artifact ID to artifact record. Exclude the returned leaves from the draft
 before sealing it. This removes displaced members of the previous descriptor's
