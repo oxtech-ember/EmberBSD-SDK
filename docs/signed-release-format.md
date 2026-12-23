@@ -195,7 +195,8 @@ python3 scripts/os-delta.py build --host-prefix PREFIX \
 
 The command reads the authenticated current release. It keeps the published
 archives of each profile in `--store` and checks each SHA256. A delta uses at
-most two earlier archives. Keep the store, because retirement removes archives
+most two earlier archives. When profiles share an archive, it takes the newest
+earlier archive of each profile first. Keep the store, because retirement removes archives
 from S3. A new store has only the current release. The delta tool needs `zstd`.
 
 Before you seal the draft, call `emberbsd_sdk.os_delta.add_records(artifacts,
@@ -206,8 +207,10 @@ python3 scripts/os-delta.py add draft.json --directory payload --deltas deltas
 ```
 
 A delta belongs to the archive with the same SHA256. The command fails when the
-draft does not hold that archive. A set that already has records keeps them. The publisher prints a warning for each new
-set of an updated profile that has no delta. The client format is in
+draft does not hold that archive. Each set ID with those bytes gets the records.
+A set that already has records keeps them. The command fails when such a record
+has the path of another archive. The publisher prints a warning for each new set
+of an updated profile that has no delta. The client format is in
 `usr.sbin/ember-update/setdelta.h` of EmberBSD.
 
 Keep one current `boot`, `base`, `etc` and optional `comp` archive per profile.

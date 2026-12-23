@@ -9,7 +9,10 @@ the server, so the store is the only source of an archive that is two releases
 old.  The composer of the release then calls add_records().
 """
 
+import fcntl
 import io
+import itertools
+import os
 import shutil
 import subprocess
 import sys
@@ -46,8 +49,11 @@ class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.history = self._read()
+
+    def _read(self):
         history = self.root / HISTORY_FILE
-        self.history = read_json(history) if history.exists() else {}
+        return read_json(history) if history.exists() else {}
 
     def path(self, sha256):
         return self.root / (sha256 + '.tar.xz')
@@ -65,9 +71,15 @@ class Store:
         if not path.is_file() or _digest(path) != sha256:
             fetch(record, path)
         self.verified(sha256)
-        older = [name for name in self.history.get(key, []) if name != sha256]
-        self.history[key] = [sha256, *older][:HISTORY]
-        (self.root / HISTORY_FILE).write_bytes(json_bytes(self.history))
+        # Another build of the same host can use this store.
+        with open(self.root / (HISTORY_FILE + '.lock'), 'ab') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.history = self._read()
+            older = [name for name in self.history.get(key, []) if name != sha256]
+            self.history[key] = [sha256, *older][:HISTORY]
+            temporary = self.root / (HISTORY_FILE + '.new')
+            temporary.write_bytes(json_bytes(self.history))
+            os.replace(temporary, self.root / HISTORY_FILE)
 
 
 def published_sets(release, profiles, read):
@@ -99,18 +111,19 @@ def build(release, read, fetch, store, sets, output, tool):
             raise SDKError(f'a delta needs one of these roles: {", ".join(ROLES)}')
         sha256 = _digest(archive)
         # Two profiles can share one archive.
-        entry = new.setdefault(sha256, dict(archive=Path(archive).resolve(), sets=[], old=[]))
+        entry = new.setdefault(sha256, dict(archive=Path(archive).resolve(), sets=[], histories=[]))
         entry['sets'].append(f'{profile}:{role}')
         key = f'{profile}:{role}'
         if (profile, role) in published:
             store.keep(key, published[profile, role], fetch)
-        entry['old'] += [name for name in store.history.get(key, [])
-                         if name != sha256 and name not in entry['old']]
+        entry['histories'].append([name for name in store.history.get(key, []) if name != sha256])
     output = Path(output)
     output.mkdir(parents=True)
     table = {}
     for sha256, entry in new.items():
-        olds = entry['old'][:OLDER]
+        # The newest of each profile first: none loses all of its history.
+        olds = list(dict.fromkeys(name for row in itertools.zip_longest(*entry['histories'])
+                                  for name in row if name))[:OLDER]
         label = ', '.join(entry['sets'])
         if not olds:
             print(f'{label}: no earlier archive, no delta', file=sys.stderr)
@@ -145,6 +158,33 @@ def build_from_current(crypto, public, trust, store, sets, output, tool, *, pref
         return build(release, read, fetch, store, sets, output, tool)
 
 
+def _add_pair(artifacts, directory, deltas, sha256, entry, member):
+    """Add the index and pack records of one set of the draft."""
+    records = os_update.delta_names(member['id'])
+    paths = [member['path'][:-len('.tar.xz')] + _name(suffix) for suffix in os_update.DELTA]
+    present = {item['id']: item['path'] for item in artifacts if item['id'] in records}
+    if present:
+        if any(present.get(name, path) != path for name, path in zip(records, paths)):
+            raise SDKError(f'the draft keeps a delta record of another archive: {member["id"]}')
+        # Another profile published this archive with its delta records.
+        print(f'{member["id"]}: the draft already has delta records, kept', file=sys.stderr)
+        return []
+    for name, path, suffix, part in zip(records, paths, os_update.DELTA, ('index', 'pack')):
+        target = directory / path
+        if target.exists():
+            raise SDKError(f'delta output already exists: {target}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(deltas / (sha256 + _name(suffix)), target)
+        reference = file_reference(target)
+        if any(reference[field] != entry[part][field] for field in ('size', 'sha256')):
+            raise SDKError(f'damaged delta file of {member["id"]}: {suffix}')
+        artifacts.append(dict(
+            id=name, path=path, kind='os-set', host=None, target=member['target'], depends=[],
+            unpacked_size=entry[part]['unpacked_size'] if part == 'index' else 0,
+            licenses=member['licenses'], **reference))
+    return list(records)
+
+
 def add_records(artifacts, directory, deltas):
     """Add the delta records of build() to the artifacts of a release draft.
 
@@ -156,28 +196,10 @@ def add_records(artifacts, directory, deltas):
     for sha256, entry in read_json(deltas / TABLE)['sets'].items():
         members = [item for item in artifacts if item['sha256'] == sha256 and item['kind'] == 'os-set'
                    and not item['depends'] and item['path'].endswith('.tar.xz')]
-        if len(members) != 1:
-            raise SDKError(f'the draft has no single set for the delta of {", ".join(entry["sets"])}; '
+        if not members:
+            raise SDKError(f'the draft has no set for the delta of {", ".join(entry["sets"])}; '
                            'make the deltas from the archives of this draft')
-        member = members[0]
-        records = os_update.delta_names(member['id'])
-        if any(item['id'] in records for item in artifacts):
-            # Another profile published this archive with its delta records.
-            print(f'{member["id"]}: the draft already has delta records, kept', file=sys.stderr)
-            continue
-        for name, suffix, part in zip(records, os_update.DELTA, ('index', 'pack')):
-            path = member['path'][:-len('.tar.xz')] + _name(suffix)
-            target = directory / path
-            if target.exists():
-                raise SDKError(f'delta output already exists: {target}')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(deltas / (sha256 + _name(suffix)), target)
-            reference = file_reference(target)
-            if any(reference[field] != entry[part][field] for field in ('size', 'sha256')):
-                raise SDKError(f'damaged delta file of {member["id"]}: {suffix}')
-            artifacts.append(dict(
-                id=name, path=path, kind='os-set', host=None, target=member['target'], depends=[],
-                unpacked_size=entry[part]['unpacked_size'] if part == 'index' else 0,
-                licenses=member['licenses'], **reference))
-            names.append(name)
+        # Two IDs can name the same bytes; each of them gets its records.
+        for member in members:
+            names += _add_pair(artifacts, directory, deltas, sha256, entry, member)
     return names

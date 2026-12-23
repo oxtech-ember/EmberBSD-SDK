@@ -88,6 +88,34 @@ class OSDeltaTests(unittest.TestCase):
         pack = output / (hashlib.sha256(b'base3').hexdigest() + '.delta-pack')
         self.assertEqual(pack.read_bytes(), b'base3+base2+base1')
 
+    def test_every_name_of_an_archive_gets_records(self):
+        _, output = self.build(self.release(1, boot=b'boot1', base=b'base1', etc=b'etc1'), base=b'base2')
+        draft = [record('one', b'base2', 'os/one.tar.xz'), record('two', b'base2', 'os/two.tar.xz')]
+        names = os_delta.add_records(draft, self.work / 'payload', output)
+        self.assertEqual(names, ['one-delta-index', 'one-delta-pack', 'two-delta-index', 'two-delta-pack'])
+        os_update.check_deltas({item['id']: item for item in draft})
+
+    def test_a_kept_record_of_another_archive_is_an_error(self):
+        _, output = self.build(self.release(1, boot=b'boot1', base=b'base1', etc=b'etc1'), base=b'base2')
+        draft = [record('os-base', b'base2', 'os/base-2.tar.xz'),
+                 record('os-base-delta-index', b'old', 'os/base-1.delta-index')]
+        with self.assertRaisesRegex(SDKError, 'another archive'):
+            os_delta.add_records(draft, self.work / 'payload', output)
+
+    def test_shared_archive_keeps_the_newest_source_of_each_profile(self):
+        store = os_delta.Store(self.work / 'store')
+        for key, data in (('a:base', b'a1'), ('a:base', b'a2'), ('b:base', b'b1')):
+            item = record(data.decode(), data, data.decode() + '.tar.xz')
+            store.keep(key, item, lambda _, path, data=data: path.write_bytes(data))
+        new = self.work / 'new.tar.xz'
+        new.write_bytes(b'new')
+        with contextlib.redirect_stderr(io.StringIO()):
+            table = os_delta.build(dict(artifacts=[]), None, None, os_delta.Store(self.work / 'store'),
+                                   [('a', 'base', new), ('b', 'base', new)], self.work / 'out',
+                                   self.work / 'tool.py')
+        self.assertEqual(table[hashlib.sha256(b'new').hexdigest()]['old'],
+                         [hashlib.sha256(data).hexdigest() for data in (b'a2', b'b1')])
+
     def test_published_archive_is_not_its_own_source(self):
         release = self.release(1, boot=b'boot1', base=b'base1', etc=b'etc1')
         table, _ = self.build(release, base=b'base1')
@@ -116,7 +144,7 @@ class OSDeltaTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(os_delta.add_records(draft, self.work / 'payload', output), [])
         self.assertEqual(draft, records)
-        with self.assertRaisesRegex(SDKError, 'no single set'):
+        with self.assertRaisesRegex(SDKError, 'no set for'):
             os_delta.add_records([record('other', b'other', 'os/other.tar.xz')],
                                  self.work / 'other', output)
 
