@@ -70,6 +70,7 @@ Ordinary builds and installations need no publication keys.
 | --- | --- |
 | Prepare an OS release | [Versions and tags](docs/release-tags.md), [OS release composition](docs/os-release.md) |
 | Personalize a private image | [Private root personalization](docs/os-release.md#private-root-personalization). Keep the image separate from release kits. |
+| Release an OS update of a device profile | [Compose an OS update](docs/os-update-compose.md) |
 | Sign a release and verify delivery | [Distribution](docs/distribution.md), [signed releases](docs/signed-releases.md), [binary catalog](docs/binary-catalog.md) |
 | Publish packages | [S3 and HTTPS](docs/s3-distribution.md), [publish built additions](docs/s3-distribution.md#optional-maintainer-command-publish-built-additions) |
 
