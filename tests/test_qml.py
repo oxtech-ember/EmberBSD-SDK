@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from emberbsd_sdk.qml import QmlError, compile_scene, compile_scene_with_header
-from emberbsd_sdk.qml_image import BitmapAssets
+from emberbsd_sdk.qml_image import BitmapAssets, pack_row
 
 
 class QmlCompilerTest(unittest.TestCase):
@@ -50,6 +50,42 @@ class QmlCompilerTest(unittest.TestCase):
                 compile_signals(fields, body)
         with self.assertRaisesRegex(QmlError, "root id"):
             compile_scene("import QtQuick\nItem { width: 1; height: 1; signal go() }")
+
+    def test_packed_rows(self):
+        def unpack(data):
+            row, at = [], 0
+            while at < len(data):
+                count = data[at]
+                if count < 128:
+                    row += data[at + 1:at + count + 2]
+                    at += count + 2
+                else:
+                    row += [data[at + 1]] * (count - 126)
+                    at += 2
+            return bytes(row)
+
+        rows = [bytes(n) for n in (1, 2, 128, 129, 130, 131, 259)]
+        rows += [bytes(i % 256 for i in range(n)) for n in (1, 127, 128, 129, 300)]
+        rows += [bytes(i // k % 5 for i in range(300)) for k in (2, 3, 7)]
+        rows += [b"\1\2\2\3\3\3\4", b"\1\1\2\3\3"]
+        for row in rows:
+            self.assertEqual(unpack(pack_row(row)), row)
+        self.assertEqual(len(pack_row(bytes(480))), 8)
+
+    def test_packed_image(self):
+        header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II5B4x", 20, 20, 8, 2, 0, 0, 0)
+        with tempfile.TemporaryDirectory() as tmp, patch("emberbsd_sdk.qml_image.subprocess.run") as run:
+            Path(tmp, "a.png").write_bytes(header)
+            for colors, packed in ((256, True), (257, False)):
+                pam = (b"P7\nWIDTH 20\nHEIGHT 20\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n" +
+                       b"".join(bytes((i % colors % 32 * 8, i % colors // 32 * 4, 0, 255)) for i in range(400)))
+                run.return_value = subprocess.CompletedProcess([], 0, pam, b"")
+                for pack in (False, True):
+                    assets = BitmapAssets(tmp, "/native/pngtopam", pack)
+                    assets.load("a.png")
+                    text = "\n".join(assets.lines)
+                    self.assertEqual(".packed = bitmap_0_packed" in text, pack and packed)
+                    self.assertEqual(".pixels = bitmap_0_rgb" in text, not (pack and packed))
 
     def test_image_decoding_and_placement(self):
         header = bytes.fromhex("89504e470d0a1a0a 0000000d 49484452") + struct.pack(

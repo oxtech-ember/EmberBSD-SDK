@@ -157,3 +157,6 @@ can reference up to 1,048,576 distinct image pixels, with up to 4,096 per
 axis. Each image uses its intrinsic dimensions and explicit x/y placement.
 Interactive handlers can switch its visibility and compare integer values
 with `<`, `<=`, `>`, and `>=`. The target reads the linked data directly.
+`--pack-images` packs the rows of images with at most 256 RGB565 colors. Images
+with few colors become much smaller, but the CPU draws them slower. A display
+with a pixel processor unpacks them one time.

@@ -70,11 +70,13 @@ def main():
     parser.add_argument("--header", type=Path, help="also emit a C header with scene and application bindings")
     parser.add_argument("--name", default="app", help="suffix of the exported eqml_ symbol")
     parser.add_argument("--pngtopam", type=Path, help="absolute native Netpbm PNG decoder for Image assets")
+    parser.add_argument("--pack-images", action="store_true",
+                        help="make images with at most 256 colors smaller; the CPU draws them slower")
     args = parser.parse_args()
     try:
         check_paths([args.source, args.output] + ([args.header] if args.header else []))
         source = args.source.read_text(encoding="utf-8")
-        assets = BitmapAssets(args.source.parent, args.pngtopam)
+        assets = BitmapAssets(args.source.parent, args.pngtopam, args.pack_images)
         if args.header is None:
             outputs = [(args.output, compile_scene(source, args.name, assets=assets))]
         else:

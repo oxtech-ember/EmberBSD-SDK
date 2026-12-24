@@ -5,8 +5,35 @@ import struct
 import subprocess
 
 
+def pack_row(row):
+    """Pack palette indexes: a count, then different ones or one equal index."""
+    packed, different, start = bytearray(), bytearray(), 0
+
+    def flush():
+        for at in range(0, len(different), 128):
+            part = different[at:at + 128]
+            packed.append(len(part) - 1)
+            packed.extend(part)
+        different.clear()
+
+    while start < len(row):
+        end = start
+        while end < len(row) and row[end] == row[start] and end - start < 129:
+            end += 1
+        # A pair between different pixels is not shorter as a run.
+        if end - start > 2 or (end - start == 2 and not different):
+            flush()
+            packed += bytes((end - start + 126, row[start]))
+        else:
+            different += row[start:end]
+        start = end
+    flush()
+    return bytes(packed)
+
+
 class BitmapAssets:
-    def __init__(self, directory, decoder):
+    def __init__(self, directory, decoder, pack=False):
+        self.pack = pack
         self.directory = Path(directory).resolve()
         self.decoder = decoder
         self.bitmaps = {}
@@ -47,18 +74,38 @@ class BitmapAssets:
             raise ValueError(f"{source}: unexpected RGB_ALPHA PAM output")
         symbol = f"bitmap_{len(self.bitmaps)}"
         rgb = [(r >> 3) << 11 | (g >> 2) << 5 | b >> 3 for r, g, b, _ in struct.iter_unpack("4B", data)]
-        self.array("uint16_t", symbol + "_rgb", rgb, "04x")
+        colors = sorted(set(rgb))
+        if self.pack and len(colors) <= 256:
+            pixels = self.packed(symbol, rgb, colors, width)
+        else:
+            self.array("uint16_t", symbol + "_rgb", rgb, "04x")
+            pixels = f".pixels = {symbol}_rgb"
         alpha = data[3::4]
         alpha_fields = ""
         if min(alpha) < 255:
             self.array("uint8_t", symbol + "_alpha", alpha, "02x")
             alpha_fields = f", .alpha = {symbol}_alpha, .alpha_count = {count}"
         self.lines.extend([f"static const struct eqml_bitmap {symbol} = {{",
-                           f"    .width = {width}, .height = {height}, .pixels = {symbol}_rgb,",
+                           f"    .width = {width}, .height = {height}, {pixels},",
                            f"    .pixel_count = {count}{alpha_fields}", "};", ""])
         self.pixels += count
         self.bitmaps[path] = (symbol, width, height)
         return self.bitmaps[path]
+
+    def packed(self, symbol, rgb, colors, width):
+        number = {color: index for index, color in enumerate(colors)}
+        data, rows, known = bytearray(), [], {}
+        for start in range(0, len(rgb), width):
+            row = pack_row(bytes(number[color] for color in rgb[start:start + width]))
+            if row not in known:
+                known[row] = len(data)
+                data += row
+            rows.append(known[row])
+        self.array("uint8_t", symbol + "_packed", data, "02x")
+        self.array("uint32_t", symbol + "_rows", rows, "x")
+        self.array("uint16_t", symbol + "_palette", colors + [0] * (256 - len(colors)), "04x")
+        return (f".packed = {symbol}_packed, .packed_size = {len(data)},\n"
+                f"    .rows = {symbol}_rows, .palette = {symbol}_palette")
 
     def array(self, ctype, symbol, values, fmt):
         self.lines.append(f"static const {ctype} {symbol}[] = {{")
