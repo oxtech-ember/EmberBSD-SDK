@@ -338,7 +338,7 @@ Rectangle { id: root; width: 320; height: 480
 }'''
         result = compile_scene(source, "mousearea")
         self.assertIn('#include "eqml_input.h"', result)
-        self.assertIn("#if EQML_SCENE_ABI != 5", result)
+        self.assertIn("#if EQML_SCENE_ABI != 6", result)
         self.assertIn(".program = &program", result)
         self.assertIn("static const struct eqml_node nodes[]", result)
         self.assertEqual(result.count(".kind = EQML_NODE_AREA"), 2)
@@ -562,7 +562,7 @@ Rectangle { width: 20; height: 10
             ('Text { color: "#fed" }', 'opaque'),
             ('Text { font.pixelSize: 0 }', 'outside'),
             ('property int width: 3', 'invalid or duplicate'),
-            ('Text { text: "é" }', 'printable ASCII'),
+            ('Text { text: "\\u0085" }', 'printable characters'),
             ('Text { text: "' + 'x' * 4097 + '" }', '4096 bytes'),
             ('Text { x: 0 y: 0 }', 'separate fields'),
             ('Text { text: "a"; text: "b" }', 'duplicate'),
@@ -609,6 +609,29 @@ Item { id: page; width: 32; height: 32
         static = compile_scene_with_header("import QtQuick; Item { width: 2; height: 1 }")[1]
         self.assertIn("extern const struct eqml_scene eqml_app;", static)
         self.assertNotIn("enum {", static)
+
+    def test_translated_labels(self):
+        label = 'Text { id: label; text: qsTr("Начать", "button") }'
+        static = compile_scene("import QtQuick; Item { width: 2; height: 1; " + label + " }", context="Panel")
+        self.assertIn('static const char _eqml_context[] = "Panel";', static)
+        self.assertIn('.prefix = "Начать"', static)
+        self.assertIn('.context = _eqml_context, .disambiguation = "button"', static)
+        source = "import QtQuick; Item { width: 2; height: 1; " + label + \
+            ' MouseArea { onClicked: label.text = qsTr("Stop") + "!" } }'
+        scene = compile_scene(source, context="Panel")
+        self.assertIn('.text = "Начать", .text_slot = 0', scene)
+        self.assertIn('eqml_translate(_eqml_context, "Stop", NULL)', scene)
+        plain = compile_scene('import QtQuick; Item { width: 2; height: 1; Text { text: "Plain" } }')
+        self.assertNotIn("_eqml_context", plain)
+        for call, reason in [('qsTr("%n files", "", 3)', "plural"), ("qsTr(name)", "literal"),
+                             ("qsTr()", "literal")]:
+            for body in ('Text { text: ' + call + ' }', 'Text { id: t; text: "" } '
+                         "MouseArea { onClicked: t.text = " + call + " }"):
+                with self.subTest(body=body), self.assertRaisesRegex(QmlError, reason):
+                    compile_scene("import QtQuick; Item { width: 2; height: 1; " + body + " }")
+        with self.assertRaisesRegex(QmlError, "static printable text"):
+            compile_scene('import QtQuick; Item { width: 2; height: 1; '
+                          'Text { text: qsTr("a") + "b" } MouseArea {} }')
 
     def test_cli_header_independent_updates_and_aliases(self):
         with tempfile.TemporaryDirectory() as work:

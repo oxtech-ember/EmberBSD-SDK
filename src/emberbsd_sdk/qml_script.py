@@ -172,8 +172,8 @@ class Parser:
                 left = Expr("literal", ast.literal_eval(token))
             except (SyntaxError, ValueError):
                 raise QmlScriptError("invalid string literal") from None
-            if not isinstance(left.value, str) or any(ord(char) < 32 or ord(char) > 126 for char in left.value):
-                raise QmlScriptError("strings must contain printable ASCII")
+            if not isinstance(left.value, str) or not printable(left.value):
+                raise QmlScriptError("strings must contain printable characters")
         elif token.lower().startswith("0x") or token.isdigit() or re.fullmatch(r"(?:[0-9]+\.[0-9]*|\.[0-9]+)", token):
             left = Expr("literal", float(token) if "." in token else int(token, 0))
         elif token in ("true", "false"):
@@ -222,6 +222,36 @@ class Parser:
         if self.token != "<eof>":
             raise QmlScriptError(f"unexpected token {self.token}")
         return value
+
+
+def printable(text):
+    """Report if the Runtime can keep the text: no control characters."""
+    return not any(ord(char) < 32 or 0x7f <= ord(char) < 0xa0 or 0xd800 <= ord(char) < 0xe000 for char in text)
+
+
+def c_string(text):
+    # C string escaping is deliberately independent of JavaScript escaping.
+    # Escaping '?' also prevents trigraphs in strict C99 compilers.
+    return json.dumps(text, ensure_ascii=False).replace("?", r"\?")
+
+
+def translation(expression):
+    """Return the source and the disambiguation of a qsTr() call, or None."""
+    if expression.op != "call" or expression.args[0].op != "name" or expression.args[0].value != "qsTr":
+        return None
+    arguments = [argument.value if argument.op == "literal" and isinstance(argument.value, str) else None
+                 for argument in expression.args[1:]]
+    if len(arguments) > 2:
+        raise QmlScriptError("qsTr with a number for plural forms is unsupported")
+    if not arguments or None in arguments:
+        raise QmlScriptError("qsTr needs literal strings, as lupdate does")
+    return arguments[0], arguments[1] if len(arguments) == 2 else None
+
+
+def translate(source, disambiguation):
+    """The C expression of a qsTr(). The compiler defines the context."""
+    note = "NULL" if disambiguation is None else c_string(disambiguation)
+    return f"eqml_translate(_eqml_context, {c_string(source)}, {note})"
 
 
 @dataclass
@@ -295,9 +325,7 @@ class Emitter:
                 return Value(str(expr.value), "int")
             if isinstance(expr.value, float):
                 return Value(repr(expr.value), "float")
-            # C string escaping is deliberately independent of JavaScript escaping.
-            import json
-            return Value(json.dumps(expr.value).replace("?", r"\?"), "string")
+            return Value(c_string(expr.value), "string")
         if op == "name":
             return self.name_value(expr.value)
         if op == "member":
@@ -417,11 +445,8 @@ class Emitter:
                 return Value(local, "point")
             if callee.op == "member" and callee.value in ("x", "y") and callee.args[0].op == "name":
                 self.fail("point fields are properties, not calls")
-            if callee.op == "name" and callee.value == "qsTr" and len(args) == 1:
-                value = self.expression(args[0])
-                if value.type != "string":
-                    self.fail("qsTr argument must be a string")
-                return value
+            if callee.op == "name" and callee.value == "qsTr":
+                return Value(translate(*translation(expr)), "string")
             if callee.op == "member" and callee.value == "log" and self.member_path(callee) == "console.log" and len(args) == 1:
                 value = self.expression(args[0])
                 string = self.as_string(value)

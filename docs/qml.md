@@ -14,7 +14,7 @@ From the SDK checkout, run the generator with the native SDK Python:
 
 Compile that file for the target with the renderer's `qml/` include directory.
 It exports `const struct eqml_scene eqml_app`; `--name dashboard` exports
-`eqml_dashboard` instead. Generated C checks scene ABI 5 at compile time. The
+`eqml_dashboard` instead. Generated C checks scene ABI 6 at compile time. The
 [weather example](https://github.com/oxtech-ember/EmberBSD-Examples/tree/main/desktop/mosaico-weather)
 exercises cross-linking, model updates and the RGB565 wsdisplay backend.
 
@@ -48,9 +48,9 @@ the modification time of each file whose contents already match.
 | Row | Static horizontal layout of fixed-size rectangles. Integer `spacing` (0–4096, default 0), optional parent-centering anchors, and `layoutDirection` as `Qt.LeftToRight`, `Qt.RightToLeft`, or the supported root-boolean ternary form. The compiler evaluates the boolean literal; it is not a mutable runtime property and no live QML binding is kept. Zero-sized children do not participate. Visible children retain their own sizes and are top-aligned. The implicit dimensions must fit within 4096 × 4096. |
 | Colors | Opaque `#RRGGBB` or one of the 16 basic SVG color names, case insensitive. Rectangles default to white and text to black. |
 | Paint order | Integer `z` sorts siblings (signed 32-bit, default zero); ties keep declaration order. A negative-z child paints before its parent. Each sibling paints its whole subtree; children can extend outside their parent. The scene bounds clip the final image. |
-| String bindings | Printable ASCII literals (up to 4096 bytes per literal part) and one root integer joined with `+`, e.g. `"T=" + gauge.value + " C"`; changing the integer takes effect on the next render |
+| String bindings | Literals in UTF-8 without control characters (up to 4096 bytes per literal part), or one `qsTr()`, and a literal with one root integer joined with `+`, e.g. `"T=" + gauge.value + " C"`; changing the integer takes effect on the next render |
 | Geometry | Signed integer `x`, `y` offsets (16-bit) relative to the parent. Grid and Row determine the offsets of their children. Text, Grid and Row support `anchors.horizontalCenter`, `anchors.verticalCenter`, or `anchors.centerIn` relative to their immediate parent. |
-| Font | Integer `font.pixelSize` from 7 to 64 (default 14); the runtime supplies its bitmap font. |
+| Font | Integer `font.pixelSize` from 7 to 64 (default 14); the runtime supplies its bitmap font with ASCII, the Russian letters and a few signs. It draws `?` for another letter. |
 | Syntax | Double-quoted strings with JSON escapes, line and block comments, newlines or semicolons between fields |
 
 ## Interactive profile
@@ -63,7 +63,7 @@ parent-first order and sorts nonnegative sibling `z` values stably; negative
 supported parent-relative anchors and bottom-to-top/bottom dependencies;
 layout cycles are rejected during compilation. A scene may contain at most 256
 nodes and 256 string slots; each initial interactive `Text` label is limited to
-255 printable bytes. `MouseArea` supports
+255 bytes. `MouseArea` supports
 `anchors.fill: parent`, `acceptedButtons` (default left button or
 `Qt.AllButtons`), `hoverEnabled`, and `Drag` to a `Rectangle`. Drag defaults to
 both axes; each enabled axis requires constant minimum and maximum bounds.
@@ -133,6 +133,50 @@ positive integer or `Animation.Infinite`. `easing.type` accepts `Linear`,
 compiler refuses a `Behavior`, an anchor, a drag or an assignment for a property
 that has such an animation. Other animation types are outside this profile. A
 scene with a declared animation is interactive, also without a `MouseArea`.
+
+## Translations
+
+Use the tools of Qt. `qsTr("Start")` and `qsTr("Off", "lamp")` mark the texts in
+the QML file, `lupdate` collects them into one TS file for each language, and
+Qt Linguist or a text editor changes these files:
+
+```sh
+lupdate Panel.qml panel.c -source-language en -target-language ru -ts i18n/panel_ru.ts
+"$HOST_PREFIX/bin/python3.15" scripts/qml-translate.py i18n/panel_ru.ts \
+    --name panel -o panel-ts.c --header panel-ts.h
+```
+
+`qml-translate.py` has the work of `lrelease`, but the result is C, as in Qt for
+MCUs, because the target has no loader of QM files. A message without a
+translation shows its source. Unfinished translations are included, and vanished
+ones are not. `--check-printf` refuses a translation with other `printf()`
+conversions than its source. It does not know conversions with a position, for
+example `%1$s`, or with a space flag.
+
+A label has one line of at most 255 bytes, and a Russian letter has two bytes. If
+a translation is not correct for a label, the label shows its source.
+
+The application selects the language. The name is that of the TS file:
+
+```c
+eqml_set_language(&eqml_panel_translations, "ru");	/* NULL: the sources */
+eqml_ui_retranslate(ui);				/* for a running UI */
+```
+
+The second call changes the labels whose `text` is a `qsTr()`. As in Qt, a label
+that a handler or the application has assigned keeps its text. For the texts in
+the C code use `eqml_translate()`, which works as `QCoreApplication::translate()`.
+`lupdate` finds its texts if the program calls it by the name `translate`:
+
+```c
+#define translate(context, text) eqml_translate(context, text, NULL)
+#define QT_TRANSLATE_NOOP(context, text) text
+```
+
+The context of a QML file is its name without the suffix. The argument of
+`qsTr()` must be a literal, and a label is one full `qsTr()` and not a part of a
+sum. Plural forms (`%n`), messages with an id and `Qt.uiLanguage` are not
+supported.
 
 Unsupported QML or JavaScript constructs fail with a source location instead
 of being emitted as target code.

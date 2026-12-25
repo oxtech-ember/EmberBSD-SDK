@@ -7,7 +7,8 @@ import re
 
 from emberbsd_sdk.qml_script import (Parser as ScriptParser, QmlScriptError,
                                      canonical_signal, compile_expression,
-                                     compile_handler, emit_dispatch, signal_enum)
+                                     c_string, compile_handler, emit_dispatch, printable,
+                                     signal_enum, translation)
 
 
 class QmlError(ValueError):
@@ -153,8 +154,8 @@ class Parser:
             value = json.loads(token.text)
         except ValueError:
             raise token.error("expected a double-quoted string") from None
-        if not isinstance(value, str) or any(not 32 <= ord(c) <= 126 for c in value):
-            raise token.error("expected a string of printable ASCII characters")
+        if not isinstance(value, str) or not printable(value):
+            raise token.error("expected a string of printable characters")
         return value
 
     def color(self):
@@ -196,7 +197,7 @@ class Parser:
             if self.current.text != "+":
                 break
             self.take("+")
-        if len(prefix) > 4096 or len(suffix) > 4096:
+        if len(prefix.encode()) > 4096 or len(suffix.encode()) > 4096:
             raise self.last.error("each literal part of a text binding must fit in 4096 bytes")
         return prefix, reference, suffix
 
@@ -701,11 +702,6 @@ def place_row(fields, children, end, properties):
     return used
 
 
-def c_string(text):
-    # Escaping '?' also prevents trigraphs in strict C99 compilers.
-    return json.dumps(text).replace("?", r"\?")
-
-
 def text_initializer(fields, root_id, indices, x, y, parent_width, parent_height):
     prefix, reference, suffix = fields.get("text", ("", None, ""))
     index = -1
@@ -726,7 +722,16 @@ def text_initializer(fields, root_id, indices, x, y, parent_width, parent_height
             f'      .x = {x}, .y = {y}, '
             f'.color = 0x{fields.get("color", 0):04x}, '
             f'.pixel_size = {fields.get("font.pixelSize", 14)}, .anchors = {" | ".join(anchors) or "0"},\n'
-            f'      .parent_width = {parent_width}, .parent_height = {parent_height} }} }},')
+            f'      .parent_width = {parent_width}, .parent_height = {parent_height}'
+            f'{translated(fields)} }} }},')
+
+
+def translated(fields):
+    """The initializers for a label that is one qsTr()."""
+    if "translation" not in fields:
+        return ""
+    note = fields["translation"][1]
+    return ", .context = _eqml_context" + (f", .disambiguation = {c_string(note)}" if note is not None else "")
 
 
 def paint_items(root, indices):
@@ -870,7 +875,7 @@ def _string_expression(value, nodes, slots):
         if reference is not None:
             raise QmlError("integer model bindings are not supported in interactive text")
         literal = prefix + suffix
-        if len(literal) > 255:
+        if len(literal.encode()) > 255:
             raise QmlError("interactive Text initial text is limited to 255 printable bytes")
         return c_string(literal)
     try:
@@ -884,7 +889,7 @@ def _string_expression(value, nodes, slots):
         token = value.token if isinstance(value, RawValue) else None
         raise (token.error("interactive labels require static printable text") if token
                else QmlError("interactive labels require static printable text"))
-    if len(literal) > 255:
+    if len(literal.encode()) > 255:
         token = value.token if isinstance(value, RawValue) else None
         raise (token.error("interactive Text initial text is limited to 255 printable bytes") if token
                else QmlError("interactive Text initial text is limited to 255 printable bytes"))
@@ -894,15 +899,24 @@ def _string_expression(value, nodes, slots):
 def _constant_string(expression):
     if expression.op == "literal" and isinstance(expression.value, str):
         return expression.value
-    if expression.op == "call" and expression.args[0].op == "name" and \
-        expression.args[0].value == "qsTr" and len(expression.args) == 2:
-        return _constant_string(expression.args[1])
+    text = translation(expression)
+    if text is not None:
+        return text[0]
     if expression.op == "binary" and expression.value == "+":
         left = _constant_string(expression.args[0])
         right = _constant_string(expression.args[1])
-        if left is not None and right is not None:
+        # A translation of a part is not known here, and one of the whole text
+        # reads better in other languages.
+        if left is not None and right is not None and "call" not in [arg.op for arg in expression.args]:
             return left + right
     return None
+
+
+def _find_translation(fields):
+    if isinstance(fields["text"], RawValue):
+        text = translation(ScriptParser(fields["text"].source).expression_source())
+        if text is not None:
+            fields["translation"] = text
 
 
 def _referenced_text_targets(source):
@@ -1187,6 +1201,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
         text = None
         if item.kind == "Text" and "text" in fields:
             text = _string_expression(fields["text"], ids, slots)
+            _find_translation(fields)
 
         opacity_area, pressed_transparency, transparency = -1, 0, 0
         if "opacity" in fields:
@@ -1297,7 +1312,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
                 bottom_edge, bottom_target, bottom_margin, text or "NULL", text_slot_index,
                 opacity_area, pressed_transparency, transparency, hidden, buttons, signal_bits, hover, drag_axes, drag_target,
                 min_x, max_x, min_y, max_y,
-                ", .bitmap = &" + fields["bitmap"] if item.kind == "Image" else ""))
+                ", .bitmap = &" + fields["bitmap"] if item.kind == "Image" else translated(fields)))
 
     if bindings is not None:
         for ident, index in ids.items():
@@ -1311,7 +1326,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
     lines = ['/* Generated by EmberBSD qml-compile. */', '#include "eqml.h"',
              '#include "eqml_input.h"', '#include <errno.h>', '#include <stdio.h>',
              '#include <stdint.h>', '#include <string.h>',
-             '#if EQML_SCENE_ABI != 5', '#error "Expected EmberBSD QML scene ABI 5"', '#endif', '',
+             '#if EQML_SCENE_ABI != 6', '#error "Expected EmberBSD QML scene ABI 6"', '#endif', '',
              *bitmap_lines, "static const struct eqml_node nodes[] = {", *records, "};", ""]
     if tracks:
         lines.extend([*animation_lines, "static const struct eqml_track tracks[] = {", *tracks, "};", ""])
@@ -1340,15 +1355,25 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
     return "\n".join(lines)
 
 
-def compile_scene(source, name="app", *, assets=None):
-    """Return a complete C99 translation unit; raise QmlError for unsupported input."""
-    return _compile_scene(source, name, assets, None)
+def compile_scene(source, name="app", *, assets=None, context="Main"):
+    """Return a complete C99 translation unit; raise QmlError for unsupported input.
+
+    The context is that of qsTr(): Qt uses the name of the file without its suffix.
+    """
+    return _add_context(_compile_scene(source, name, assets, None), context)
 
 
-def compile_scene_with_header(source, name="app", *, assets=None):
+def _add_context(result, context):
+    if "_eqml_context" not in result:
+        return result
+    head, end, rest = result.partition("#endif\n")
+    return f"{head}{end}\nstatic const char _eqml_context[] = {c_string(context)};\n{rest}"
+
+
+def compile_scene_with_header(source, name="app", *, assets=None, context="Main"):
     """Return the C translation unit and its C application bindings header."""
     bindings = []
-    result = _compile_scene(source, name, assets, bindings)
+    result = _add_context(_compile_scene(source, name, assets, bindings), context)
     guard = f"EMBERBSD_QML_SCENE_{name}_H"
     header = ["/* Generated by EmberBSD qml-compile. */", f"#ifndef {guard}", f"#define {guard}",
               "", '#include "eqml.h"', "", "#ifdef __cplusplus", 'extern "C" {', "#endif",
@@ -1408,7 +1433,7 @@ def _compile_scene(source, name, assets, bindings):
     fields = root.fields
     items = paint_items(root, {key: i for i, key in enumerate(properties)})
     lines = ['/* Generated by EmberBSD qml-compile. */', '#include "eqml.h"',
-             '#if EQML_SCENE_ABI != 5', '#error "Expected EmberBSD QML scene ABI 5"', '#endif', '']
+             '#if EQML_SCENE_ABI != 6', '#error "Expected EmberBSD QML scene ABI 6"', '#endif', '']
     lines.extend(bitmap_lines)
     if properties:
         lines.append("static const struct eqml_int properties[] = {")
@@ -1460,6 +1485,7 @@ def _resolve_static_items(root):
                 literal = _constant_string(tree)
                 if literal is None:
                     raise ValueError("expected constant text")
+                _find_translation(item.fields)
                 item.fields["text"] = (literal, None, "")
             except (QmlScriptError, SyntaxError, ValueError) as error:
                 raise text.token.error(str(error)) from None
