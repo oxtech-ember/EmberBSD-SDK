@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
-"""FreeType glyphs. Set EMBER_TEST_FREETYPE to the library and EMBER_TEST_FONT to a TTF file."""
+"""FreeType glyphs. Set EMBER_TEST_FREETYPE and EMBER_TEST_HARFBUZZ to the libraries, and EMBER_TEST_FONT to a TTF file."""
 import os
 from pathlib import Path
 import re
@@ -11,9 +11,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from emberbsd_sdk.qml_font import FontAssets
+from emberbsd_sdk.qml_font import FontAssets, kerning_classes
 
 LIBRARY, FONT = os.environ.get("EMBER_TEST_FREETYPE"), os.environ.get("EMBER_TEST_FONT")
+HARFBUZZ = os.environ.get("EMBER_TEST_HARFBUZZ")
 
 
 class FontPathTest(unittest.TestCase):
@@ -26,6 +27,35 @@ class FontPathTest(unittest.TestCase):
                     assets.load(name)
             with self.assertRaisesRegex(ValueError, "--freetype"):
                 assets.load("a.ttf")
+
+
+class KerningTest(unittest.TestCase):
+    def test_classes(self):
+        distances = {("A", "V"): -20, ("A", "W"): -20, ("B", "V"): -20, ("B", "W"): -20, ("V", "A"): 3}
+        classes, rows = kerning_classes("ABCVW", distances)
+        self.assertEqual(classes[0][0], classes[1][0])
+        self.assertEqual(classes[3][1], classes[4][1])
+        self.assertEqual(classes[2], (0, 0))
+        for i, left in enumerate("ABCVW"):
+            for j, right in enumerate("ABCVW"):
+                self.assertEqual(rows[classes[i][0]][classes[j][1]], distances.get((left, right), 0))
+        self.assertEqual((len(rows), len(rows[0])), (3, 3))
+
+    @unittest.skipUnless(LIBRARY and FONT and HARFBUZZ, "no HarfBuzz library")
+    def test_font(self):
+        with tempfile.TemporaryDirectory() as work:
+            shutil.copy(FONT, Path(work) / "a.ttf")
+            assets = FontAssets(work, LIBRARY, (), HARFBUZZ)
+            family = assets.load("a.ttf")
+            symbol = assets.use(family, 32, None, {}, "AVIH")
+            text = "\n".join(assets.lines())
+            data, known = assets.files[family]
+            values = {tag: default for tag, (_, default, _) in known.items()}
+            pairs = assets.harfbuzz.pairs(data, 32, values, "AVIH")
+            self.assertIn(f".kerning = {symbol}_kerning", text)
+            # A and V are nearer by more than one pixel, and straight letters are not.
+            self.assertTrue(pairs["A", "V"] < -16 and pairs["V", "A"] < -16)
+            self.assertNotIn(("I", "H"), pairs)
 
 
 @unittest.skipUnless(LIBRARY and FONT, "no FreeType library and font")

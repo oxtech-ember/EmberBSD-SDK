@@ -7,6 +7,7 @@ This is a host compiler. No source text or interpreter is shipped to the target.
 from dataclasses import dataclass
 import ast
 import json
+import math
 import re
 
 
@@ -19,6 +20,7 @@ SIGNALS = {
     "onPressed": "EQML_PRESSED", "onReleased": "EQML_RELEASED",
     "onClicked": "EQML_CLICKED", "onDoubleClicked": "EQML_DOUBLE_CLICKED",
     "onPressAndHold": "EQML_PRESS_AND_HOLD", "onTextChanged": "EQML_TEXT_CHANGED",
+    "onPositionChanged": "EQML_POSITION_CHANGED", "onCanceled": "EQML_CANCELED",
 }
 
 
@@ -34,7 +36,7 @@ def signal_enum(name):
 
 TOKEN = re.compile(r"\s+|//[^\n]*|/\*[\s\S]*?\*/|(?:'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\")|"
                    r"(?:\+=|-=|===|!==|==|!=|<=|>=|&&|\|\||=>)|(?:0[xX][0-9a-fA-F]+|(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+))|"
-                   r"[A-Za-z_$][A-Za-z0-9_$]*|[{}().,:;?+&|=!<>-]")
+                   r"[A-Za-z_$][A-Za-z0-9_$]*|[{}().,:;?+&|=!<>*/%-]")
 
 
 def lex(source):
@@ -158,12 +160,13 @@ class Parser:
         return Stmt("expr", args=(expression,))
 
     PRECEDENCE = {"||": 1, "&&": 2, "|": 3, "&": 4, "==": 5, "===": 5,
-                  "!=": 5, "!==": 5, "<": 6, ">": 6, "<=": 6, ">=": 6, "+": 7, "-": 7}
+                  "!=": 5, "!==": 5, "<": 6, ">": 6, "<=": 6, ">=": 6, "+": 7, "-": 7,
+                  "*": 8, "/": 8, "%": 8}
 
     def expression(self, minimum=0):
         token = self.take()
         if token in ("!", "+", "-"):
-            left = Expr("unary", token, (self.expression(8),))
+            left = Expr("unary", token, (self.expression(9),))
         elif token == "(":
             left = self.expression()
             self.take(")")
@@ -224,6 +227,140 @@ class Parser:
         return value
 
 
+RATIO = "(1 << 20)"	# the scale of visibleArea.heightRatio in a comparison
+
+
+def constant(expr):
+    """Return (value,) of a constant expression, or None."""
+    if expr.op == "literal":
+        return (expr.value,)
+    if expr.op == "member":
+        value = constant(expr.args[0]) if expr.value == "length" else None
+        return (len(value[0]),) if value and type(value[0]) is str else None
+    if expr.op == "call" and expr.args[0].op == "member" and expr.args[0].value in (
+            "charAt", "charCodeAt", "toUpperCase", "toLowerCase"):
+        value, name = constant(expr.args[0].args[0]), expr.args[0].value
+        arguments = [constant(argument) for argument in expr.args[1:]]
+        if value is None or type(value[0]) is not str or None in arguments:
+            return None
+        text = value[0]
+        if name == "toUpperCase" and not arguments:
+            return (text.upper(),)
+        if name == "toLowerCase" and not arguments:
+            return (text.lower(),)
+        at = arguments[0][0] if len(arguments) == 1 else None
+        if type(at) is not int or name.startswith("to"):
+            return None
+        if not 0 <= at < len(text):
+            return ("",) if name == "charAt" else None
+        return (text[at],) if name == "charAt" else (ord(text[at]),)
+    if expr.op == "call":
+        path = Emitter.member_path(expr.args[0])
+        values = [constant(argument) for argument in expr.args[1:]]
+        if None in values or not values or not path.startswith("Math."):
+            return None
+        numbers = [value for value, in values]
+        if any(type(number) not in (int, float) for number in numbers):
+            return None
+        one = {"Math.round": lambda x: math.floor(x + 0.5), "Math.floor": math.floor, "Math.ceil": math.ceil,
+               "Math.abs": abs}
+        if path in one and len(numbers) == 1:
+            return (one[path](numbers[0]),)
+        if path in ("Math.min", "Math.max"):
+            return ((min if path == "Math.min" else max)(numbers),)
+        return None
+    values = [constant(argument) for argument in expr.args]
+    if None in values:
+        return None
+    values = [value for value, in values]
+    if expr.op == "conditional":
+        return (values[1] if values[0] else values[2],)
+    if expr.op == "unary":
+        if expr.value == "!":
+            return (not values[0],)
+        if type(values[0]) in (int, float):
+            return (-values[0] if expr.value == "-" else values[0],)
+        return None
+    if expr.op != "binary":
+        return None
+    left, right = values
+    operator = expr.value
+    if operator == "&&":
+        return (left and right,)
+    if operator == "||":
+        return (left or right,)
+    strings = [type(value) is str for value in values]
+    if any(strings) and operator == "+":
+        left, right = (str(value).lower() if type(value) is bool else str(value) for value in values)
+        return (left + right,)
+    if any(strings) != all(strings) or any(type(value) is bool for value in values):
+        return None
+    if operator in ("==", "==="):
+        return (left == right,)
+    if operator in ("!=", "!=="):
+        return (left != right,)
+    if any(strings):
+        return None
+    if operator in ("&", "|") and any(type(value) is not int for value in values):
+        return None
+    if operator in ("/", "%") and right == 0:
+        return None
+    result = {"+": lambda: left + right, "-": lambda: left - right, "*": lambda: left * right,
+              "/": lambda: left / right, "%": lambda: math.fmod(left, right), "<": lambda: left < right,
+              "<=": lambda: left <= right, ">": lambda: left > right, ">=": lambda: left >= right,
+              "&": lambda: left & right, "|": lambda: left | right}[operator]()
+    # JavaScript has one type for numbers.
+    if type(result) is float and result.is_integer() and abs(result) < 2 ** 31:
+        result = int(result)
+    return (result,)
+
+
+def is_boolean(expr):
+    """Report if an expression is a boolean for each value of its names."""
+    if expr.op == "binary" and expr.value in ("&&", "||"):
+        return all(map(is_boolean, expr.args))
+    return (expr.op == "literal" and type(expr.value) is bool or expr.op == "unary" and expr.value == "!" or
+            expr.op == "binary" and Parser.PRECEDENCE[expr.value] in (5, 6))
+
+
+def fold(expr, minimum=0):
+    """Return the source of an expression with its constant parts computed."""
+    known = constant(expr)
+    if known is not None:
+        value = known[0]
+        if type(value) is bool:
+            return "true" if value else "false"
+        if type(value) is str:
+            return json.dumps(value, ensure_ascii=False)
+        return f"({value!r})" if value < 0 and minimum else repr(value)
+    if expr.op == "name":
+        return expr.value
+    if expr.op == "member":
+        return f"{fold(expr.args[0], 10)}.{expr.value}"
+    if expr.op == "call":
+        return f"{fold(expr.args[0], 10)}({', '.join(fold(argument) for argument in expr.args[1:])})"
+    if expr.op == "conditional":
+        condition = constant(expr.args[0])
+        if condition is not None:
+            return fold(expr.args[1 if condition[0] else 2], minimum)
+        text = f"{fold(expr.args[0], 1)} ? {fold(expr.args[1], 1)} : {fold(expr.args[2])}"
+        return f"({text})" if minimum else text
+    if expr.op == "unary":
+        return f"{expr.value}{fold(expr.args[0], 9)}"
+    if expr.op == "binary":
+        level = Parser.PRECEDENCE[expr.value]
+        sides = [constant(argument) for argument in expr.args]
+        for side, other in zip(sides, reversed(expr.args)):
+            if (side is not None and type(side[0]) is bool and expr.value in ("&&", "||") and
+                    (is_boolean(other) or side is sides[0] and side[0] == (expr.value == "||"))):
+                if side[0] == (expr.value == "||"):
+                    return "true" if side[0] else "false"
+                return fold(other, minimum)
+        text = f"{fold(expr.args[0], level)} {expr.value} {fold(expr.args[1], level + 1)}"
+        return f"({text})" if level < minimum else text
+    raise QmlScriptError(f"unsupported expression {expr.op}")
+
+
 def printable(text):
     """Report if the Runtime can keep the text: no control characters but a new line."""
     return not any((ord(char) < 32 and char != "\n") or 0x7f <= ord(char) < 0xa0 or 0xd800 <= ord(char) < 0xe000 for char in text)
@@ -236,40 +373,54 @@ def c_string(text):
 
 
 def translation(expression):
-    """Return the source and the disambiguation of a qsTr() call, or None."""
-    if expression.op != "call" or expression.args[0].op != "name" or expression.args[0].value != "qsTr":
+    """Return the source, the disambiguation and the context of a call of qsTr()
+    or qsTranslate(), or None. qsTr() has the context None: that of the file."""
+    if expression.op != "call" or expression.args[0].op != "name" or \
+            expression.args[0].value not in ("qsTr", "qsTranslate"):
         return None
+    name = expression.args[0].value
     arguments = [argument.value if argument.op == "literal" and isinstance(argument.value, str) else None
                  for argument in expression.args[1:]]
+    context = None
+    if name == "qsTranslate" and arguments:
+        context = arguments.pop(0)
+        if context is None or not arguments:
+            raise QmlScriptError("qsTranslate needs a context and a text as literal strings")
     if len(arguments) > 2:
-        raise QmlScriptError("qsTr with a number for plural forms is unsupported")
+        raise QmlScriptError(f"{name} with a number for plural forms is unsupported")
     if not arguments or None in arguments:
-        raise QmlScriptError("qsTr needs literal strings, as lupdate does")
-    return arguments[0], arguments[1] if len(arguments) == 2 else None
+        raise QmlScriptError(f"{name} needs literal strings, as lupdate does")
+    return arguments[0], arguments[1] if len(arguments) == 2 else None, context
 
 
-def translate(source, disambiguation):
-    """The C expression of a qsTr(). The compiler defines the context."""
+def translate(source, disambiguation, context=None):
+    """The C expression of a translation. The compiler defines the context of the
+    scene."""
     note = "NULL" if disambiguation is None else c_string(disambiguation)
-    return f"eqml_translate(_eqml_context, {c_string(source)}, {note})"
+    place = "_eqml_context" if context is None else c_string(context)
+    return f"eqml_translate({place}, {c_string(source)}, {note})"
 
 
 @dataclass
 class Value:
     c: str
     type: str
+    # A string that does not change: a literal or a translation.
+    static: bool = False
 
 
 class Emitter:
     def __init__(self, name, current_node, nodes, slots, mouse_name,
                  coordinates=None, signals=None,
-                 geometry=None, locals_=None, checked_math=True):
+                 geometry=None, locals_=None, checked_math=True, areas=None):
         self.checked_math = checked_math
+        self.areas = areas	# the ids of the MouseArea objects, if they are known
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise QmlScriptError("invalid generated handler name")
         self.name, self.current_node = name, current_node
         self.nodes, self.slots, self.mouse_name = nodes, slots, mouse_name
         self.lines, self.local_types, self.temp = [], {}, 0
+        self.uses = set()	# what changes the value, for the bindings
         self.geometry = geometry or {}
         self.coordinates = coordinates or {}
         self.signals = signals or {}
@@ -284,9 +435,22 @@ class Emitter:
         if path not in self.slots:
             self.fail(f"unknown property {path}")
         spec = self.slots[path]
-        if spec.get("type") not in ("string", "int", "bool"):
+        if spec.get("type") not in ("string", "int", "bool", "color"):
             self.fail(f"unsupported property type for {path}")
         return spec
+
+    def read(self, spec, path):
+        """The value of a slot or of a property of the scene."""
+        self.uses.add("PROPERTY")
+        if spec["type"] == "string":
+            return Value(f"eqml_ui_string(ui, {spec['index']})", "string")
+        if "visible_node" in spec:
+            return Value(f"eqml_ui_visible(ui, {spec['visible_node']})", "bool")
+        if "int_index" in spec:
+            return Value(f"eqml_ui_int(ui, {spec['int_index']})", spec["type"])
+        if "code" in spec:
+            return Value(str(spec["code"]), spec["type"])
+        self.fail(f"reading {path} is not supported by the Runtime API")
 
     def node(self, name):
         if name not in self.nodes:
@@ -301,21 +465,26 @@ class Emitter:
             return Value(name, value)
         if name == self.mouse_name and self.mouse_name is not None:
             return Value("(*mouse)", "mouse")
+        if name in ("pressed", "containsPress"):
+            if self.current_node is None:
+                self.fail(f"{name} needs the id of its MouseArea")
+            self.uses.add("PRESS")
         if name == "pressed":
             return Value(f"eqml_ui_pressed(ui, {self.current_node})", "bool")
         if name == "containsPress":
             return Value(f"eqml_ui_contains_press(ui, {self.current_node})", "bool")
         if name in self.slots:
-            spec = self.slot(name)
-            if spec["type"] == "string":
-                return Value(f"eqml_ui_string(ui, {spec['index']})", "string")
-            self.fail(f"reading {spec['type']} slots is not supported by the Runtime API")
+            return self.read(self.slot(name), name)
         if name in ("true", "false"):
             return Value("1" if name == "true" else "0", "bool")
         self.fail(f"unknown identifier {name}")
 
     def expression(self, expr):
         op = expr.op
+        if op == "call":
+            known = constant(expr)
+            if known is not None:
+                expr, op = Expr("literal", known[0]), "literal"
         if op == "literal":
             if isinstance(expr.value, bool):
                 return Value("1" if expr.value else "0", "bool")
@@ -325,7 +494,9 @@ class Emitter:
                 return Value(str(expr.value), "int")
             if isinstance(expr.value, float):
                 return Value(repr(expr.value), "float")
-            return Value(c_string(expr.value), "string")
+            return Value(c_string(expr.value), "string", True)
+        if op == "color":
+            return Value(str(expr.value), "color")
         if op == "name":
             return self.name_value(expr.value)
         if op == "member":
@@ -348,8 +519,20 @@ class Emitter:
                 if match:
                     return Value(f"EQML_BUTTON_EXTRA{match.group(1)}", "int")
                 self.fail(f"unsupported Qt constant {expr.value}")
-            if base.op == "name" and base.value in self.nodes and expr.value == "containsPress":
-                return Value(f"eqml_ui_contains_press(ui, {self.node(base.value)})", "bool")
+            if base.op == "name" and base.value in self.nodes and expr.value in ("containsPress", "pressed"):
+                if self.areas is not None and base.value not in self.areas:
+                    self.fail(f"{base.value} is not a MouseArea, thus it has no {expr.value}")
+                self.uses.add("PRESS")
+                call = "contains_press" if expr.value == "containsPress" else "pressed"
+                return Value(f"eqml_ui_{call}(ui, {self.node(base.value)})", "bool")
+            if base.op == "name" and base.value in self.nodes and expr.value == "contentY":
+                self.uses.add("SCROLL")
+                return Value(f"eqml_ui_content_y(ui, {self.node(base.value)})", "int")
+            if (expr.value in ("yPosition", "heightRatio") and base.op == "member" and base.value == "visibleArea" and
+                    base.args[0].op == "name"):
+                self.uses.add("SCROLL")
+                part = "y" if expr.value == "yPosition" else "height"
+                return Value(f"eqml_ui_bar_{part}(ui, {self.node(base.args[0].value)}, ", "ratio")
             if base.op == "name" and base.value in self.local_types and expr.value in ("x", "y"):
                 local = self.name_value(base.value)
                 if local.type == "point":
@@ -366,14 +549,7 @@ class Emitter:
                     return Value(repr(value), "float")
                 return Value(str(value), "int")
             if path in self.slots:
-                spec = self.slot(path)
-                if spec["type"] == "string":
-                    return Value(f"eqml_ui_string(ui, {spec['index']})", "string")
-                if "visible_node" in spec:
-                    return Value(f"eqml_ui_visible(ui, {spec['visible_node']})", "bool")
-                if "code" in spec:
-                    return Value(str(spec["code"]), spec["type"])
-                self.fail(f"reading {spec['type']} slots is not supported by the Runtime API")
+                return self.read(self.slot(path), path)
             self.fail(f"unsupported property reference {path}")
         if op == "unary":
             operand = expr.args[0]
@@ -393,11 +569,30 @@ class Emitter:
             return self.addition(expr)
         if op == "binary":
             left = self.expression(expr.args[0])
-            branch_start = len(self.lines)
-            right = self.expression(expr.args[1])
             operator = expr.value
-            if operator in ("&&", "||") and len(self.lines) != branch_start:
-                self.fail("logical operand requires unsupported lazy evaluation")
+            if operator in ("&&", "||"):
+                right, lines = self.apart(expr.args[1])
+                if left.type != "bool" or right.type != "bool":
+                    self.fail(f"unsupported typed operation {operator}")
+                if lines:
+                    # As in JavaScript, compute the second operand only if it counts.
+                    other = Value("0" if operator == "&&" else "1", "bool")
+                    sides = (right, lines), (other, [])
+                    return self.choose(left, *(sides if operator == "&&" else sides[::-1]))
+                return Value(f"(({left.c}) {operator} ({right.c}))", "bool")
+            right = self.expression(expr.args[1])
+            if operator in ("*", "%") and left.type == right.type == "int":
+                if operator == "*":
+                    return self.integer_math(left, operator, right)
+                self.fail("the remainder is only for constants")
+            if operator == "*" and {left.type, right.type} == {"ratio", "int"}:
+                ratio, length = (left, right) if left.type == "ratio" else (right, left)
+                return Value(f"{ratio.c}{length.c})", "part")
+            if left.type == "ratio" and right.c == "1" and operator in ("<", ">=", "==", "==="):
+                c_op = "==" if operator == "===" else operator
+                return Value(f"({left.c}{RATIO}) {c_op} {RATIO})", "bool")
+            if operator == "/":
+                self.fail("use Math.round(a / b) or Math.floor(a / b)")
             if operator in ("+", "-") and left.type == right.type == "int":
                 return self.integer_math(left, operator, right)
             if operator in ("+", "-") and left.type == right.type == "float":
@@ -411,20 +606,13 @@ class Emitter:
                 return Value(f"(({left.c}) {operator} ({right.c}))", "bool")
             if operator in ("&", "|") and left.type == right.type == "int":
                 return Value(f"(({left.c}) {operator} ({right.c}))", "int")
-            if operator in ("&&", "||") and left.type == right.type == "bool":
-                return Value(f"(({left.c}) {operator} ({right.c}))", "bool")
             self.fail(f"unsupported typed operation {operator}")
         if op == "conditional":
             condition = self.expression(expr.args[0])
-            branch_start = len(self.lines)
-            yes = self.expression(expr.args[1])
-            yes_lines = len(self.lines)
-            no = self.expression(expr.args[2])
-            if condition.type not in ("bool", "int") or yes.type != no.type:
+            yes, no = (self.apart(branch) for branch in expr.args[1:])
+            if condition.type not in ("bool", "int") or yes[0].type != no[0].type:
                 self.fail("conditional branches must have one common type")
-            if len(self.lines) != yes_lines or yes_lines != branch_start:
-                self.fail("conditional branch requires unsupported lazy evaluation")
-            return Value(f"(({condition.c}) ? ({yes.c}) : ({no.c}))", yes.type)
+            return self.choose(condition, yes, no)
         if op == "call":
             callee, *args = expr.args
             if self.member_path(callee) in self.signals:
@@ -445,8 +633,20 @@ class Emitter:
                 return Value(local, "point")
             if callee.op == "member" and callee.value in ("x", "y") and callee.args[0].op == "name":
                 self.fail("point fields are properties, not calls")
-            if callee.op == "name" and callee.value == "qsTr":
-                return Value(translate(*translation(expr)), "string")
+            if callee.op == "name" and callee.value in ("qsTr", "qsTranslate"):
+                self.uses.add("LANGUAGE")
+                return Value(translate(*translation(expr)), "string", True)
+            if callee.op == "member" and callee.value == "arg" and len(args) == 1:
+                text, value = self.expression(callee.args[0]), self.as_string(self.expression(args[0]))
+                if text.type != "string":
+                    self.fail("arg() is for a string")
+                name = f"_eqml_arg_{self.temp}"
+                self.temp += 1
+                self.lines.append(f"\tchar {name}[EQML_STRING_CAP];")
+                self.lines.append(f"\tif (eqml_string_arg({name}, {text.c}, {value.c}) != 0) return -1;")
+                return Value(name, "string")
+            if callee.op == "member" and callee.args[0].op == "name" and callee.args[0].value == "Math":
+                return self.math_call(callee.value, args)
             if callee.op == "member" and callee.value == "log" and self.member_path(callee) == "console.log" and len(args) == 1:
                 value = self.expression(args[0])
                 string = self.as_string(value)
@@ -454,6 +654,61 @@ class Emitter:
                 return Value("0", "int")
             self.fail("unsupported function call")
         self.fail(f"unsupported expression {op}")
+
+    def apart(self, expr):
+        """Compute an expression that is not always necessary. Return its value and
+        the lines for it."""
+        before, self.lines = self.lines, []
+        value = self.expression(expr)
+        lines, self.lines = self.lines, before
+        return value, lines
+
+    def choose(self, condition, yes, no):
+        kind = yes[0].type
+        if not yes[1] and not no[1]:
+            return Value(f"(({condition.c}) ? ({yes[0].c}) : ({no[0].c}))", kind, yes[0].static and no[0].static)
+        ctype = {"int": "int32_t", "bool": "int", "color": "int32_t"}.get(kind)
+        if ctype is None and kind != "string":
+            self.fail("conditional branch requires unsupported lazy evaluation")
+        name = f"_eqml_choice_{self.temp}"
+        self.temp += 1
+        self.lines.append(f"\tchar {name}[EQML_STRING_CAP];" if kind == "string" else f"\t{ctype} {name};")
+        for head, (value, lines) in ((f"\tif ({condition.c}) {{", yes), ("\t} else {", no)):
+            self.lines += [head, *("\t" + line for line in lines)]
+            self.lines.append(f"\t\tif (eqml_string_copy({name}, {value.c}) != 0) return -1;" if kind == "string"
+                              else f"\t\t{name} = {value.c};")
+        self.lines.append("\t}")
+        return Value(name, kind)
+
+    def wide(self, expr):
+        """An int64_t for a sum or a product of integers in a division."""
+        if expr.op == "binary" and expr.value in ("+", "-", "*"):
+            sides = expr.args
+            if expr.value == "*" and any(side.op == "binary" and side.value == "*" for side in sides):
+                self.fail("a division can have one product of two numbers")
+            return f"({self.wide(sides[0])} {expr.value} {self.wide(sides[1])})"
+        value = self.expression(expr)
+        if value.type != "int":
+            self.fail("a division needs integers")
+        return f"(int64_t)({value.c})"
+
+    def math_call(self, name, args):
+        if name in ("round", "floor") and len(args) == 1:
+            if args[0].op == "binary" and args[0].value == "/":
+                return Value(f"eqml_{name}_div({self.wide(args[0].args[0])}, {self.wide(args[0].args[1])})", "int")
+            value = self.expression(args[0])
+            if value.type == "part" and name == "round" or value.type == "int":
+                return Value(value.c, "int")
+        if name in ("min", "max") and len(args) == 2:
+            values = [self.expression(argument) for argument in args]
+            if {value.type for value in values} == {"int"}:
+                names = []
+                for value in values:
+                    names.append(f"_eqml_side_{self.temp}")
+                    self.temp += 1
+                    self.lines.append(f"\tconst int32_t {names[-1]} = {value.c};")
+                return Value(f"({names[0]} {'<' if name == 'min' else '>'} {names[1]} ? {names[0]} : {names[1]})", "int")
+        self.fail(f"unsupported use of Math.{name}")
 
     @staticmethod
     def member_path(expr):
@@ -535,6 +790,11 @@ class Emitter:
                           "{ errno = E2BIG; return -1; }")
         return Value(name, "string")
 
+    def set_int(self, prefix, spec, path, value):
+        if value.type != spec["type"]:
+            self.fail(f"assignment to {path} requires the type {spec['type']}")
+        self.lines.append(prefix + f"if (eqml_ui_set_int(ui, {spec['int_index']}, {value.c}) != 0) return -1;")
+
     def set_coordinate(self, prefix, spec, value):
         easing = spec.get("easing", "EQML_LINEAR")
         call = "eqml_ui_set_coordinate" if easing == "EQML_LINEAR" else "eqml_ui_animate"
@@ -590,7 +850,18 @@ class Emitter:
                         self.fail(f"coordinate assignment requires an integer: {path}")
                     self.set_coordinate(prefix, spec, value)
                     return
+                if target.args[0].op == "name" and target.value == "contentY" and target.args[0].value in self.nodes:
+                    if value.type != "int":
+                        self.fail("contentY requires an integer")
+                    self.lines.append(prefix + f"if (eqml_ui_set_content_y(ui, {self.node(target.args[0].value)}, "
+                                      f"{value.c}) != 0) return -1;")
+                    return
                 spec = self.slot(path)
+                if spec.get("bound"):
+                    self.fail(f"{path} has a binding")
+                if "int_index" in spec:
+                    self.set_int(prefix, spec, path, value)
+                    return
                 if "visible_node" in spec:
                     if value.type != "bool":
                         self.fail(f"visibility assignment requires a boolean: {path}")
@@ -611,6 +882,9 @@ class Emitter:
                     self.lines.append(prefix + f"{spec['code']} = {value.c};")
             elif target.op == "name" and target.value in self.slots:
                 spec = self.slot(target.value)
+                if "int_index" in spec:
+                    self.set_int(prefix, spec, target.value, value)
+                    return
                 if spec["type"] != value.type or spec["type"] != "string":
                     self.fail(f"assignment type does not match writable string slot {target.value}")
                 self.lines.append(prefix + f"if (eqml_ui_set(ui, {spec['index']}, {value.c}) != 0) return -1;")
@@ -618,9 +892,16 @@ class Emitter:
                 self.fail("assignment target must be a string property or local")
         elif statement.op == "compound_assign":
             target = statement.value
+            path = target.value if target.op == "name" else self.member_path(target)
+            if path in self.slots and self.slots[path].get("type") == "int" and "int_index" in self.slots[path]:
+                spec = self.slots[path]
+                right = self.expression(statement.args[1])
+                if right.type != "int":
+                    self.fail("integer arithmetic requires an integer")
+                self.set_int(prefix, spec, path, self.integer_math(self.read(spec, path), statement.args[0][0], right))
+                return
             if target.op != "member":
                 self.fail("compound assignment target must be a coordinate property")
-            path = self.member_path(target)
             if path not in self.coordinates:
                 self.fail(f"unsupported compound assignment target {path}")
             spec = self.coordinates[path]
@@ -637,11 +918,23 @@ class Emitter:
             if expr.op == "call":
                 path = self.member_path(expr.args[0])
                 if path in self.signals:
-                    if len(expr.args) != 1:
-                        self.fail("root signal calls take no arguments")
+                    name, types = self.signals[path] if isinstance(self.signals[path], tuple) else (
+                        self.signals[path], ())
+                    if len(expr.args) != 1 + len(types):
+                        self.fail(f"the signal {name} takes {len(types) or 'no'} arguments")
                     if expr.args[0].args[0].value == self.mouse_name:
                         self.fail("mouse event parameter shadows the root id")
-                    self.lines.append(prefix + f'eqml_ui_emit(ui, "{self.signals[path]}");')
+                    if not types:
+                        self.lines.append(prefix + f'eqml_ui_emit(ui, "{name}");')
+                        return
+                    values = [self.expression(argument) for argument in expr.args[1:]]
+                    if [value.type for value in values] != list(types):
+                        self.fail(f"the signal {name} takes {', '.join(types)}")
+                    list_name = f"_eqml_values_{self.temp}"
+                    self.temp += 1
+                    self.lines.append(prefix + f"const int32_t {list_name}[] = {{ "
+                                      + ", ".join(value.c for value in values) + " };")
+                    self.lines.append(prefix + f'eqml_ui_emit_values(ui, "{name}", {list_name}, {len(values)});')
                     return
             value = self.expression(expr)
             self.lines.append(prefix + f"(void)({value.c});")
@@ -659,12 +952,12 @@ class Emitter:
 
 
 def compile_handler(source, name, *, current_node, nodes, slots, allow_mouse=True,
-                    coordinates=None, signals=None):
+                    coordinates=None, signals=None, areas=None):
     tree, mouse_name = Parser(source).handler()
     if mouse_name is not None and not allow_mouse:
         raise QmlScriptError("this signal has no mouse event parameter")
     return Emitter(name, current_node, nodes, slots, mouse_name,
-                   coordinates=coordinates, signals=signals).compile(tree)
+                   coordinates=coordinates, signals=signals, areas=areas).compile(tree)
 
 
 @dataclass(frozen=True)
@@ -672,15 +965,31 @@ class CExpression:
     code: str
     type: str
     prelude: tuple
+    static: bool = False
+    uses: frozenset = frozenset()
 
 
-def compile_expression(source, *, nodes=None, slots=None, locals_=None, geometry=None):
+def color_literals(expr, color):
+    """Replace the strings that are the value of an expression with colors."""
+    if expr.op == "literal" and isinstance(expr.value, str):
+        return Expr("color", color(expr.value))
+    if expr.op == "conditional":
+        return Expr("conditional", None, (expr.args[0], *(color_literals(arg, color) for arg in expr.args[1:])))
+    return expr
+
+
+def compile_expression(source, *, nodes=None, slots=None, locals_=None, geometry=None, coordinates=None,
+                       color=None, checked_math=False, area=None,
+                       areas=None):
     """Type and lower one side-effect-free binding expression to C."""
     tree = Parser(source).expression_source()
-    emitter = Emitter("_eqml_expression", 0, nodes or {}, slots or {}, None,
-                      geometry=geometry, locals_=locals_, checked_math=False)
+    if color is not None:
+        tree = color_literals(tree, color)
+    emitter = Emitter("_eqml_expression", area, nodes or {}, slots or {}, None,
+                      geometry=geometry, locals_=locals_, coordinates=coordinates, checked_math=checked_math,
+                      areas=areas)
     value = emitter.expression(tree)
-    return CExpression(value.c, value.type, tuple(emitter.lines))
+    return CExpression(value.c, value.type, tuple(emitter.lines), value.static, frozenset(emitter.uses))
 
 
 def emit_dispatch(name, signal_to_handler):

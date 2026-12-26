@@ -31,6 +31,7 @@ class QmlCompilerTest(unittest.TestCase):
                                                         'console.log("refreshRequested")'))
         for fields, body in (
             ("signal refreshRequested(int count)", "lab.refreshRequested()"),
+            ("signal refreshRequested(string name)", 'lab.refreshRequested("a")'),
             ("signal refreshRequested(); signal refreshRequested()", "lab.refreshRequested()"),
             ("signal refreshRequested()", "lab.refreshRequested(1)"),
             ("signal refreshRequested()", "lab.refreshRequest()"),
@@ -144,7 +145,7 @@ Item { width: 320; height: 480
         self.assertIn(".background = 0xffff", result)
         for before, after, error in [
             ("opacity: 0.5", "opacity: 2", "between zero and one"),
-            ("visible: false", "visible: group.visible", "boolean literal"),
+            ("visible: false", "visible: group.visible", "has a binding"),
             ("!group.visible", "4", "requires a boolean"),
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(QmlError, error):
@@ -338,7 +339,7 @@ Rectangle { id: root; width: 320; height: 480
 }'''
         result = compile_scene(source, "mousearea")
         self.assertIn('#include "eqml_input.h"', result)
-        self.assertIn("#if EQML_SCENE_ABI != 7", result)
+        self.assertIn("#if EQML_SCENE_ABI != 8", result)
         self.assertIn(".program = &program", result)
         self.assertIn("static const struct eqml_node nodes[]", result)
         self.assertEqual(result.count(".kind = EQML_NODE_AREA"), 2)
@@ -412,15 +413,15 @@ Rectangle { width: 20; height: 20
 
     def test_interactive_runtime_limits_fail_during_compilation(self):
         too_many_nodes = "\n".join(
-            "Rectangle { width: 0; height: 0 }" for _ in range(255)) + "\nMouseArea {}"
-        with self.assertRaisesRegex(QmlError, "256 nodes"):
+            "Rectangle { width: 0; height: 0 }" for _ in range(2047)) + "\nMouseArea {}"
+        with self.assertRaisesRegex(QmlError, "2048 nodes"):
             compile_scene("import QtQuick\nRectangle { width: 1; height: 1\n" +
                           too_many_nodes + "\n}")
         with self.assertRaisesRegex(QmlError, "255 printable bytes"):
             compile_scene("import QtQuick\nRectangle { width: 1; height: 1\n" +
-                          'Text { text: "' + "x" * 256 + '" }\nMouseArea {}\n}')
-        properties = "\n".join(f"property string value{i}" for i in range(257))
-        with self.assertRaisesRegex(QmlError, "256 string slots"):
+                          'Text { id: t; text: "' + "x" * 256 + '" }\nMouseArea { onClicked: t.text = "" }\n}')
+        properties = "\n".join(f"property string value{i}" for i in range(1025))
+        with self.assertRaisesRegex(QmlError, "1024 string slots"):
             compile_scene("import QtQuick\nRectangle { width: 1; height: 1\n" +
                           "MouseArea {\n" + properties + "\n}\n}")
 
@@ -629,9 +630,9 @@ Item { id: page; width: 32; height: 32
                          "MouseArea { onClicked: t.text = " + call + " }"):
                 with self.subTest(body=body), self.assertRaisesRegex(QmlError, reason):
                     compile_scene("import QtQuick; Item { width: 2; height: 1; " + body + " }")
-        with self.assertRaisesRegex(QmlError, "static printable text"):
-            compile_scene('import QtQuick; Item { width: 2; height: 1; '
-                          'Text { text: qsTr("a") + "b" } MouseArea {} }')
+        joined = compile_scene('import QtQuick; Item { width: 2; height: 1; '
+                               'Text { text: qsTr("a") + "b" } MouseArea {} }')
+        self.assertIn("if (uses & (EQML_USES_LANGUAGE)) {", joined)
 
     def test_text_lines_and_fonts(self):
         class Fonts:

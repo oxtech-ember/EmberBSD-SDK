@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 EmberBSD contributors.
-"""Build-time glyphs from the font files of FontLoader, drawn by FreeType."""
+"""Build-time glyphs and kerning from the font files of FontLoader.
+
+FreeType draws the glyphs, and HarfBuzz, which Qt uses, too, gives the distances.
+"""
 import ctypes as c
 import math
 from pathlib import Path
@@ -97,12 +100,121 @@ class FreeType:
         return result
 
 
+class Feature(c.Structure):
+    _fields_ = [("tag", c.c_uint32), ("value", c.c_uint32), ("start", c.c_uint), ("end", c.c_uint)]
+
+
+class Variation(c.Structure):
+    _fields_ = [("tag", c.c_uint32), ("value", c.c_float)]
+
+
+class GlyphInfo(c.Structure):
+    _fields_ = [("codepoint", c.c_uint32), ("mask", c.c_uint32), ("cluster", c.c_uint32), ("var", c.c_uint32 * 2)]
+
+
+class GlyphPosition(c.Structure):
+    _fields_ = [("x_advance", c.c_int32), ("y_advance", c.c_int32), ("x_offset", c.c_int32),
+                ("y_offset", c.c_int32), ("var", c.c_uint32)]
+
+
+class HarfBuzz:
+    # The Runtime has a glyph for each letter, thus no ligatures and no other forms.
+    FEATURES = (Feature * 5)(*(Feature(int.from_bytes(tag, "big"), value, 0, 0xffffffff) for tag, value in (
+        (b"kern", 1), (b"liga", 0), (b"clig", 0), (b"calt", 0), (b"ccmp", 0))))
+
+    def __init__(self, path):
+        library = self.library = c.CDLL(str(path))
+        pointer, number = c.c_void_p, c.c_uint
+        for name, result, *arguments in (
+                ("hb_blob_create", pointer, c.c_char_p, number, c.c_int, pointer, pointer),
+                ("hb_face_create", pointer, pointer, number), ("hb_font_create", pointer, pointer),
+                ("hb_font_set_scale", None, pointer, c.c_int, c.c_int),
+                ("hb_font_set_variations", None, pointer, c.POINTER(Variation), number),
+                ("hb_buffer_create", pointer), ("hb_buffer_destroy", None, pointer), ("hb_font_destroy", None, pointer),
+                ("hb_face_destroy", None, pointer), ("hb_blob_destroy", None, pointer),
+                ("hb_buffer_add_utf32", None, pointer, c.POINTER(c.c_uint32), c.c_int, number, c.c_int),
+                ("hb_buffer_guess_segment_properties", None, pointer),
+                ("hb_shape", None, pointer, pointer, c.POINTER(Feature), number),
+                ("hb_buffer_get_glyph_infos", c.POINTER(GlyphInfo), pointer, c.POINTER(number)),
+                ("hb_buffer_get_glyph_positions", c.POINTER(GlyphPosition), pointer, c.POINTER(number))):
+            function = getattr(library, name)
+            function.restype, function.argtypes = result, arguments
+
+    def pairs(self, data, size, axes, letters):
+        """Return {(left, right): distance in 1/16 pixel} without the zeros."""
+        library = self.library
+        blob = library.hb_blob_create(data, len(data), 1, None, None)  # the caller keeps the data
+        face = library.hb_face_create(blob, 0)
+        font = library.hb_font_create(face)
+        try:
+            library.hb_font_set_scale(font, size * 1024, size * 1024)
+            values = (Variation * len(axes))(*(Variation(int.from_bytes(tag.encode(), "big"), value)
+                                               for tag, value in axes.items()))
+            library.hb_font_set_variations(font, values, len(axes))
+            plain, distances = {}, {}
+            for letter in letters:
+                plain[letter] = self.advances(font, [letter])[0]
+            for left in letters:
+                # One line has all pairs of a letter: "aa ab ac". The spaces hide
+                # nothing, because a line has them only between the pairs.
+                line = [letter for right in letters for letter in (left, right, "\n")]
+                advances = self.advances(font, line)
+                for index, right in enumerate(letters):
+                    distance = round((advances[3 * index] - plain[left]) / 64)
+                    if distance:
+                        distances[left, right] = max(-128, min(127, distance))
+            return distances
+        finally:
+            library.hb_font_destroy(font)
+            library.hb_face_destroy(face)
+            library.hb_blob_destroy(blob)
+
+    def advances(self, font, line):
+        library, count = self.library, c.c_uint()
+        buffer = library.hb_buffer_create()
+        try:
+            codes = (c.c_uint32 * len(line))(*map(ord, line))
+            library.hb_buffer_add_utf32(buffer, codes, len(line), 0, len(line))
+            library.hb_buffer_guess_segment_properties(buffer)
+            library.hb_shape(font, buffer, self.FEATURES, len(self.FEATURES))
+            infos = library.hb_buffer_get_glyph_infos(buffer, c.byref(count))
+            positions = library.hb_buffer_get_glyph_positions(buffer, c.byref(count))
+            if [infos[i].cluster for i in range(count.value)] != list(range(len(line))):
+                raise ValueError("HarfBuzz joined some letters")
+            return [positions[i].x_advance for i in range(count.value)]
+        finally:
+            library.hb_buffer_destroy(buffer)
+
+
+def kerning_classes(letters, distances):
+    """Put letters with equal distances into classes, of which 0 has none.
+
+    Return the classes of each letter as the left and as the right one, and the
+    rows of the table.
+    """
+    right_of = {letter: tuple(distances.get((left, letter), 0) for left in letters) for letter in letters}
+    columns = {(0,) * len(letters): 0}
+    for column in right_of.values():
+        columns.setdefault(column, len(columns))
+    rows = {(0,) * len(columns): 0}
+    classes = []
+    for index, letter in enumerate(letters):
+        row = tuple(column[index] for column in columns)
+        classes.append((rows.setdefault(row, len(rows)), columns[right_of[letter]]))
+    if max(len(rows), len(columns)) > 256 - 1:
+        raise ValueError("a font has too many classes for the kerning")
+    return classes, list(rows)
+
+
 class FontAssets:
     """The fonts of a scene. Each size and style becomes one eqml_font."""
 
-    def __init__(self, directory, library, letters=()):
+    def __init__(self, directory, library, letters=(), harfbuzz=None):
         self.directory = Path(directory).resolve()
         self.library = library
+        if harfbuzz is not None and not Path(harfbuzz).is_absolute():
+            raise ValueError("--harfbuzz requires an absolute path")
+        self.harfbuzz = harfbuzz and HarfBuzz(harfbuzz)
         self.freetype = None
         # Any text of the translations can go into a label that changes.
         self.common = COMMON | {letter for letter in letters if ord(letter) >= 32}
@@ -213,5 +325,28 @@ class FontAssets:
         data = pixels or bytes(1)
         lines += ["    " + ", ".join(f"0x{value:02x}" for value in data[at:at + 16]) + ","
                   for at in range(0, len(data), 16)]
-        return lines + ["};", f"static const struct eqml_font {symbol} = {{",
-                        f"    {symbol}_glyphs, {len(glyphs)}, {symbol}_pixels, {min(ascent + descent, 255)}", "};", ""]
+        lines.append("};")
+        kerning = self.kerning(symbol, family, size, axes, [chr(glyph[0]) for glyph in glyphs], lines)
+        return lines + [f"static const struct eqml_font {symbol} = {{",
+                        f"    .glyphs = {symbol}_glyphs, .glyph_count = {len(glyphs)}, .pixels = {symbol}_pixels,",
+                        f"    .line_height = {min(ascent + descent, 255)}{kerning}", "};", ""]
+
+    def kerning(self, symbol, family, size, axes, letters, lines):
+        """Add the table to the lines. Return its fields for the font."""
+        if self.harfbuzz is None:
+            return ""
+        data, known = self.files[family]
+        values = {tag: axes.get(tag, default) for tag, (_, default, _) in known.items()}
+        distances = self.harfbuzz.pairs(data, size, values, letters)
+        if not distances:
+            return ""
+        classes, rows = kerning_classes(letters, distances)
+
+        def table(kind, name, numbers):
+            lines.append(f"static const {kind} {symbol}_{name}[] = {{")
+            lines.extend("    " + ", ".join(map(str, numbers[at:at + 24])) + "," for at in range(0, len(numbers), 24))
+            lines.append("};")
+        table("uint8_t", "classes", [number for pair in classes for number in pair])
+        table("int8_t", "kerning", [number for row in rows for number in row])
+        return (f", .classes = {symbol}_classes,\n    .kerning = {symbol}_kerning, "
+                f".kerning_columns = {len(rows[0])}")
