@@ -123,6 +123,81 @@ class ComponentTest(unittest.TestCase):
         self.assertIn('eqml_translate("Card", "Hi", "a")', scene)
         self.assertIn('eqml_translate(_eqml_context, "Here", NULL)', scene)
 
+    def test_geometry(self):
+        scene = self.compile(
+            'Row { id: line; Text { text: app.name } }\n'
+            'Rectangle { x: 90 - line.width; width: line.width + 4; height: line.height; visible: line.visible\n'
+            '    Rectangle { anchors.fill: parent; anchors.margins: 1 } MouseArea { id: m; anchors.fill: parent } }\n'
+            'Text { width: app.n * 2; wrapMode: Text.Wrap; text: "a b" }\n'
+            'MouseArea { onClicked: app.n = m.width + parent.width }',
+            "property int n: 1; property string name")
+        self.assertIn("(uses & (EQML_USES_GEOMETRY))", scene)
+        self.assertIn("eqml_ui_width(ui, 1)", scene)
+        self.assertIn("eqml_ui_set_visible(ui, 3, eqml_ui_visible(ui, 1))", scene)
+        self.assertIn("eqml_ui_width(ui, 3)", scene)
+        self.assertRegex(scene, r"eqml_ui_set_size\(ui, 6, .*, 0\)")
+        self.assertIn("eqml_extent((int32_t)_eqml_wide_0), eqml_extent((int32_t)_eqml_wide_1)", scene)
+        self.assertIn("(int64_t)(eqml_ui_width(ui, 5)) + (int64_t)(eqml_ui_width(ui, 0))", scene)
+        for body in ("Rectangle { id: a; width: b.width } Rectangle { id: b; width: a.width + 1 } MouseArea {}",
+                     "Column { id: c; Rectangle { height: 3; width: c.width } }",
+                     "Column { id: c; Rectangle { height: 3; width: 3; visible: c.height > 1 } }",
+                     "Text { id: t; text: t.width + app.name } MouseArea {}",
+                     "Item { id: i; Item { id: j; visible: k.visible } } Item { id: k; visible: j.visible } MouseArea {}"):
+            with self.subTest(body=body), self.assertRaisesRegex(QmlError, "needs its own result"):
+                self.compile(body, "property string name")
+
+    def test_a_binding_runs_only_for_its_properties(self):
+        scene = self.compile("Item { visible: app.n > 0 } Item { visible: app.name != '' } MouseArea { }".replace("'", '"'),
+                             "property int m: 1; property int n: 1; property string name")
+        self.assertIn("if (uses & (EQML_USES_VALUE(1))) {\n\t\tif (eqml_ui_set_visible(ui, 1, ", scene)
+        self.assertIn("if (uses & (EQML_USES_VALUE(0))) {\n\t\tif (eqml_ui_set_visible(ui, 2, ", scene)
+
+    def test_number_as_text(self):
+        scene = self.compile("Text { text: app.n } MouseArea { }", "property int n: 1")
+        self.assertRegex(scene, r'snprintf\(_eqml_concat_0, .*"%s%d", "", \(int\)\(eqml_ui_int\(ui, 0\)\)\)')
+
+    def test_width_and_height_are_separate(self):
+        self.compile("Rectangle { width: app.n; height: width } MouseArea { }", "property int n: 1")
+        self.compile("Item { id: a; width: b.width; height: 2 } Item { id: b; width: app.n; height: a.height } MouseArea { }",
+                     "property int n: 1")
+        self.compile("Text { id: t; width: 100; text: t.width + app.n } MouseArea { }", "property int n: 1")
+
+    def test_sources_come_first(self):
+        chain = "".join(f"Rectangle {{ id: r{i}; width: r{i + 1}.width + 1 }} " for i in range(9))
+        scene = self.compile(chain + "Rectangle { id: r9; width: app.n } MouseArea { }", "property int n: 1")
+        self.assertEqual(re.findall(r"set_size\(ui, (\d+)", scene), [str(i) for i in range(10, 0, -1)])
+
+    def test_changing_rows(self):
+        for model in ("Math.min(app.n, 3)", "Math.min(3, app.n)"):
+            scene, header = self.compile(
+                "Column { Repeater { id: rows; model: " + model + "\n    Rectangle { width: 4; height: 4; "
+                "visible: app.on } } }", "property int n: 1; property bool on: true", True)
+            self.assertIn("eqml_app_count_rows = 3,", header)
+            self.assertIn("eqml_ui_set_visible(ui, 4, ((((2) < (eqml_ui_int(ui, 0)))) && (eqml_ui_int(ui, 1))))", scene)
+        scene = self.compile("ListView { width: 9; height: 9; boundsBehavior: Flickable.StopAtBounds; "
+                             "model: Math.min(app.n, 2); delegate: Rectangle { width: 4; height: 4 } }", "property int n: 1")
+        self.assertIn("((1) < (eqml_ui_int(ui, 0)))", scene)
+
+    def test_grid(self):
+        scene = self.compile("Grid { columns: 3; spacing: 2; Text { text: app.name } MouseArea { width: 4; height: 4 } }",
+                             "property string name")
+        self.assertRegex(scene, r"EQML_NODE_GRID, .*\.spacing = 2, \.columns = 3 ")
+        with self.assertRaisesRegex(QmlError, "at most 32"):
+            self.compile("Grid { columns: 33; MouseArea { } }")
+
+    def test_translations(self):
+        scene = self.compile(
+            'Text { text: qsTr("%n files", "", app.n) } Text { text: qsTrId("greeting") }\n'
+            'Text { text: qsTrId("many", app.n); visible: Qt.uiLanguage != "ru" }\n'
+            'MouseArea { onClicked: Qt.uiLanguage = Qt.uiLanguage == "ru" ? "en" : "ru" }', "property int n: 1")
+        self.assertIn('eqml_translate_count(_eqml_count_0, sizeof(_eqml_count_0), _eqml_context, "%n files", "", '
+                      "eqml_ui_int(ui, 0)) != 0", scene)
+        self.assertIn('.text = "greeting"', scene)
+        self.assertIn('.context = ""', scene)
+        self.assertIn('sizeof(_eqml_count_0), "", "many", NULL, ', scene)
+        self.assertIn('(strcmp(eqml_language(), "ru") != 0)', scene)
+        self.assertIn("eqml_ui_set_language(ui, ", scene)
+
     def test_scopes(self):
         files = [("Btn", 'import QtQuick\nItem { id: b; property int v; property bool on; signal picked(int n)\n'
                   '    width: 20; height: 9; Rectangle { width: b.v; height: 1; visible: b.on\n'
@@ -163,7 +238,7 @@ class ComponentTest(unittest.TestCase):
             ("Lamp { other: 1 }", r"5:8: unsupported Rectangle field other"),
             ("Nothing { }", "5:1"),
             ('Lamp { dark: "#111111" }', "5:8: the property dark is readonly"),
-            ("Repeater { model: app.n; Item { } } MouseArea {}", "constant number or a list"),
+            ("Repeater { model: app.n; Item { } } MouseArea {}", "constant number, a list"),
             ("Repeater { model: 2 }", "a model and a delegate"),
             ("Flickable { width: 9; height: 9 }", "boundsBehavior"),
             ("Text { text: app.n / 2 + \"\" } MouseArea {}", "Math.round"),

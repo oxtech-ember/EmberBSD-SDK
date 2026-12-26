@@ -373,7 +373,7 @@ class Parser:
             self.take(":")
             if key.startswith("on"):
                 handlers[key] = self.raw_value()
-            elif key == "text" and self.current.text in ("qsTr", "qsTranslate"):
+            elif key == "text" and self.current.text in ("qsTr", "qsTranslate", "qsTrId"):
                 value = self.raw_value()
             elif key == "text":
                 begin = self.index
@@ -391,7 +391,7 @@ class Parser:
             elif key == "color":
                 value = self.value(self.color)
             elif key == "width":
-                value = self.integer(1, 4096)
+                value = self.value(lambda: self.integer(1, 4096))
             elif key == "maximumLineCount":
                 value = self.integer(1, 255)
             elif key in TEXT_CHOICES:
@@ -526,8 +526,6 @@ class Parser:
             if key in KINDS:
                 if kind == "Image":
                     raise start.error("Image children are unsupported")
-                if kind == "Grid" and key != "Rectangle":
-                    raise start.error(f"{kind} places fixed-size Rectangle children")
                 item = self.text_item() if key == "Text" else self.container(key, depth + 1, properties)
                 item.token = start
                 if any(key in item.fields for key in {"Grid": "xy", "Row": "x", "Column": "y"}.get(kind, "")):
@@ -671,8 +669,7 @@ class Parser:
                 elif key == "objectName":
                     fields[key] = self.string()
                 elif (kind in ("Rectangle", "Item", "Image") and key == "opacity") or (
-                    kind in ("Rectangle", "Item", "MouseArea", "Image", "Column", "Row", "Flickable") and
-                    key == "visible"):
+                    kind != "Text" and key == "visible"):
                     fields[key] = self.raw_value()
                 elif kind == "Grid" and key == "columns":
                     fields[key] = self.integer(1, 4096)
@@ -721,8 +718,6 @@ class Parser:
                 raise end.error(f"object id also names a root property: {min(ambiguous)}")
         if kind in ("Grid", "Row"):
             check_anchors(fields, end)
-            if kind == "Grid":
-                place_grid(fields, children, end)
         return Item(kind, fields, children, handlers, declared, behaviors, animations)
 
     def scene(self):
@@ -746,10 +741,14 @@ class Parser:
         def place_rows(item):
             for child in item.children:
                 place_rows(child)
+                if item.kind in ("Row", "Grid") and child.kind != "Rectangle":
+                    raise child.token.error(f"{item.kind} places fixed-size Rectangle children")
+            if item.kind == "Grid":
+                for child in item.children:
+                    self.constants(child)
+                place_grid(item.fields, item.children, self.last)
             if item.kind == "Row":
                 for child in item.children:
-                    if child.kind != "Rectangle":
-                        raise child.token.error("Row places fixed-size Rectangle children")
                     if "y" in child.fields:
                         raise child.token.error("Row determines the x and y of its children")
                     self.constants(child)
@@ -970,7 +969,7 @@ class TextStyles:
             values.append(f".line_height = {height}")
         for key, name in (("width", "width"), ("maximumLineCount", "max_lines"),
                           ("horizontalAlignment", "align"), ("wrapMode", "wrap"), ("elide", "elide")):
-            if key in fields:
+            if key in fields and not isinstance(fields[key], RawValue):
                 values.append(f".{name} = {fields[key]}")
         if values:
             fields["layout"] = f", .layout = {{ {', '.join(values)} }}"
@@ -986,10 +985,10 @@ class TextStyles:
         text = (prefix or "") + suffix + ("-0123456789" if reference is not None else "")
         if "translation" in fields:
             source, note, context = fields["translation"]
-            context = context or self.context
+            context = self.context if context is None else context
             for messages in self.messages:
                 for key in ((source, context, note or ""), (source, context, "")):
-                    text += messages.get(key) or ""
+                    text += (messages.get(key) or "").replace("\0", "")
         return text
 
 
@@ -1084,8 +1083,6 @@ def _interactive_nodes(root):
     parents = []
 
     def visit(item, parent):
-        if item.kind == "Grid":
-            raise QmlError("Grid cannot be combined with interactive scene nodes")
         index = len(nodes)
         nodes.append(item)
         parents.append(parent)
@@ -1185,7 +1182,7 @@ def _constant_string(expression):
         return expression.value
     text = translation(expression)
     if text is not None:
-        return text[0]
+        return text[0] if text[3] is None else None
     if expression.op == "binary" and expression.value == "+":
         left = _constant_string(expression.args[0])
         right = _constant_string(expression.args[1])
@@ -1200,7 +1197,7 @@ def _find_translation(fields):
     if isinstance(fields["text"], RawValue):
         text = translation(ScriptParser(fields["text"].source).expression_source())
         if text is not None:
-            fields["translation"] = text
+            fields["translation"] = text[:3]
 
 
 def _referenced_text_targets(source):
@@ -1260,7 +1257,8 @@ def _anchored(fields):
     }
 
 
-NODE_LIMIT, SLOT_LIMIT = 2048, 1024
+NODE_LIMIT, SLOT_LIMIT, GRID_COLUMNS = 2048, 1024, 32
+POSITIONERS = ("Column", "Row", "Grid")
 
 
 def _resolve_sizes(nodes, parents, geometry):
@@ -1271,10 +1269,10 @@ def _resolve_sizes(nodes, parents, geometry):
         left = []
         for index, key in waiting:
             fields, parent = nodes[index].fields, nodes[parents[index]] if parents[index] >= 0 else None
-            size = parent.fields.get(key, 0) if parent and parent.kind not in ("Column", "Row") else None
+            size = parent.fields.get(key, 0) if parent and parent.kind not in POSITIONERS else None
             if "anchors.fill" in fields:
                 if _raw(fields["anchors.fill"]) != "parent" or parent is None or parent.kind in (
-                        "Column", "Row", "Text", "Flickable"):
+                        *POSITIONERS, "Text", "Flickable"):
                     raise fields["anchors.fill"].token.error("anchors.fill requires a parent with a size")
                 margin = fields.get("anchors.margins", 0)
                 if isinstance(margin, RawValue):
@@ -1300,47 +1298,97 @@ def _resolve_sizes(nodes, parents, geometry):
             break
         waiting = left
     for index, key in waiting:
-        if "anchors.fill" in nodes[index].fields:
-            raise nodes[index].fields["anchors.fill"].token.error(
-                "anchors.fill requires a parent with a constant size")
+        fields = nodes[index].fields
+        if "anchors.fill" in fields:
+            margin = fields.get("anchors.margins", 0)
+            if isinstance(margin, RawValue):
+                margin = _known_number(margin, geometry)
+            if margin is None:
+                raise fields["anchors.margins"].token.error("anchors.margins must be constant")
+            fields[key] = RawValue(f"parent.{key} - {2 * margin}" if margin else f"parent.{key}",
+                                   fields["anchors.fill"].token)
 
 
 class Bindings:
     """The expressions that the program computes again after a change."""
 
-    def __init__(self, ids, slots, geometry, areas):
+    def __init__(self, ids, slots, geometry, areas, nodes, parents):
         self.ids, self.slots, self.geometry, self.areas = ids, slots, geometry, areas
+        self.nodes, self.parents = nodes, parents
         self.blocks = []
+        # What needs what: (node, "width", "height", "visible" or "text") with a set of the same.
+        self.needs = {}
+        self.order = {}
 
-    def compile(self, raw, area=None, geometry=None, **options):
-        # The visibility of another object can come from a later binding.
-        slots = {key: spec for key, spec in self.slots.items() if "visible_node" not in spec}
+    def compile(self, raw, index, what=None, geometry=None, **options):
         try:
-            return compile_expression(raw.source, nodes=self.ids, slots=slots, geometry=geometry or self.geometry,
-                                      coordinates={}, checked_math=True, area=area, areas=self.areas, **options)
+            value = compile_expression(raw.source, nodes=self.ids, slots=self.slots,
+                                       geometry=geometry or self.geometry, coordinates={}, checked_math=True,
+                                       item=index, parent=self.parents[index],
+                                       area=index if self.nodes[index].kind == "MouseArea" else None,
+                                       areas=self.areas, **options)
+            if what:
+                self.needs.setdefault((index, what), {}).update(dict.fromkeys(value.reads, raw))
+            return value
         except QmlScriptError as error:
             # A plain word can be a wrong constant.
             if raw.error is not None and re.fullmatch(r"[A-Za-z_]\w*", raw.source):
                 raise raw.error from None
             raise raw.token.error(str(error)) from None
 
+    def check_loops(self):
+        """Refuse a size or a visibility that needs itself."""
+        def needs(key):
+            index, what = key
+            yield from self.needs.get(key, {}).items()
+            if what == "visible" and self.parents[index] >= 0:
+                yield (self.parents[index], "visible"), None
+            if self.nodes[index].kind == "Text":
+                if what == "height":
+                    yield (index, "width"), None
+                if what == "height" or what == "width" and "width" not in self.nodes[index].fields:
+                    yield (index, "text"), None
+            if what in ("width", "height") and self.nodes[index].kind in POSITIONERS:
+                for child, parent in enumerate(self.parents):
+                    if parent == index:
+                        yield (child, what), None
+                        # Only the own visibility of a child counts.
+                        yield from self.needs.get((child, "visible"), {}).items()
+        state = {}
+
+        def visit(key, raw):
+            state[key] = 1
+            for other, source in needs(key):
+                if state.get(other) == 1:
+                    raise (source or raw).token.error("this binding needs its own result")
+                if other not in state:
+                    visit(other, source or raw)
+            state[key] = 2
+            self.order[key] = len(self.order)
+        for key, sources in self.needs.items():
+            if key not in state:
+                visit(key, next(iter(sources.values()), None))
+
     def check(self, raw, value, *types):
         if value.type not in types:
             raise raw.token.error(f"the binding has the type {value.type} and not {types[0]}")
         return value
 
-    def add(self, values, call):
-        """Add C code that uses the values."""
+    def add(self, values, call, *targets):
+        """Add C code that uses the values and changes the targets, which are as in needs."""
         uses = sorted(set().union(*(value.uses for value in values)))
         if not uses:
-            uses = ["PROPERTY"]
+            uses = ["START"]
         lines = [line for value in values for line in value.prelude]
         test = " | ".join(f"EQML_USES_{use}" for use in uses)
-        self.blocks.append(f"\tif (uses & ({test})) {{\n" + "".join(f"\t{line}\n" for line in lines) +
-                           f"\t\tif ({call} != 0)\n\t\t\treturn -1;\n\t}}")
+        self.blocks.append((targets, f"\tif (uses & ({test})) {{\n" + "".join(f"\t{line}\n" for line in lines) +
+                           f"\t\tif ({call} != 0)\n\t\t\treturn -1;\n\t}}"))
 
     def function(self):
-        return ["static int", "_eqml_update(struct eqml_ui *ui, unsigned int uses)", "{", *self.blocks,
+        # A long chain needs one step if each source comes before its users.
+        last = len(self.order)
+        blocks = sorted(self.blocks, key=lambda block: max((self.order[key] for key in block[0] if key in self.order), default=last))
+        return ["static int", "_eqml_update(struct eqml_ui *ui, unsigned int uses)", "{", *(code for _, code in blocks),
                 "\treturn 0;", "}", ""]
 
 
@@ -1357,7 +1405,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
     geometry = {}
     for item in nodes:
         ident = item.fields.get("id")
-        if ident and item.kind not in ("Column", "Row", "Text"):
+        if ident and item.kind not in (*POSITIONERS, "Text"):
             for dimension in ("width", "height", "x", "y"):
                 value = item.fields.get(dimension)
                 if isinstance(value, int):
@@ -1368,8 +1416,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
         """Tell for each axis what gives the position."""
         kind = nodes[parents[index]].kind if parents[index] >= 0 else None
         result = {axis: "anchors" if anchored else None for axis, anchored in _anchored(nodes[index].fields).items()}
-        axis = {"Column": "y", "Row": "x"}.get(kind)
-        if axis:
+        for axis in {"Column": "y", "Row": "x", "Grid": "xy"}.get(kind, ""):
             if result[axis] or axis in nodes[index].animations or axis in nodes[index].behaviors:
                 raise QmlError(f"{kind} determines the {axis} of its children")
             result[axis] = f"its {kind}"
@@ -1445,7 +1492,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
         add_property(key, {"type": "string", "index": slot_count})
         slot_count += 1
     areas = {ident for ident, index in ids.items() if nodes[index].kind == "MouseArea"}
-    bound = Bindings(ids, slots, geometry, areas)
+    bound = Bindings(ids, slots, geometry, areas, nodes, parents)
     # A text can be a string property, a binding, or for the program.
     text_values = {}
     for index, item in enumerate(nodes):
@@ -1465,7 +1512,11 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
                 continue
         except QmlScriptError as error:
             raise value.token.error(str(error)) from None
-        compiled = bound.compile(value)
+        around = {**geometry, **_sizes(nodes, parents, index)}
+        compiled = bound.compile(value, index, "text", geometry=around)
+        if compiled.type in ("int", "float", "bool"):
+            # As in Qt, a number becomes a text.
+            compiled = bound.compile(replace(value, source=f'"" + ({value.source})'), index, "text", geometry=around)
         bound.check(value, compiled, "string")
         if item.fields.get("id") in dynamic_texts and "id" in item.fields:
             raise value.token.error("a handler assigns this text, and it has a binding")
@@ -1514,7 +1565,8 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
                 allow_mouse = canonical not in ("onEntered", "onExited", "onTextChanged")
                 callbacks.append(compile_handler(handler.source, function,
                     current_node=index, nodes=ids, slots=local_slots,
-                    allow_mouse=allow_mouse, coordinates=coordinates, signals=signal_paths, areas=areas))
+                    allow_mouse=allow_mouse, coordinates=coordinates, signals=signal_paths, areas=areas, item=index,
+                    parent=parents[index]))
                 dispatch[(index, signal)] = function
                 signal_masks[index].add(signal)
             except QmlScriptError as error:
@@ -1545,18 +1597,21 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
                 raise QmlError(f"{key} is outside {low}..{high}")
             return value
 
-        def bind(raw, *types, **options):
+        def bind(raw, *types, what=None, **options):
             options.setdefault("geometry", {**item_geometry, **{key: value for key, value in locals_.items()}})
-            return bound.check(raw, bound.compile(raw, index if item.kind == "MouseArea" else None, **options), *types)
+            return bound.check(raw, bound.compile(raw, index, what, **options), *types)
 
         width, height = number("width"), number("height")
         if isinstance(width, RawValue) or isinstance(height, RawValue):
-            if item.kind not in ("Rectangle", "Item", "MouseArea"):
-                raise QmlError(f"the size of {item.kind} must be constant")
-            sizes = [(str(value), None) if isinstance(value, int) else (None, bind(value, "int"))
-                     for value in (width, height)]
+            if item.kind == "Image":
+                raise item.token.error("an Image has the size of its file")
+            sizes, names = [], 0
+            for key, value in (("width", width), ("height", height)):
+                compiled = None if isinstance(value, int) else bind(value, "int", what=key, names=names)
+                names = compiled.names if compiled else names
+                sizes.append((None if compiled else str(value), compiled))
             bound.add([value for _, value in sizes if value], f"eqml_ui_set_size(ui, {index}, " + ", ".join(
-                text or f"eqml_extent({value.code})" for text, value in sizes) + ")")
+                text or f"eqml_extent({value.code})" for text, value in sizes) + ")", (index, "width"), (index, "height"))
             width, height = (value if isinstance(value, int) else 0 for value in (width, height))
         place = {"x": number("x", 0, -(2**31), 2**31 - 1), "y": number("y", 0, -(2**31), 2**31 - 1)}
         for axis, value in place.items():
@@ -1597,7 +1652,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
                                   (fill, top, left, center, hcenter, vcenter, bottom)):
             raise QmlError("interactive anchors require a parent item")
         if fill is not None:
-            if item.kind in ("Text", "Image", "Column", "Row") or any(
+            if item.kind in ("Text", "Image", *POSITIONERS) or any(
                 value is not None for value in (top, left, center, hcenter, vcenter, bottom)):
                 raise QmlError("anchors.fill is for a Rectangle, Item, MouseArea or Flickable without other anchors")
             x = y = margin
@@ -1655,12 +1710,12 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
         pixel_size = fields.get("font.pixelSize", 14)
         text = None
         if item.kind == "Text" and "text" in fields:
-            text = _string_expression(fields["text"], ids, slots, 255 if index in text_slot else 4095)
+            text = _string_expression(fields["text"], ids, slots, 4095)
             _find_translation(fields)
         if index in text_values:
             value = text_values[index]
             bound.add([value], f"eqml_ui_set_label(ui, {index}, {value.code})" if value.static else
-                      f"eqml_ui_set(ui, {text_slot[index]}, {value.code})")
+                      f"eqml_ui_set(ui, {text_slot[index]}, {value.code})", (index, "text"))
         if item.kind == "Text":
             styles.apply(item, index in text_slot or index in text_values)
 
@@ -1672,8 +1727,8 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
         if "visible" in fields:
             value = _raw(fields["visible"])
             if value not in ("true", "false"):
-                compiled = bind(fields["visible"], "bool")
-                bound.add([compiled], f"eqml_ui_set_visible(ui, {index}, {compiled.code})")
+                compiled = bind(fields["visible"], "bool", what="visible")
+                bound.add([compiled], f"eqml_ui_set_visible(ui, {index}, {compiled.code})", (index, "visible"))
             hidden = int(value == "false")
 
         extra = "".join(f", .{key} = {value}" for key, value in (
@@ -1685,6 +1740,11 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
             if isinstance(radius, RawValue):
                 raise radius.token.error("radius must be constant")
             extra += f", .radius = {radius}"
+        if item.kind == "Grid":
+            columns = fields.get("columns", 4)
+            if columns > GRID_COLUMNS:
+                raise item.token.error(f"a Grid with other objects has at most {GRID_COLUMNS} columns")
+            extra += f", .columns = {columns}"
         if item.kind == "Flickable":
             if "boundsBehavior" not in fields:
                 raise item.token.error("a Flickable needs boundsBehavior: Flickable.StopAtBounds, "
@@ -1784,7 +1844,8 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
                 f".keys = {keys}, .key_count = {len(animation.keys)} }},")
         text_slot_index = text_slot.get(index, -1)
         node_kind = {"Rectangle": "RECT", "Item": "ITEM", "Text": "TEXT", "MouseArea": "AREA",
-                     "Image": "IMAGE", "Column": "COLUMN", "Row": "ROW", "Flickable": "FLICKABLE"}[item.kind]
+                     "Image": "IMAGE", "Column": "COLUMN", "Row": "ROW", "Grid": "GRID",
+                     "Flickable": "FLICKABLE"}[item.kind]
         records.append(
             "    { .kind = EQML_NODE_%s, .parent = %d, .x = %d, .y = %d, "
             ".width = %d, .height = %d, .color = 0x%04x, .pixel_size = %d, .anchors = %d, "
@@ -1818,7 +1879,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
     lines = ['/* Generated by EmberBSD qml-compile. */', '#include "eqml.h"',
              '#include "eqml_input.h"', '#include <errno.h>', '#include <stdio.h>',
              '#include <stdint.h>', '#include <string.h>',
-             '#if EQML_SCENE_ABI != 8', '#error "Expected EmberBSD QML scene ABI 8"', '#endif', '',
+             '#if EQML_SCENE_ABI != 9', '#error "Expected EmberBSD QML scene ABI 9"', '#endif', '',
              *bitmap_lines, *(styles.fonts.lines() if styles.fonts else []),
              "static const struct eqml_node nodes[] = {", *records, "};", ""]
     if tracks:
@@ -1829,6 +1890,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
         lines.extend(["static const char *const texts[] = {",
                       *(f"    {c_string(text)}," for text in parser.strings.values()),
                       *["    NULL,"] * (slot_count - len(parser.strings)), "};", ""])
+    bound.check_loops()
     if bound.blocks:
         lines.extend(bound.function())
     lines.extend(callbacks)
@@ -1863,7 +1925,7 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, parser, st
 def _sizes(nodes, parents, index):
     """The size of the parent, if it is constant."""
     parent = nodes[parents[index]] if parents[index] >= 0 else None
-    if parent is not None and parent.kind in ("Column", "Row", "Text"):
+    if parent is not None and parent.kind in (*POSITIONERS, "Text"):
         return {}
     sizes = {key: parent.fields.get(key, 0) if parent else 0 for key in ("width", "height")}
     return {f"parent.{key}": value for key, value in sizes.items() if isinstance(value, int)}
@@ -1994,7 +2056,7 @@ def _compile_scene(source, name, assets, bindings, fonts, messages, context, fol
     fields = root.fields
     items = paint_items(root, {key: i for i, key in enumerate(properties)})
     lines = ['/* Generated by EmberBSD qml-compile. */', '#include "eqml.h"',
-             '#if EQML_SCENE_ABI != 8', '#error "Expected EmberBSD QML scene ABI 8"', '#endif', '']
+             '#if EQML_SCENE_ABI != 9', '#error "Expected EmberBSD QML scene ABI 9"', '#endif', '']
     lines.extend(bitmap_lines)
     if fonts:
         lines.extend(fonts.lines())

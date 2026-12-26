@@ -329,7 +329,7 @@ class Expander:
             raise token.error(f"the property {token.text} has no value")
         value = [replace(value[0], offset=-1), *value[1:]]
         simple = all(NAME.fullmatch(item.text) or item.text == "." for item in value) or len(value) == 1
-        if len(value) > 1 and value[0].text in ("qsTr", "qsTranslate") and closing(value, 1) == len(value) - 1:
+        if len(value) > 1 and value[0].text in ("qsTr", "qsTranslate", "qsTrId") and closing(value, 1) == len(value) - 1:
             simple = True
         if simple:
             return value
@@ -623,6 +623,15 @@ class Expander:
             raise tokens[0].error(message)
         return int(tokens[0].text)
 
+    def changing(self, model):
+        """Split Math.min(count, 24) into the count and the constant."""
+        if [token.text for token in model[:4]] == ["Math", ".", "min", "("] and closing(model, 3) == len(model) - 1:
+            parts = [self.folded(part) for part in split_commas(model[4:-1])]
+            fixed = [part for part in parts if len(part) == 1 and re.fullmatch("[0-9]+", part[0].text)]
+            if len(parts) == 2 and len(fixed) == 1:
+                return next(part for part in parts if part is not fixed[0]), fixed[0]
+        return None, model
+
     def repeater(self, node, scope, name=None):
         """One copy of the delegate for each row, with index and modelData."""
         fields, delegate, ident = {}, None, name
@@ -638,10 +647,12 @@ class Expander:
         if delegate is None or "model" not in fields:
             raise node.kind.error("a Repeater needs a model and a delegate")
         model = strip_group(self.resolve(fields["model"], scope))
+        # As many rows as the model can have, of which some are hidden.
+        count, model = self.changing(model)
         if model[0].text == "[":
             data = [self.folded(part) for part in split_commas(model[1:closing(model, 0)])]
         else:
-            data = [None] * self.constant(self.folded(model), "a model is a constant number or a list")
+            data = [None] * self.constant(self.folded(model), "a model is a constant number, a list, or Math.min() with a constant")
         if len(data) > MAX_ROWS:
             raise model[0].error(f"a model has at most {MAX_ROWS} rows")
         if "id" in fields:
@@ -670,6 +681,14 @@ class Expander:
             nodes = self.object(delegate, row, root)
             if len(nodes) != 1:
                 raise delegate.kind.error("the delegate of a Repeater is one object")
+            if count:
+                shows = next((member for member in nodes[0].members if member.key == "visible"), None)
+                condition = self.like(f"{index} <", node.kind) + self.like("(", node.kind) + count + \
+                    self.like(")", node.kind)
+                if shows is None:
+                    nodes[0].members.append(Member("bind", "visible", node.kind, condition))
+                else:
+                    shows.value = condition + self.like("&& (", node.kind) + shows.value + self.like(")", node.kind)
             names.append(next(member.value[0].text for member in nodes[0].members if member.key == "id"))
             result += nodes
         if shown and names:

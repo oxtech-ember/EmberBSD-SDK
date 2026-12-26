@@ -261,7 +261,7 @@ class FontAssets:
         key = family, size, tuple(sorted(values.items()))
         symbol, wanted = self.fonts.setdefault(key, (f"font_{len(self.fonts)}", set()))
         # "?" stands for a missing letter, and the dots for a long text.
-        wanted |= {"?", "…"} | (self.common if letters is None else set(letters) - {"\n"})
+        wanted |= {"?", "…"} | (self.common if letters is None else set(letters) - {"\n", "\0"})
         return symbol
 
     def line_height(self, symbol):

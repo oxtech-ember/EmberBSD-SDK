@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from emberbsd_sdk.qml import QmlError
-from emberbsd_sdk.qml_ts import compile_translations, read_ts
+from emberbsd_sdk.qml_ts import compile_translations, plural, read_ts
 
 
 def ts(messages, language="ru"):
@@ -59,10 +59,40 @@ class TranslationTest(unittest.TestCase):
                 read_ts(ts(message("%d", text)), True)
         read_ts(ts(message("50% done", "готово 50 %")), True)
 
+    def test_forms_and_ids(self):
+        def forms(*texts):
+            return "".join(f"<numerusform>{text}</numerusform>" for text in texts)
+        attributes = ' numerus="yes"'
+        language, messages = read_ts(ts(message("%n files", forms("%n файл", "%n файла", "7 файлов"), attributes=attributes) +
+                                        message("%n keys", forms("", "", ""), attributes=attributes) +
+                                        message("Hello", "Привет", attributes=' id="greeting"')), True)
+        self.assertEqual(messages["%n files", "Main", ""], "%n файл\0%n файла\x007 файлов")
+        self.assertIsNone(messages["%n keys", "Main", ""])
+        self.assertEqual(messages["greeting", "", ""], "Привет")
+        source, _ = compile_translations([(language, messages)])
+        self.assertIn('"%n файл\\000%n файла\\0007 файлов",', source)
+        self.assertIn("return n % 10 == 1", source)
+        self.assertIn('{ "ru", texts0, form0 },', source)
+        self.assertIn('{ "", "greeting", NULL, 0 },', source)
+        self.assertIn('{ "Main", "%n files", NULL, 1 },', source)
+
+    def test_a_file_without_forms(self):
+        forms = "<numerusform>%n a</numerusform><numerusform>%n b</numerusform>"
+        german = read_ts(ts(message("%n keys", forms, attributes=' numerus="yes"'), "de"))
+        russian = read_ts(ts(message("%n keys", "%n кл.") + message("%n files", "%n ф.")))
+        source, _ = compile_translations([russian, german])
+        self.assertIn('"%n кл.\\000%n кл.\\000%n кл.",', source)
+        self.assertIn('{ "Main", "%n files", NULL, 0 },', source)
+        self.assertIn('    "%n ф.",', source)
+        self.assertIn('{ "ru", texts0, form0 },', source)
+
+    def test_portuguese(self):
+        self.assertEqual([plural(name)[1] for name in ("pt", "pt-BR", "pt_PT")], ["n > 1", "n > 1", "n != 1"])
+
     def test_refusals(self):
         for data, reason in [(b"<TS", "not XML"), (ts("", ""), "language"),
-                             (ts(message("%n", "", attributes=' numerus="yes"')), "plural"),
-                             (ts(message("a", "b", attributes=' id="x"')), "with an id"),
+                             (ts(message("%n", "", attributes=' numerus="yes"')) .replace(b'"ru"', b'"mt"'), "not known"),
+                             (ts(message("%n", "<numerusform>a</numerusform>", attributes=' numerus="yes"')), "3 plural"),
                              (ts(message("a", "b") + message("a", "c")), "two messages"),
                              (ts(message("a", '<byte value="x1"/>')), "byte"),
                              (ts(message('a<byte value="x9"/>', "b")), "byte")]:

@@ -339,7 +339,7 @@ Rectangle { id: root; width: 320; height: 480
 }'''
         result = compile_scene(source, "mousearea")
         self.assertIn('#include "eqml_input.h"', result)
-        self.assertIn("#if EQML_SCENE_ABI != 8", result)
+        self.assertIn("#if EQML_SCENE_ABI != 9", result)
         self.assertIn(".program = &program", result)
         self.assertIn("static const struct eqml_node nodes[]", result)
         self.assertEqual(result.count(".kind = EQML_NODE_AREA"), 2)
@@ -417,9 +417,9 @@ Rectangle { width: 20; height: 20
         with self.assertRaisesRegex(QmlError, "2048 nodes"):
             compile_scene("import QtQuick\nRectangle { width: 1; height: 1\n" +
                           too_many_nodes + "\n}")
-        with self.assertRaisesRegex(QmlError, "255 printable bytes"):
+        with self.assertRaisesRegex(QmlError, "4095 printable bytes"):
             compile_scene("import QtQuick\nRectangle { width: 1; height: 1\n" +
-                          'Text { id: t; text: "' + "x" * 256 + '" }\nMouseArea { onClicked: t.text = "" }\n}')
+                          'Text { id: t; text: "' + "x" * 4096 + '" }\nMouseArea { onClicked: t.text = "" }\n}')
         properties = "\n".join(f"property string value{i}" for i in range(1025))
         with self.assertRaisesRegex(QmlError, "1024 string slots"):
             compile_scene("import QtQuick\nRectangle { width: 1; height: 1\n" +
@@ -624,8 +624,8 @@ Item { id: page; width: 32; height: 32
         self.assertIn('eqml_translate(_eqml_context, "Stop", NULL)', scene)
         plain = compile_scene('import QtQuick; Item { width: 2; height: 1; Text { text: "Plain" } }')
         self.assertNotIn("_eqml_context", plain)
-        for call, reason in [('qsTr("%n files", "", 3)', "plural"), ("qsTr(name)", "literal"),
-                             ("qsTr()", "literal")]:
+        for call, reason in [('qsTr("%n files", "", 3, 4)', "too many"), ("qsTr(name)", "literal"),
+                             ("qsTr()", "literal"), ("qsTrId(4)", "literal")]:
             for body in ('Text { text: ' + call + ' }', 'Text { id: t; text: "" } '
                          "MouseArea { onClicked: t.text = " + call + " }"):
                 with self.subTest(body=body), self.assertRaisesRegex(QmlError, reason):

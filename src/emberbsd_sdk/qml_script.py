@@ -373,24 +373,32 @@ def c_string(text):
 
 
 def translation(expression):
-    """Return the source, the disambiguation and the context of a call of qsTr()
-    or qsTranslate(), or None. qsTr() has the context None: that of the file."""
+    """Return the source, the disambiguation, the context and the number of a call
+    of qsTr(), qsTranslate() or qsTrId(), or None. qsTr() has the context None:
+    that of the file. A message with an id has the context ""."""
     if expression.op != "call" or expression.args[0].op != "name" or \
-            expression.args[0].value not in ("qsTr", "qsTranslate"):
+            expression.args[0].value not in ("qsTr", "qsTranslate", "qsTrId"):
         return None
     name = expression.args[0].value
+    given, number = list(expression.args[1:]), None
+    if len(given) == {"qsTr": 3, "qsTranslate": 4, "qsTrId": 2}[name]:
+        number = given.pop()
+    if name == "qsTrId":
+        if len(given) != 1 or given[0].op != "literal" or not isinstance(given[0].value, str):
+            raise QmlScriptError("qsTrId needs an id as a literal string")
+        return given[0].value, None, "", number
     arguments = [argument.value if argument.op == "literal" and isinstance(argument.value, str) else None
-                 for argument in expression.args[1:]]
+                 for argument in given]
     context = None
     if name == "qsTranslate" and arguments:
         context = arguments.pop(0)
         if context is None or not arguments:
             raise QmlScriptError("qsTranslate needs a context and a text as literal strings")
     if len(arguments) > 2:
-        raise QmlScriptError(f"{name} with a number for plural forms is unsupported")
+        raise QmlScriptError(f"{name} has too many arguments")
     if not arguments or None in arguments:
         raise QmlScriptError(f"{name} needs literal strings, as lupdate does")
-    return arguments[0], arguments[1] if len(arguments) == 2 else None, context
+    return arguments[0], arguments[1] if len(arguments) == 2 else None, context, number
 
 
 def translate(source, disambiguation, context=None):
@@ -412,7 +420,7 @@ class Value:
 class Emitter:
     def __init__(self, name, current_node, nodes, slots, mouse_name,
                  coordinates=None, signals=None,
-                 geometry=None, locals_=None, checked_math=True, areas=None):
+                 geometry=None, locals_=None, checked_math=True, areas=None, item=None, parent=None):
         self.checked_math = checked_math
         self.areas = areas	# the ids of the MouseArea objects, if they are known
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
@@ -421,6 +429,8 @@ class Emitter:
         self.nodes, self.slots, self.mouse_name = nodes, slots, mouse_name
         self.lines, self.local_types, self.temp = [], {}, 0
         self.uses = set()	# what changes the value, for the bindings
+        self.reads = set()	# the sizes and visibilities of nodes in it
+        self.item, self.parent = item, parent	# the nodes of the expression
         self.geometry = geometry or {}
         self.coordinates = coordinates or {}
         self.signals = signals or {}
@@ -441,7 +451,11 @@ class Emitter:
 
     def read(self, spec, path):
         """The value of a slot or of a property of the scene."""
-        self.uses.add("PROPERTY")
+        if "visible_node" in spec:
+            self.uses.add("GEOMETRY")
+            self.reads.add((spec["visible_node"], "visible"))
+        elif "code" not in spec:
+            self.uses.add(f"VALUE({spec['int_index'] if 'int_index' in spec else spec['index']})")
         if spec["type"] == "string":
             return Value(f"eqml_ui_string(ui, {spec['index']})", "string")
         if "visible_node" in spec:
@@ -451,6 +465,11 @@ class Emitter:
         if "code" in spec:
             return Value(str(spec["code"]), spec["type"])
         self.fail(f"reading {path} is not supported by the Runtime API")
+
+    def size(self, node, key):
+        self.uses.add("GEOMETRY")
+        self.reads.add((node, key))
+        return Value(f"eqml_ui_{key}(ui, {node})", "int")
 
     def node(self, name):
         if name not in self.nodes:
@@ -473,6 +492,8 @@ class Emitter:
             return Value(f"eqml_ui_pressed(ui, {self.current_node})", "bool")
         if name == "containsPress":
             return Value(f"eqml_ui_contains_press(ui, {self.current_node})", "bool")
+        if name in ("width", "height") and self.item is not None and name not in self.slots:
+            return self.size(self.item, name)
         if name in self.slots:
             return self.read(self.slot(name), name)
         if name in ("true", "false"):
@@ -518,6 +539,9 @@ class Emitter:
                 match = re.fullmatch(r"ExtraButton([4-9]|1[0-9]|2[0-4])", expr.value)
                 if match:
                     return Value(f"EQML_BUTTON_EXTRA{match.group(1)}", "int")
+                if expr.value == "uiLanguage":
+                    self.uses.add("LANGUAGE")
+                    return Value("eqml_language()", "string")
                 self.fail(f"unsupported Qt constant {expr.value}")
             if base.op == "name" and base.value in self.nodes and expr.value in ("containsPress", "pressed"):
                 if self.areas is not None and base.value not in self.areas:
@@ -550,6 +574,11 @@ class Emitter:
                 return Value(str(value), "int")
             if path in self.slots:
                 return self.read(self.slot(path), path)
+            if base.op == "name" and expr.value in ("width", "height"):
+                if base.value in self.nodes:
+                    return self.size(self.nodes[base.value], expr.value)
+                if base.value == "parent" and self.parent is not None and self.parent >= 0:
+                    return self.size(self.parent, expr.value)
             self.fail(f"unsupported property reference {path}")
         if op == "unary":
             operand = expr.args[0]
@@ -633,9 +662,22 @@ class Emitter:
                 return Value(local, "point")
             if callee.op == "member" and callee.value in ("x", "y") and callee.args[0].op == "name":
                 self.fail("point fields are properties, not calls")
-            if callee.op == "name" and callee.value in ("qsTr", "qsTranslate"):
+            if callee.op == "name" and callee.value in ("qsTr", "qsTranslate", "qsTrId"):
                 self.uses.add("LANGUAGE")
-                return Value(translate(*translation(expr)), "string", True)
+                source, note, context, number = translation(expr)
+                call = translate(source, note, context)
+                if number is None:
+                    return Value(call, "string", True)
+                value = self.expression(number)
+                if value.type != "int":
+                    self.fail(f"{callee.value} needs an integer for %n")
+                name = f"_eqml_count_{self.temp}"
+                self.temp += 1
+                self.lines.append(f"\tchar {name}[EQML_STRING_CAP];")
+                self.lines.append("\tif (" + call[:-1].replace(
+                    "eqml_translate(", f"eqml_translate_count({name}, sizeof({name}), ", 1) +
+                    f", {value.c}) != 0) return -1;")
+                return Value(name, "string")
             if callee.op == "member" and callee.value == "arg" and len(args) == 1:
                 text, value = self.expression(callee.args[0]), self.as_string(self.expression(args[0]))
                 if text.type != "string":
@@ -856,6 +898,11 @@ class Emitter:
                     self.lines.append(prefix + f"if (eqml_ui_set_content_y(ui, {self.node(target.args[0].value)}, "
                                       f"{value.c}) != 0) return -1;")
                     return
+                if path == "Qt.uiLanguage":
+                    if value.type != "string":
+                        self.fail("Qt.uiLanguage requires a string")
+                    self.lines.append(prefix + f"if (eqml_ui_set_language(ui, {value.c}) != 0) return -1;")
+                    return
                 spec = self.slot(path)
                 if spec.get("bound"):
                     self.fail(f"{path} has a binding")
@@ -952,12 +999,12 @@ class Emitter:
 
 
 def compile_handler(source, name, *, current_node, nodes, slots, allow_mouse=True,
-                    coordinates=None, signals=None, areas=None):
+                    coordinates=None, signals=None, areas=None, item=None, parent=None):
     tree, mouse_name = Parser(source).handler()
     if mouse_name is not None and not allow_mouse:
         raise QmlScriptError("this signal has no mouse event parameter")
     return Emitter(name, current_node, nodes, slots, mouse_name,
-                   coordinates=coordinates, signals=signals, areas=areas).compile(tree)
+                   coordinates=coordinates, signals=signals, areas=areas, item=item, parent=parent).compile(tree)
 
 
 @dataclass(frozen=True)
@@ -967,6 +1014,8 @@ class CExpression:
     prelude: tuple
     static: bool = False
     uses: frozenset = frozenset()
+    reads: frozenset = frozenset()
+    names: int = 0	# the first free number for a temporary name
 
 
 def color_literals(expr, color):
@@ -980,16 +1029,18 @@ def color_literals(expr, color):
 
 def compile_expression(source, *, nodes=None, slots=None, locals_=None, geometry=None, coordinates=None,
                        color=None, checked_math=False, area=None,
-                       areas=None):
+                       areas=None, item=None, parent=None, names=0):
     """Type and lower one side-effect-free binding expression to C."""
     tree = Parser(source).expression_source()
     if color is not None:
         tree = color_literals(tree, color)
     emitter = Emitter("_eqml_expression", area, nodes or {}, slots or {}, None,
                       geometry=geometry, locals_=locals_, coordinates=coordinates, checked_math=checked_math,
-                      areas=areas)
+                      areas=areas, item=item, parent=parent)
+    emitter.temp = names
     value = emitter.expression(tree)
-    return CExpression(value.c, value.type, tuple(emitter.lines), value.static, frozenset(emitter.uses))
+    return CExpression(value.c, value.type, tuple(emitter.lines), value.static, frozenset(emitter.uses),
+                       frozenset(emitter.reads), emitter.temp)
 
 
 def emit_dispatch(name, signal_to_handler):

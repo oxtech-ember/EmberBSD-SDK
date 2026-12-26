@@ -14,7 +14,7 @@ From the SDK checkout, run the generator with the native SDK Python:
 
 Compile that file for the target with the renderer's `qml/` include directory.
 It exports `const struct eqml_scene eqml_app`; `--name dashboard` exports
-`eqml_dashboard` instead. Generated C checks scene ABI 8 at compile time. The
+`eqml_dashboard` instead. Generated C checks scene ABI 9 at compile time. The
 [weather example](https://github.com/oxtech-ember/EmberBSD-Examples/tree/main/desktop/mosaico-weather)
 exercises cross-linking, model updates and the RGB565 wsdisplay backend.
 
@@ -62,18 +62,18 @@ the modification time of each file whose contents already match.
 ## Interactive profile
 
 An interactive scene uses a fixed-size `Rectangle` or `Item` root with nested
-`Rectangle`, `Item`, `Text`, `Image`, `MouseArea`, `Column`, `Row` and `Flickable`
-nodes. An `Item` positions its
-children without drawing a background. The viewport clears to white. The compiler emits nodes in
-parent-first order and sorts nonnegative sibling `z` values stably; negative
-`z` and `Grid` mixed with interactive nodes are rejected. The Runtime resolves
-supported parent-relative anchors and bottom-to-top/bottom dependencies;
+`Rectangle`, `Item`, `Text`, `Image`, `MouseArea`, `Column`, `Row`, `Grid` and
+`Flickable` nodes. An `Item` positions its children without drawing a background.
+The viewport clears to white. The compiler emits nodes in parent-first order and
+sorts nonnegative sibling `z` values stably; a negative `z` is rejected. The Runtime
+resolves supported parent-relative anchors and bottom-to-top/bottom dependencies;
 layout cycles are rejected during compilation. A scene may contain at most 2048
 nodes and 1024 string slots. A text that a handler or the application changes is
-limited to 255 bytes. `MouseArea` supports a position and a size or
-`anchors.fill: parent`, `preventStealing`, `pressAndHoldInterval`, `acceptedButtons` (default left button or
-`Qt.AllButtons`), `hoverEnabled`, and `Drag` to a `Rectangle`. Drag defaults to
-both axes; each enabled axis requires constant minimum and maximum bounds.
+limited to 4095 bytes, and the result of `+`, `arg()` or a translation with a number
+to 255 bytes, also in a choice (`? :`) or a `let` variable. `MouseArea` supports a position and a size or `anchors.fill: parent`,
+`preventStealing`, `pressAndHoldInterval`, `acceptedButtons` (default left button or
+`Qt.AllButtons`), `hoverEnabled`, and `Drag` to a `Rectangle`. Drag defaults to both
+axes; each enabled axis requires constant minimum and maximum bounds.
 
 `MouseArea` handlers support `onEntered`, `onExited`, `onPressed`,
 `onReleased`, `onClicked`, `onDoubleClicked`, `onPressAndHold`, `onCanceled` and
@@ -137,22 +137,25 @@ Rectangle {
 ```
 
 An expression can be the value of `text`, `visible`, `color`, `x`, `y`, `width` and
-`height` (the size only of a `Rectangle`, `Item` or `MouseArea`). It can use the
-properties of the root, `pressed` and `containsPress` of an area, `contentY` and
-`visibleArea` of a flickable, `qsTr()`, `arg()`, sizes that do not change, the
+`height` (an `Image` has the size of its file, and a `Text` can have a `width`). It
+can use the properties of the root, `pressed` and `containsPress` of an area,
+`contentY` and `visibleArea` of a flickable, `width`, `height` and `visible` of any
+object with an id, the size of the `parent`, `qsTr()`, `Qt.uiLanguage`, `arg()`, the
 usual operators, `? :`, `Math.min()` and `Math.max()`. Coordinates are full pixels,
 so write a division as `Math.round(a / b)` or `Math.floor(a / b)`. An expression
-cannot use the visibility or the place of another object. A handler cannot assign
-what has a binding. An expression can continue on the next line after or before an
-operator.
+cannot use the place of another object. As in Qt, `visible` of an object is false
+while one of its parents is hidden. The compiler refuses a size or a visibility that
+needs its own result. A handler cannot assign what has a binding. An expression can
+continue on the next line after or before an operator.
 
 A `readonly property` of the root is a constant, which costs nothing on the
 target. Use it for colors and for the numbers of pages.
 
 ### Columns, rows and lists
 
-`Column` and `Row` place their children with an optional `spacing`. As in Qt, a
-hidden child takes no place, and the parent takes the size of its children.
+`Column`, `Row` and `Grid` place their children with an optional `spacing`. A `Grid`
+has at most 32 `columns`, and gives each column and each row its largest size. As in
+Qt, a hidden child takes no place, and the parent takes the size of its children.
 
 ```qml
 Flickable {
@@ -178,11 +181,12 @@ object, also with a number. A handler can assign `contentY`. `clip: true` also
 works for a `Rectangle` and an `Item`.
 
 A `Repeater` makes one copy of its object for each row during the compilation. Its
-`model` is a constant number, or a list of constants such as
-`[qsTr("One"), qsTr("Two")]`. The object can use `index` and `modelData`. For a list
-with a changing number of rows make the largest number and use
-`visible: index < panel.count`. A `ListView` is the same as a `Flickable` with a
-`Column` and a `Repeater`, and has the fields of these three.
+`model` is a constant number, or a list of constants such as `[qsTr("One"),
+qsTr("Two")]`. The object can use `index` and `modelData`. A list with a changing
+number of rows has a `model` with the largest number, such as `Math.min(panel.count,
+24)`. The program contains 24 rows, and shows those that exist. As in Qt, the first
+rows keep their objects when the number changes. A `ListView` is the same as a
+`Flickable` with a `Column` and a `Repeater`, and has the fields of these three.
 
 ### Components
 
@@ -301,7 +305,6 @@ ones are not. `--check-printf` refuses a translation with other `printf()`
 conversions than its source. It does not know conversions with a position, for
 example `%1$s`, or with a space flag.
 
-A label that can change has at most 255 bytes, and a Russian letter has two bytes.
 If a translation is not correct for a label, the label shows its source.
 
 The application selects the language. The name is that of the TS file:
@@ -323,9 +326,15 @@ the C code use `eqml_translate()`, which works as `QCoreApplication::translate()
 
 The context of a QML file is its name without the suffix.
 `qsTranslate("Panel", "Start")` uses another one. The argument of `qsTr()` must be a
-literal. For a value in a text use `arg()`: `qsTr("%1 of %2").arg(a).arg(b)`. Plural
-forms (`%n`), messages with an id and `Qt.uiLanguage` are not
-supported.
+literal. For a value in a text use `arg()`: `qsTr("%1 of %2").arg(a).arg(b)`.
+
+The third argument is the number for `%n`, and selects the plural form: `qsTr("%n
+file(s)", "", panel.count)`. The TS file has the forms, and the compiler knows the
+rules of Qt Linguist for many European and East Asian languages. Without a
+translation the text is the source, also for one. `qsTrId("panel-start")` finds a
+message by its id, and shows the id if there is no translation. `Qt.uiLanguage` is
+the name of the selected language, or an empty text for the sources. An assignment
+in a handler selects another one and shows it: `onClicked: Qt.uiLanguage = "ru"`.
 
 Unsupported QML or JavaScript constructs fail with a source location instead
 of being emitted as target code.
