@@ -207,6 +207,13 @@ Rectangle { width: 40; height: 40
             ".keys = _eqml_keys_1, .key_count = 3 },",
             ".tracks = tracks, .track_count = sizeof(tracks) / sizeof(tracks[0])"):
             self.assertIn(line, result)
+        self.assertNotIn("reads_places", result)
+        # A visible object can follow a hidden one, so its animation goes on.
+        for follower in ("x: a.x + 5", "anchors.bottom: a.top"):
+            source = ("import QtQuick\nItem { width: 9; height: 9; Item { id: a; visible: false; width: 1; height: 1\n"
+                      "NumberAnimation on y { to: 5; duration: 9 } }\n"
+                      f"Rectangle {{ {follower}; width: 1; height: 1 }} }}")
+            self.assertIn("    .reads_places = 1,", compile_scene(source), follower)
 
     def test_refuse_unsupported_or_conflicting_animations(self):
         number = "NumberAnimation on x { to: 9; duration: 5 }"
@@ -339,7 +346,7 @@ Rectangle { id: root; width: 320; height: 480
 }'''
         result = compile_scene(source, "mousearea")
         self.assertIn('#include "eqml_input.h"', result)
-        self.assertIn("#if EQML_SCENE_ABI != 10", result)
+        self.assertIn("#if EQML_SCENE_ABI != 11", result)
         self.assertIn(".program = &program", result)
         self.assertIn("static const struct eqml_node nodes[]", result)
         self.assertEqual(result.count(".kind = EQML_NODE_AREA"), 2)

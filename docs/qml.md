@@ -14,7 +14,7 @@ From the SDK checkout, run the generator with the native SDK Python:
 
 Compile that file for the target with the renderer's `qml/` include directory.
 It exports `const struct eqml_scene eqml_app`; `--name dashboard` exports
-`eqml_dashboard` instead. Generated C checks scene ABI 10 at compile time. The
+`eqml_dashboard` instead. Generated C checks scene ABI 11 at compile time. The
 [weather example](https://github.com/oxtech-ember/EmberBSD-Examples/tree/main/desktop/mosaico-weather)
 exercises cross-linking, model updates and the RGB565 wsdisplay backend.
 
@@ -245,7 +245,9 @@ positive integer or `Animation.Infinite`. `easing.type` accepts `Linear`,
 `OutSine`, `InOutSine`, `InBack`, `OutBack`, `InBounce` and `OutBounce`. The
 compiler refuses a `Behavior`, an anchor, a drag or an assignment for a property
 that has such an animation. Other animation types are outside this profile. A
-scene with a declared animation is interactive, also without a `MouseArea`.
+scene with a declared animation is interactive, also without a `MouseArea`. The
+animation of a hidden object needs no processor time, and continues at the place of
+the current time when the object is visible again.
 
 ## Fonts
 
