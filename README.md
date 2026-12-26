@@ -46,6 +46,7 @@ inspect roots, plan their dependency closure and build an explicit selection.
 | --- | --- |
 | Create, inspect or adopt a workspace | [Workspace contract](docs/prebuild-sdk.md), [build workflow](docs/build-workflow.md) |
 | Rebuild a kernel or an OS stage | [Build profile](docs/build-profile.md). Use `profile-plan` to inspect the work and `profile-build` to run it with Ninja. |
+| Check a kernel and its runtime on amd64 or AArch64 | [Run the OS regression checks](docs/check-os.md) in one disposable QEMU guest. |
 | Select a compiler and build a sysroot | [Host platforms](docs/host-platforms.md), [host tools](docs/host-tools.md), [sysroot builder](docs/sysroot.md) |
 | Reuse compatible results | [Input keys](docs/input-keys.md), [sysroot export and import](docs/sysroot-transfer.md), [transfer checks](docs/sysroot-transfer.md#source-built-aarch64-check) |
 | Evaluate a dependency change | [Ports update plans](docs/ports-plan.md), [libedit](docs/libedit.md), [libelf](docs/libelf.md) |
