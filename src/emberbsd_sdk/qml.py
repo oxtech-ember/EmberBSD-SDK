@@ -104,6 +104,7 @@ class Parser:
         self.root_signals = set()
         self.static_bools = {}
         self.static_bool_uses = set()
+        self.font_loaders = []
 
     @property
     def current(self):
@@ -256,6 +257,63 @@ class Parser:
             self.finish_field()
         self.take("}")
 
+    def font_field(self, fields, key, start):
+        """Read a font property, also in a font { } group."""
+        if key in fields:
+            raise start.error(f"duplicate Text field {key}")
+        self.take(":")
+        if key == "font.pixelSize":
+            fields[key] = self.integer(7, 64)
+        elif key == "font.family":
+            # A name, or a FontLoader with the name.
+            literal = self.current
+            fields[key] = literal, self.string() if literal.text[0] in "\"'" else self.path()
+        elif key == "font.bold":
+            fields[key] = self.one_of({"true": 700, "false": 400})
+        elif key == "font.weight":
+            fields[key] = self.one_of(FONT_WEIGHTS) if self.current.text == "Font" else self.integer(1, 1000)
+        elif key == "font.variableAxes":
+            value = self.raw_value()
+            text = re.sub(r"([{,]\s*)([A-Za-z]\w{3})(\s*:)", r'\1"\2"\3', value.source)
+            try:
+                axes = json.loads(text)
+            except ValueError:
+                axes = None
+            if not isinstance(axes, dict) or not all(
+                    len(tag) == 4 and type(number) in (int, float) for tag, number in axes.items()):
+                raise value.token.error("font.variableAxes needs tags of four letters with numbers")
+            fields[key] = axes
+        else:
+            raise start.error(f"unsupported Text field {key}")
+
+    def one_of(self, names):
+        token = self.current
+        path = self.path()
+        if path not in names:
+            raise token.error("expected " + ", ".join(names))
+        return names[path]
+
+    def font_loader(self, start):
+        """FontLoader { id: name; source: "file.ttf" } gives a font to the scene."""
+        fields = {}
+        self.take("{")
+        while self.current.text != "}":
+            key = self.name()
+            if key.text in fields:
+                raise key.error(f"duplicate FontLoader field {key.text}")
+            self.take(":")
+            if key.text == "id":
+                fields["id"] = self.object_id()
+            elif key.text == "source":
+                fields["source"] = self.current, self.string()
+            else:
+                raise key.error(f"unsupported FontLoader field {key.text}")
+            self.finish_field()
+        self.take("}")
+        if "source" not in fields:
+            raise start.error("FontLoader requires a source")
+        self.font_loaders.append(fields)
+
     def text_item(self):
         fields, handlers = {}, {}
         self.take("{")
@@ -266,6 +324,19 @@ class Parser:
                 raise start.error(f"duplicate Text field {key}")
             if key == "anchors" and self.current.text == "{":
                 self.grouped_fields(fields, "anchors")
+                self.finish_field()
+                continue
+            if key == "font" and self.current.text == "{":
+                self.take("{")
+                while self.current.text != "}":
+                    start = self.current
+                    self.font_field(fields, "font." + self.name().text, start)
+                    self.finish_field()
+                self.take("}")
+                self.finish_field()
+                continue
+            if key.startswith("font."):
+                self.font_field(fields, key, start)
                 self.finish_field()
                 continue
             self.take(":")
@@ -283,8 +354,17 @@ class Parser:
                 value = self.integer(-(2**31), 2**31 - 1)
             elif key == "color":
                 value = self.color()
-            elif key == "font.pixelSize":
-                value = self.integer(7, 64)
+            elif key == "width":
+                value = self.integer(1, 4096)
+            elif key == "maximumLineCount":
+                value = self.integer(1, 255)
+            elif key in TEXT_CHOICES:
+                value = self.one_of(TEXT_CHOICES[key])
+            elif key == "lineHeight":
+                token = self.take()
+                if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", token.text) or not 0.5 <= float(token.text) <= 4:
+                    raise token.error("lineHeight is a factor from 0.5 to 4")
+                value = float(token.text)
             elif key in ANCHORS:
                 value = self.raw_value()
             elif key.startswith("anchors."):
@@ -416,6 +496,13 @@ class Parser:
                 if kind in ("Grid", "Row") and ("x" in item.fields or "y" in item.fields):
                     raise start.error(f"{kind} determines the x and y of its children")
                 children.append(item)
+                if self.current.text == ";":
+                    self.take(";")
+                continue
+            if key == "FontLoader":
+                if depth:
+                    raise start.error("FontLoader must be a child of the root")
+                self.font_loader(start)
                 if self.current.text == ";":
                     self.take(";")
                 continue
@@ -594,6 +681,14 @@ class Parser:
         return root, properties
 
 
+FONT_WEIGHTS = {"Font.Thin": 100, "Font.ExtraLight": 200, "Font.Light": 300, "Font.Normal": 400,
+                "Font.Medium": 500, "Font.DemiBold": 600, "Font.Bold": 700, "Font.ExtraBold": 800,
+                "Font.Black": 900}
+TEXT_CHOICES = {
+    "horizontalAlignment": {"Text.AlignLeft": "EQML_ALIGN_LEFT", "Text.AlignHCenter": "EQML_ALIGN_HCENTER",
+                            "Text.AlignRight": "EQML_ALIGN_RIGHT"},
+    "wrapMode": {"Text.NoWrap": "EQML_NO_WRAP", "Text.WordWrap": "EQML_WORD_WRAP", "Text.Wrap": "EQML_WRAP"},
+    "elide": {"Text.ElideNone": 0, "Text.ElideRight": 1}}
 ANCHORS = {"anchors.horizontalCenter": "parent.horizontalCenter",
            "anchors.verticalCenter": "parent.verticalCenter", "anchors.centerIn": "parent"}
 RESERVED = {"id", "parent", "width", "height", "color", "anchors", "property", "import",
@@ -723,7 +818,7 @@ def text_initializer(fields, root_id, indices, x, y, parent_width, parent_height
             f'.color = 0x{fields.get("color", 0):04x}, '
             f'.pixel_size = {fields.get("font.pixelSize", 14)}, .anchors = {" | ".join(anchors) or "0"},\n'
             f'      .parent_width = {parent_width}, .parent_height = {parent_height}'
-            f'{translated(fields)} }} }},')
+            f'{translated(fields)}{fields.get("layout", "")} }} }},')
 
 
 def translated(fields):
@@ -732,6 +827,75 @@ def translated(fields):
         return ""
     note = fields["translation"][1]
     return ", .context = _eqml_context" + (f", .disambiguation = {c_string(note)}" if note is not None else "")
+
+
+class TextStyles:
+    """The layouts and fonts of the Text items."""
+
+    def __init__(self, loaders, fonts, messages, context):
+        self.fonts, self.messages, self.context = fonts, messages, context
+        self.names = {}
+        for loader in loaders:
+            token, source = loader["source"]
+            if fonts is None:
+                raise token.error("FontLoader requires an explicit font loader")
+            try:
+                family = fonts.load(source)
+            except (OSError, ValueError) as error:
+                raise token.error(str(error)) from None
+            if "id" in loader:
+                self.names[loader["id"] + ".name"] = family
+
+    def apply(self, item, changes):
+        """Set fields["layout"]. The letters of a label that changes are not known."""
+        fields = item.fields
+        values = []
+        if "font.family" in fields:
+            token, family = fields["font.family"]
+            text = None if changes else self.letters(fields)
+            weight = fields.get("font.weight", fields.get("font.bold"))
+            if self.fonts is None:
+                raise token.error("font.family requires a FontLoader")
+            try:
+                symbol = self.fonts.use(self.names.get(family, family), fields.get("font.pixelSize", 14), weight,
+                                        fields.get("font.variableAxes", {}), text)
+                height = self.fonts.line_height(symbol)
+            except ValueError as error:
+                raise token.error(str(error)) from None
+            values.append(f".font = &{symbol}")
+        else:
+            for key in ("font.weight", "font.bold", "font.variableAxes"):
+                if key in fields:
+                    raise QmlError(f"{key} requires font.family")
+            size = fields.get("font.pixelSize", 14)
+            height = size + (size + 7) // 8
+        if "lineHeight" in fields:
+            height = round(height * fields["lineHeight"])
+            if not 1 <= height <= 255:
+                raise QmlError("a line is limited to 255 pixels")
+            values.append(f".line_height = {height}")
+        for key, name in (("width", "width"), ("maximumLineCount", "max_lines"),
+                          ("horizontalAlignment", "align"), ("wrapMode", "wrap"), ("elide", "elide")):
+            if key in fields:
+                values.append(f".{name} = {fields[key]}")
+        if values:
+            fields["layout"] = f", .layout = {{ {', '.join(values)} }}"
+
+    def letters(self, fields):
+        """The letters of a constant label and of its translations."""
+        value = fields.get("text")
+        if value is None:
+            return ""
+        if isinstance(value, RawValue):
+            value = (_constant_string(ScriptParser(value.source).expression_source()), None, "")
+        prefix, reference, suffix = value
+        text = (prefix or "") + suffix + ("-0123456789" if reference is not None else "")
+        if "translation" in fields:
+            source, note = fields["translation"]
+            for messages in self.messages:
+                for key in ((source, self.context, note or ""), (source, self.context, "")):
+                    text += messages.get(key) or ""
+        return text
 
 
 def paint_items(root, indices):
@@ -976,7 +1140,7 @@ def _anchored(fields):
     }
 
 
-def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signals):
+def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signals, styles):
     signal_paths = {f'{root.fields["id"]}.{signal}': signal for signal in root_signals}
     if properties:
         raise QmlError("integer model properties cannot be combined with an interactive scene")
@@ -1202,6 +1366,8 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
         if item.kind == "Text" and "text" in fields:
             text = _string_expression(fields["text"], ids, slots)
             _find_translation(fields)
+        if item.kind == "Text":
+            styles.apply(item, index in text_slot)
 
         opacity_area, pressed_transparency, transparency = -1, 0, 0
         if "opacity" in fields:
@@ -1312,7 +1478,8 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
                 bottom_edge, bottom_target, bottom_margin, text or "NULL", text_slot_index,
                 opacity_area, pressed_transparency, transparency, hidden, buttons, signal_bits, hover, drag_axes, drag_target,
                 min_x, max_x, min_y, max_y,
-                ", .bitmap = &" + fields["bitmap"] if item.kind == "Image" else translated(fields)))
+                ", .bitmap = &" + fields["bitmap"] if item.kind == "Image" else
+                translated(fields) + fields.get("layout", "")))
 
     if bindings is not None:
         for ident, index in ids.items():
@@ -1326,8 +1493,9 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
     lines = ['/* Generated by EmberBSD qml-compile. */', '#include "eqml.h"',
              '#include "eqml_input.h"', '#include <errno.h>', '#include <stdio.h>',
              '#include <stdint.h>', '#include <string.h>',
-             '#if EQML_SCENE_ABI != 6', '#error "Expected EmberBSD QML scene ABI 6"', '#endif', '',
-             *bitmap_lines, "static const struct eqml_node nodes[] = {", *records, "};", ""]
+             '#if EQML_SCENE_ABI != 7', '#error "Expected EmberBSD QML scene ABI 7"', '#endif', '',
+             *bitmap_lines, *(styles.fonts.lines() if styles.fonts else []),
+             "static const struct eqml_node nodes[] = {", *records, "};", ""]
     if tracks:
         lines.extend([*animation_lines, "static const struct eqml_track tracks[] = {", *tracks, "};", ""])
     lines.extend(callbacks)
@@ -1355,12 +1523,13 @@ def interactive_scene(root, properties, name, bitmap_lines, bindings, root_signa
     return "\n".join(lines)
 
 
-def compile_scene(source, name="app", *, assets=None, context="Main"):
+def compile_scene(source, name="app", *, assets=None, context="Main", fonts=None, messages=()):
     """Return a complete C99 translation unit; raise QmlError for unsupported input.
 
     The context is that of qsTr(): Qt uses the name of the file without its suffix.
+    The messages are the translations, which give letters to the fonts.
     """
-    return _add_context(_compile_scene(source, name, assets, None), context)
+    return _add_context(_compile_scene(source, name, assets, None, fonts, messages, context), context)
 
 
 def _add_context(result, context):
@@ -1370,10 +1539,10 @@ def _add_context(result, context):
     return f"{head}{end}\nstatic const char _eqml_context[] = {c_string(context)};\n{rest}"
 
 
-def compile_scene_with_header(source, name="app", *, assets=None, context="Main"):
+def compile_scene_with_header(source, name="app", *, assets=None, context="Main", fonts=None, messages=()):
     """Return the C translation unit and its C application bindings header."""
     bindings = []
-    result = _add_context(_compile_scene(source, name, assets, bindings), context)
+    result = _add_context(_compile_scene(source, name, assets, bindings, fonts, messages, context), context)
     guard = f"EMBERBSD_QML_SCENE_{name}_H"
     header = ["/* Generated by EmberBSD qml-compile. */", f"#ifndef {guard}", f"#define {guard}",
               "", '#include "eqml.h"', "", "#ifdef __cplusplus", 'extern "C" {', "#endif",
@@ -1386,7 +1555,7 @@ def compile_scene_with_header(source, name="app", *, assets=None, context="Main"
     return result, "\n".join(header)
 
 
-def _compile_scene(source, name, assets, bindings):
+def _compile_scene(source, name, assets, bindings, fonts, messages, context):
     if not re.fullmatch(r"[a-z][A-Za-z0-9_]*", name):
         raise QmlError("scene name must begin with a lowercase ASCII letter and contain only identifier characters")
     parser = Parser(source)
@@ -1408,11 +1577,12 @@ def _compile_scene(source, name, assets, bindings):
             raise token.error("Image width and height must match the PNG dimensions")
         fields.update(bitmap=symbol, width=width, height=height)
     bitmap_lines = assets.lines if assets else []
+    styles = TextStyles(parser.font_loaders, fonts, messages, context)
     interactive = any(item.kind == "MouseArea" or item.animations for item in _walk(root))
     if interactive:
         if parser.static_bools:
             raise QmlError("root boolean layout properties are static-only and cannot be used in interactive scenes")
-        return interactive_scene(root, properties, name, bitmap_lines, bindings, parser.root_signals)
+        return interactive_scene(root, properties, name, bitmap_lines, bindings, parser.root_signals, styles)
     unused_bools = parser.static_bools.keys() - parser.static_bool_uses
     if unused_bools:
         raise QmlError("root boolean properties must select a supported static Row layout direction")
@@ -1430,11 +1600,16 @@ def _compile_scene(source, name, assets, bindings):
         if "opacity" in item.fields:
             raise item.fields["opacity"].token.error(f"unsupported {item.kind} field opacity")
     _resolve_static_items(root)
+    for item in _walk(root):
+        if item.kind == "Text":
+            styles.apply(item, False)
     fields = root.fields
     items = paint_items(root, {key: i for i, key in enumerate(properties)})
     lines = ['/* Generated by EmberBSD qml-compile. */', '#include "eqml.h"',
-             '#if EQML_SCENE_ABI != 6', '#error "Expected EmberBSD QML scene ABI 6"', '#endif', '']
+             '#if EQML_SCENE_ABI != 7', '#error "Expected EmberBSD QML scene ABI 7"', '#endif', '']
     lines.extend(bitmap_lines)
+    if fonts:
+        lines.extend(fonts.lines())
     if properties:
         lines.append("static const struct eqml_int properties[] = {")
         lines.extend(f'    {{ .name = {c_string(key)}, .initial = {value} }},' for key, value in properties.items())

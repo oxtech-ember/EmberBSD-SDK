@@ -225,8 +225,8 @@ class Parser:
 
 
 def printable(text):
-    """Report if the Runtime can keep the text: no control characters."""
-    return not any(ord(char) < 32 or 0x7f <= ord(char) < 0xa0 or 0xd800 <= ord(char) < 0xe000 for char in text)
+    """Report if the Runtime can keep the text: no control characters but a new line."""
+    return not any((ord(char) < 32 and char != "\n") or 0x7f <= ord(char) < 0xa0 or 0xd800 <= ord(char) < 0xe000 for char in text)
 
 
 def c_string(text):

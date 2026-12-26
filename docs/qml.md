@@ -14,7 +14,7 @@ From the SDK checkout, run the generator with the native SDK Python:
 
 Compile that file for the target with the renderer's `qml/` include directory.
 It exports `const struct eqml_scene eqml_app`; `--name dashboard` exports
-`eqml_dashboard` instead. Generated C checks scene ABI 6 at compile time. The
+`eqml_dashboard` instead. Generated C checks scene ABI 7 at compile time. The
 [weather example](https://github.com/oxtech-ember/EmberBSD-Examples/tree/main/desktop/mosaico-weather)
 exercises cross-linking, model updates and the RGB565 wsdisplay backend.
 
@@ -50,7 +50,8 @@ the modification time of each file whose contents already match.
 | Paint order | Integer `z` sorts siblings (signed 32-bit, default zero); ties keep declaration order. A negative-z child paints before its parent. Each sibling paints its whole subtree; children can extend outside their parent. The scene bounds clip the final image. |
 | String bindings | Literals in UTF-8 without control characters (up to 4096 bytes per literal part), or one `qsTr()`, and a literal with one root integer joined with `+`, e.g. `"T=" + gauge.value + " C"`; changing the integer takes effect on the next render |
 | Geometry | Signed integer `x`, `y` offsets (16-bit) relative to the parent. Grid and Row determine the offsets of their children. Text, Grid and Row support `anchors.horizontalCenter`, `anchors.verticalCenter`, or `anchors.centerIn` relative to their immediate parent. |
-| Font | Integer `font.pixelSize` from 7 to 64 (default 14); the runtime supplies its bitmap font with ASCII, the Russian letters and a few signs. It draws `?` for another letter. |
+| Font | Integer `font.pixelSize` from 7 to 64 (default 14), `font.family` with a [FontLoader](#fonts), `font.weight`, `font.bold` and `font.variableAxes`, also in a `font { }` group. Without a family the Runtime supplies its bitmap font with ASCII, the Russian letters and a few signs. It draws `?` for another letter. |
+| Text lines | `\n` in a text, `width`, `wrapMode` (`Text.NoWrap`, `Text.WordWrap`, `Text.Wrap`), `horizontalAlignment` (`Text.AlignLeft`, `Text.AlignHCenter`, `Text.AlignRight`), `elide` (`Text.ElideRight`), `maximumLineCount` and `lineHeight` (a factor from 0.5 to 4) |
 | Syntax | Double-quoted strings with JSON escapes, line and block comments, newlines or semicolons between fields |
 
 ## Interactive profile
@@ -133,6 +134,45 @@ positive integer or `Animation.Infinite`. `easing.type` accepts `Linear`,
 compiler refuses a `Behavior`, an anchor, a drag or an assignment for a property
 that has such an animation. Other animation types are outside this profile. A
 scene with a declared animation is interactive, also without a `MouseArea`.
+
+## Fonts
+
+A `FontLoader` in the root gives a TTF or OTF file to the scene. A `Text` selects
+it by the name of its family or by the id of the loader:
+
+```qml
+FontLoader { id: inter; source: "fonts/Inter.ttf" }
+Text {
+    text: qsTr("Volume")
+    font { family: inter.name; pixelSize: 21; weight: Font.DemiBold }
+}
+```
+
+Give the FreeType library of the host tools to the compiler, and the TS files if
+the scene has translations:
+
+```sh
+"$HOST_PREFIX/bin/python3.15" scripts/qml-compile.py Panel.qml -o panel.c \
+    --freetype "$HOST_PREFIX/lib/libfreetype.so" --ts i18n/panel_ru.ts
+```
+
+The compiler draws the glyphs of each size and style, and the target gets them
+with 16 shades for a pixel. The file itself does not go to the target. A label
+that does not change gets only the letters of its text and of its translations. A
+label that a handler or the application can change gets ASCII, the Russian
+letters, usual signs, and all letters of the TS files. The Runtime draws `?` for
+another letter.
+
+A variable font needs one file for all weights: `font.weight` sets its axis
+`wght`, and `font.variableAxes: { "opsz": 21 }` sets others. For a font without
+this axis load the file with the weight. There is no artificial bold or italic.
+The lines have the height and the width of Qt Quick, but there is no kerning, so
+that a line with pairs such as `AV` is some pixels wider. With a
+`lineHeight` below 1 the last line keeps its full height.
+
+The application can use the fonts for its own pictures with `eqml_text_draw()`:
+a `Text` with an id and without a text is in
+`eqml_panel.program->nodes[eqml_panel_node_ID].layout.font`.
 
 ## Translations
 

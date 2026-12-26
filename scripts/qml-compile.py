@@ -8,9 +8,11 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from emberbsd_sdk.qml import QmlError, compile_scene, compile_scene_with_header
+from emberbsd_sdk.qml import compile_scene, compile_scene_with_header
+from emberbsd_sdk.qml_font import FontAssets
 from emberbsd_sdk.qml_image import BitmapAssets
 from emberbsd_sdk.qml_output import check_paths, write_outputs
+from emberbsd_sdk.qml_ts import read_ts
 
 
 def main():
@@ -20,6 +22,9 @@ def main():
     parser.add_argument("--header", type=Path, help="also emit a C header with scene and application bindings")
     parser.add_argument("--name", default="app", help="suffix of the exported eqml_ symbol")
     parser.add_argument("--pngtopam", type=Path, help="absolute native Netpbm PNG decoder for Image assets")
+    parser.add_argument("--freetype", type=Path, help="absolute path of the native FreeType library for FontLoader")
+    parser.add_argument("--ts", type=Path, action="append", default=[],
+                        help="a TS file of Qt Linguist: the fonts get the letters of its texts")
     parser.add_argument("--pack-images", action="store_true",
                         help="make images with at most 256 colors smaller; the CPU draws them slower")
     args = parser.parse_args()
@@ -29,13 +34,19 @@ def main():
         # As QFileInfo::baseName(), which lupdate uses.
         context = args.source.name.split(".")[0]
         assets = BitmapAssets(args.source.parent, args.pngtopam, args.pack_images)
+        messages = [read_ts(path.read_bytes())[1] for path in args.ts]
+        fonts = FontAssets(args.source.parent, args.freetype,
+                           {letter for table in messages for (text, *_), other in table.items()
+                            for letter in text + (other or "")})
         if args.header is None:
-            outputs = [(args.output, compile_scene(source, args.name, assets=assets, context=context))]
+            outputs = [(args.output, compile_scene(source, args.name, assets=assets, context=context,
+                                                    fonts=fonts, messages=messages))]
         else:
-            scene, header = compile_scene_with_header(source, args.name, assets=assets, context=context)
+            scene, header = compile_scene_with_header(source, args.name, assets=assets, context=context,
+                                                    fonts=fonts, messages=messages)
             outputs = [(args.output, scene), (args.header, header)]
         write_outputs(outputs)
-    except (OSError, UnicodeError, QmlError) as error:
+    except (OSError, ValueError) as error:  # also QmlError and UnicodeError
         print(f"{args.source}:{error}", file=sys.stderr)
         return 1
     return 0

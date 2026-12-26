@@ -338,7 +338,7 @@ Rectangle { id: root; width: 320; height: 480
 }'''
         result = compile_scene(source, "mousearea")
         self.assertIn('#include "eqml_input.h"', result)
-        self.assertIn("#if EQML_SCENE_ABI != 6", result)
+        self.assertIn("#if EQML_SCENE_ABI != 7", result)
         self.assertIn(".program = &program", result)
         self.assertIn("static const struct eqml_node nodes[]", result)
         self.assertEqual(result.count(".kind = EQML_NODE_AREA"), 2)
@@ -632,6 +632,61 @@ Item { id: page; width: 32; height: 32
         with self.assertRaisesRegex(QmlError, "static printable text"):
             compile_scene('import QtQuick; Item { width: 2; height: 1; '
                           'Text { text: qsTr("a") + "b" } MouseArea {} }')
+
+    def test_text_lines_and_fonts(self):
+        class Fonts:
+            used = []
+
+            def load(self, source):
+                if source != "a.ttf":
+                    raise ValueError("no file")
+                return "Family A"
+
+            def use(self, family, size, weight, axes, letters):
+                if family != "Family A":
+                    raise ValueError(f"no FontLoader has the family {family}")
+                self.used.append((size, weight, axes, letters if letters is None else "".join(sorted(set(letters)))))
+                return "font_0"
+
+            def line_height(self, symbol):
+                return 20
+
+            def lines(self):
+                return ["/* glyphs */"]
+
+        def compile_text(body, root="", tail="", **options):
+            return compile_scene("import QtQuick; Item { width: 9; height: 9; " + root + "\n Text { " + body + " }\n" +
+                                 tail + " }", fonts=Fonts(), **options)
+        loader = 'FontLoader { id: a; source: "a.ttf" }'
+        russian = {("On", "Main", ""): "Да", ("Off", "Main", ""): "Нет"}
+        scene = compile_text('text: qsTr("On", "lamp"); width: 90; wrapMode: Text.WordWrap; elide: Text.ElideRight\n'
+                             'horizontalAlignment: Text.AlignRight; maximumLineCount: 2; lineHeight: 0.8\n'
+                             'font { family: a.name; pixelSize: 21; weight: Font.Medium; variableAxes: { "opsz": 18.5 } }',
+                             loader, messages=[russian])
+        self.assertIn(".layout = { .font = &font_0, .line_height = 16, .width = 90, .max_lines = 2, "
+                      ".align = EQML_ALIGN_RIGHT, .wrap = EQML_WORD_WRAP, .elide = 1 }", scene)
+        self.assertIn("/* glyphs */", scene)
+        self.assertEqual(Fonts.used.pop(), (21, 500, {"opsz": 18.5}, "".join(sorted("OnДа"))))
+        # A handler can change the second label, so its letters are not known.
+        compile_text('id: t; text: "x"; font.family: "Family A"; font.bold: true', loader,
+                     'MouseArea { onClicked: t.text = "y" }')
+        self.assertEqual(Fonts.used.pop(), (14, 700, {}, None))
+        compile_text('text: "Two\\nlines"; font.family: "Family A"', loader, "MouseArea {}")
+        self.assertEqual(Fonts.used.pop()[3], "".join(sorted(set("Two\nlines"))))
+        plain = compile_text('text: "a"; lineHeight: 2; font.pixelSize: 16')
+        self.assertIn(".layout = { .line_height = 36 }", plain)
+        for body, root, reason in [
+                ('font.family: "B"', loader, "no FontLoader"), ("font.weight: 0", "", "outside 1..1000"),
+                ("font.bold: true", "", "requires font.family"), ("font.italic: true", "", "unsupported Text field"),
+                ("wrapMode: Text.WrapAnywhere", "", "expected Text.NoWrap"), ("lineHeight: 9", "", "0.5 to 4"),
+                ('font.variableAxes: { "weight": 3 }', "", "tags of four"),
+                ("font { pixelSize: 9; pixelSize: 9 }", "", "duplicate"),
+                ("", 'FontLoader { source: "b.ttf" }', "no file"), ("", "FontLoader { id: b }", "requires a source"),
+                ("", 'Item { FontLoader { source: "a.ttf" } }', "child of the root")]:
+            with self.subTest(body=body, root=root), self.assertRaisesRegex(QmlError, reason):
+                compile_text(body, root)
+        with self.assertRaisesRegex(QmlError, "explicit font loader"):
+            compile_scene('import QtQuick; Item { width: 1; height: 1; FontLoader { source: "a.ttf" } }')
 
     def test_cli_header_independent_updates_and_aliases(self):
         with tempfile.TemporaryDirectory() as work:
