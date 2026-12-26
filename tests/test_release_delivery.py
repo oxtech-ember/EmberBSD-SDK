@@ -1626,6 +1626,17 @@ class PublicationRetryTests(unittest.TestCase):
                 self.assertEqual(self.server.objects, before)
         self.assertNotIn('generation', self.publish(release, expected, refresh=True))
 
+    def test_default_lifetime_does_not_shorten_the_channel(self):
+        day = 86400
+        first = self.publish(self.release(), ttl=14 * day)
+        self.assertEqual(first['expires_at'], first['issued_at'] + 14 * day)
+        second = self.publish(self.release('routine'), self.current_digest())
+        self.assertEqual(second['expires_at'], first['expires_at'])
+        shorter = self.publish(self.release('explicit'), self.current_digest(), ttl=day)
+        self.assertEqual(shorter['expires_at'], shorter['issued_at'] + day)
+        routine = self.publish(self.release('after-short'), self.current_digest())
+        self.assertEqual(routine['expires_at'], routine['issued_at'] + 7 * day)
+
     def test_expired_pointer_requires_a_new_snapshot_check(self):
         release = self.release()
         first = self.publish(release, ttl=10)

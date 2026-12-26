@@ -289,7 +289,7 @@ def _ready_roots(crypto, graph, names, published, held, role):
 
 
 def update_packages(crypto, store, public, spec, ports_root, workdir, identity, trust,
-                    *, prefix='', ttl=7 * 86400, checksums=None, forbidden_prefixes=(), expected_parent=None,
+                    *, prefix='', ttl=None, checksums=None, forbidden_prefixes=(), expected_parent=None,
                     publisher_lock_interval=None, metadata_cache=None):
     """Fetch, merge, seal and publish; resume a prepared release without signing again.
 
@@ -447,7 +447,7 @@ def _copy_receipts(directory, files, marks, snapshot):
 
 
 def follow_completions(crypto, store, public, spec, ports_root, workdir, identity, trust,
-                       state, packages, *, held=(), prefix='', ttl=7 * 86400, forbidden_prefixes=(),
+                       state, packages, *, held=(), prefix='', ttl=None, forbidden_prefixes=(),
                        interval=30, receipt=None):
     """Yield release results while this Ports build owns its build.lock."""
     if interval < 1 or len(spec['repositories']) != 1:

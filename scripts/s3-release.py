@@ -38,7 +38,8 @@ def main(argv=None):
         if name == 'publish':
             command.add_argument('release', type=Path, help='local release.p7m beside its payloads')
             command.add_argument('--signer-directory', required=True, type=Path)
-            command.add_argument('--ttl', type=int, default=7 * 86400, help='channel lifetime in seconds')
+            command.add_argument('--ttl', type=int,
+                                 help='channel lifetime in seconds; default: seven days, but not less than the current pointer has left')
             command.add_argument('--refresh', action='store_true', help='refresh expiry even for the same release')
             command.add_argument('--expected-current',
                                  help='refuse a changed current before uploading; SHA256 of current.p7m, or absent for an empty repository')

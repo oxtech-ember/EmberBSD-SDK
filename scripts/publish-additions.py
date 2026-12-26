@@ -46,7 +46,8 @@ def main(argv=None):
     parser.add_argument('--region', help='defaults to EMBERBSD_S3_REGION')
     parser.add_argument('--bucket', help='defaults to EMBERBSD_S3_BUCKET')
     parser.add_argument('--tls-ca-file', type=Path)
-    parser.add_argument('--ttl', type=int, default=7 * 86400)
+    parser.add_argument('--ttl', type=int,
+                        help='channel lifetime in seconds; default: seven days, but not less than the current pointer has left')
     parser.add_argument('--expected-current', metavar='SHA256',
                         help='require this authenticated current.p7m SHA256 for a single batch')
     parser.add_argument('--forbid-prefix', action='append', default=[], metavar='DIRECTORY',

@@ -2,8 +2,10 @@
 
 ## Trust and lifetime
 
-The default current lifetime is seven days. `--ttl SECONDS` chooses another
-positive lifetime; it starts after upload and read-back complete. `--refresh`
+The default current lifetime is seven days. If the current pointer expires
+later than that, the new pointer keeps the later time, so a routine publication
+does not shorten the channel. `--ttl SECONDS` sets an exact positive lifetime,
+also a shorter one; it starts after upload and read-back complete. `--refresh`
 renews its validity without changing package bytes. Expiry
 blocks accepting stale online metadata; it does not delete packages or stop
 installed programs. Renewal is not automatic.

@@ -164,11 +164,14 @@ def _clean_current(store, prefix, keep):
         store.delete(key)
 
 
+DEFAULT_CHANNEL_TTL = 7 * 86400
+
+
 def publish_release(crypto, store, public, envelope_path, identity, trust,
-                    *, prefix='', ttl=7 * 86400, refresh=False, previous_channel_time=None,
+                    *, prefix='', ttl=None, refresh=False, previous_channel_time=None,
                     expected_current=None, reuse_current=False, withdrawals=None, publisher_lock_interval=None,
                     retire_os_sets=None):
-    if type(ttl) is not int or ttl <= 0:
+    if ttl is not None and (type(ttl) is not int or ttl <= 0):
         raise SDKError('channel lifetime must be a positive number of seconds')
     if expected_current is not None and expected_current != 'absent':
         _pattern(expected_current, _SHA256, 'expected current SHA256')
@@ -328,8 +331,14 @@ def _publish_current(crypto, store, public, envelope_path, envelope, release, ba
         # snapshot must never turn into an unguarded expiry refresh.
         raise SDKError(f'current changed: expected {expected_current}, found {current_digest}; '
                        'current expired during retry; read current before refreshing')
+    if ttl is None:
+        # A routine publication must not undo a longer lifetime that an earlier
+        # publisher chose. Only an explicit lifetime can shorten it.
+        expires = max(now + DEFAULT_CHANNEL_TTL, previous['expires_at'] if previous else 0)
+    else:
+        expires = now + ttl
     pointer = dict(schema=CHANNEL_SCHEMA, channel=CHANNEL,
-                   issued_at=now, expires_at=now + ttl, release=reference)
+                   issued_at=now, expires_at=expires, release=reference)
     data = json_bytes(pointer)
     parse_channel(data, CHANNEL)
     signed = crypto.sign_cms(data, identity, trust)
