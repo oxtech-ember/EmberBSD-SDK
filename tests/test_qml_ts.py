@@ -86,6 +86,21 @@ class TranslationTest(unittest.TestCase):
         self.assertIn('    "%n ф.",', source)
         self.assertIn('{ "ru", texts0, form0 },', source)
 
+    def test_rules(self):
+        def form(rule, n):
+            for part in rule.replace("&&", "and").replace("||", "or").split(" : "):
+                condition, chosen, result = part.partition(" ? ")
+                if not chosen:
+                    return int(eval(part, {"n": n}))
+                if eval(condition, {"n": n}):
+                    return int(result)
+        # The forms of QTranslator of Qt 6 for these numbers.
+        numbers = (0, 1, 2, 3, 5, 9, 10, 11, 12, 20, 21, 22, 101, 102, 111)
+        for language, forms in {"lt": "201111222201012", "ro": "101111111222111", "sl": "301233333333013",
+                                "lv": "201111111101011", "tr": "0" * 15, "is": "101111111101011"}.items():
+            with self.subTest(language=language):
+                self.assertEqual("".join(str(form(plural(language)[1], n)) for n in numbers), forms)
+
     def test_portuguese(self):
         self.assertEqual([plural(name)[1] for name in ("pt", "pt-BR", "pt_PT")], ["n > 1", "n > 1", "n != 1"])
 

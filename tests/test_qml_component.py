@@ -162,6 +162,60 @@ class ComponentTest(unittest.TestCase):
                      "property int n: 1")
         self.compile("Text { id: t; width: 100; text: t.width + app.n } MouseArea { }", "property int n: 1")
 
+    def test_places(self):
+        scene = self.compile(
+            'Row { id: line; x: app.n; Item { id: one; width: 5; height: 5 } Item { id: two; width: 5; height: 5 } }\n'
+            'Rectangle { id: mark; x: line.x + two.x; y: height; width: 4; height: app.n }\n'
+            'Text { id: low; anchors.bottom: parent.bottom; text: app.name; visible: y > 9 }\n'
+            'MouseArea { onClicked: app.n = low.y + mark.x }', "property int n: 1; property string name")
+        self.assertIn("(int64_t)(eqml_ui_coordinate(ui, 1, EQML_AXIS_X)) + (int64_t)(eqml_ui_coordinate(ui, 3, EQML_AXIS_X))",
+                      scene)
+        self.assertIn("if (uses & (EQML_USES_GEOMETRY | EQML_USES_PLACE)) {", scene)
+        self.assertLess(scene.index("eqml_ui_animate(ui, 1, EQML_AXIS_X"), scene.index("eqml_ui_animate(ui, 4, EQML_AXIS_X"))
+        for body in ("Rectangle { x: x + app.n } MouseArea { }",
+                     "Item { id: a; x: b.x } Item { id: b; x: a.x } MouseArea { }",
+                     "Row { Item { height: 1; width: b.x } Item { id: b; width: 1; height: 1 } } MouseArea { }",
+                     "Item { id: a; anchors.horizontalCenter: parent.horizontalCenter; width: a.x } MouseArea { }"):
+            with self.subTest(body=body), self.assertRaisesRegex(QmlError, "needs its own result"):
+                self.compile(body, "property int n: 1")
+
+    def test_places_without_a_loop(self):
+        for body in ("Item { width: a.x + app.n; Item { id: a; anchors.left: parent.left } }",
+                     "Item { height: a.y + app.n; Item { id: a; anchors.top: parent.top } }",
+                     "Rectangle { id: m; x: b.x } Row { Item { width: 2; height: 2 } Item { id: b } Item { visible: m.x > 3 } }",
+                     "Grid { columns: 2; Item { id: a } Item { id: b; height: 3 } Item { width: 2; height: b.y + 1 } }"):
+            with self.subTest(body=body):
+                self.compile(body + " MouseArea { }", "property int n: 1")
+        for body in ("Row { Item { visible: b.x < 10 } Item { id: b } }",
+                     "Grid { columns: 2; Item { } Item { id: b } Item { width: b.x + 1 } }",
+                     "Grid { columns: 2; Item { } Item { id: b } Item { width: 7; visible: b.x > 4 } }"):
+            with self.subTest(body=body), self.assertRaisesRegex(QmlError, "needs its own result"):
+                self.compile(body + " MouseArea { }")
+
+    def test_a_statement_settles_before_it_reads_a_text(self):
+        properties = "property int n: 1; property string name"
+        for call in ("app.name = app.name + a.x", "app.name = app.name + a.width", "app.name = app.name + m.pressed", 'if (app.name + a.x == "") app.n = 2'):
+            scene = self.compile("Item { id: a; width: app.n } MouseArea { id: m; onClicked: { app.n = 7; " + call + " } }", properties)
+            handler = scene[scene.index("_eqml_handler_"):]
+            self.assertLess(handler.index("eqml_ui_set_int(ui, 0, 7)"), handler.index("eqml_ui_frame(ui) == NULL"))
+            self.assertLess(handler.index("eqml_ui_frame(ui) == NULL"), handler.index("eqml_ui_string(ui, 0)"))
+        self.assertNotIn("eqml_ui_frame", self.compile("Item { id: a } MouseArea { onClicked: app.n = a.x }", properties))
+
+    def test_a_long_text_in_a_choice(self):
+        for text in ('app.n > 40 ? "x" + app.n : app.n + 1 > 20 ? app.name : app.other',
+                     "app.n > 20 ? (app.on && app.n + 2 > 3 ? app.name : app.other) : app.other"):
+            scene = self.compile("Text { text: " + text + " } MouseArea { }",
+                                 "property int n: 1; property bool on: true; property string name; property string other")
+            self.assertNotRegex(scene, r"eqml_string_copy\(.*eqml_ui_string")
+        nested = self.compile('Text { text: app.n > 9 ? app.name : app.n > 1 ? "n" + app.n : app.name } MouseArea { }',
+                              "property int n: 1; property string name")
+        self.assertRegex(nested, r"_eqml_choice_\d+ = _eqml_choice_\d+;")
+        self.assertNotRegex(nested, r"eqml_string_copy\(\w+, (_eqml_choice_\d+|eqml_ui_string.*)\)")
+        scene = self.compile('Text { text: app.n > 1 ? qsTr("Many: %1").arg(app.n) : app.name } MouseArea { }',
+                             "property int n: 1; property string name")
+        self.assertRegex(scene, r"eqml_string_copy\(_eqml_choice_\d+_text, _eqml_arg_\d+\)")
+        self.assertRegex(scene, r"_eqml_choice_\d+ = eqml_ui_string\(ui, 0\);")
+
     def test_sources_come_first(self):
         chain = "".join(f"Rectangle {{ id: r{i}; width: r{i + 1}.width + 1 }} " for i in range(9))
         scene = self.compile(chain + "Rectangle { id: r9; width: app.n } MouseArea { }", "property int n: 1")

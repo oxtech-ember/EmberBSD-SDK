@@ -415,6 +415,7 @@ class Value:
     type: str
     # A string that does not change: a literal or a translation.
     static: bool = False
+    local: bool = False	# a text in a buffer of the block
 
 
 class Emitter:
@@ -429,6 +430,7 @@ class Emitter:
         self.nodes, self.slots, self.mouse_name = nodes, slots, mouse_name
         self.lines, self.local_types, self.temp = [], {}, 0
         self.uses = set()	# what changes the value, for the bindings
+        self.reads_text = False	# a property that is a text
         self.reads = set()	# the sizes and visibilities of nodes in it
         self.item, self.parent = item, parent	# the nodes of the expression
         self.geometry = geometry or {}
@@ -457,6 +459,7 @@ class Emitter:
         elif "code" not in spec:
             self.uses.add(f"VALUE({spec['int_index'] if 'int_index' in spec else spec['index']})")
         if spec["type"] == "string":
+            self.reads_text = True
             return Value(f"eqml_ui_string(ui, {spec['index']})", "string")
         if "visible_node" in spec:
             return Value(f"eqml_ui_visible(ui, {spec['visible_node']})", "bool")
@@ -469,6 +472,9 @@ class Emitter:
     def size(self, node, key):
         self.uses.add("GEOMETRY")
         self.reads.add((node, key))
+        if key in ("x", "y"):
+            self.uses.add("PLACE")
+            return Value(f"eqml_ui_coordinate(ui, {node}, EQML_AXIS_{key.upper()})", "int")
         return Value(f"eqml_ui_{key}(ui, {node})", "int")
 
     def node(self, name):
@@ -492,7 +498,7 @@ class Emitter:
             return Value(f"eqml_ui_pressed(ui, {self.current_node})", "bool")
         if name == "containsPress":
             return Value(f"eqml_ui_contains_press(ui, {self.current_node})", "bool")
-        if name in ("width", "height") and self.item is not None and name not in self.slots:
+        if name in ("x", "y", "width", "height") and self.item is not None and name not in self.slots:
             return self.size(self.item, name)
         if name in self.slots:
             return self.read(self.slot(name), name)
@@ -564,6 +570,7 @@ class Emitter:
             path = self.member_path(expr)
             if path in self.coordinates:
                 spec = self.coordinates[path]
+                self.uses.add("PLACE")
                 return Value(f"eqml_ui_coordinate(ui, {spec['node']}, {spec['axis']})", "int")
             if path in self.geometry:
                 value = self.geometry[path]
@@ -574,7 +581,7 @@ class Emitter:
                 return Value(str(value), "int")
             if path in self.slots:
                 return self.read(self.slot(path), path)
-            if base.op == "name" and expr.value in ("width", "height"):
+            if base.op == "name" and expr.value in ("x", "y", "width", "height"):
                 if base.value in self.nodes:
                     return self.size(self.nodes[base.value], expr.value)
                 if base.value == "parent" and self.parent is not None and self.parent >= 0:
@@ -657,6 +664,7 @@ class Emitter:
                 ident = self.temp
                 self.temp += 1
                 local = f"_eqml_point_{ident}"
+                self.uses.add("GEOMETRY")
                 self.lines.append(f"\tconst struct eqml_point {local} = eqml_ui_map(ui, {self.node(from_name.value)}, {self.node(to_name.value)}, {x_value.c}, {y_value.c});")
                 self.local_types[local] = "point"
                 return Value(local, "point")
@@ -677,7 +685,7 @@ class Emitter:
                 self.lines.append("\tif (" + call[:-1].replace(
                     "eqml_translate(", f"eqml_translate_count({name}, sizeof({name}), ", 1) +
                     f", {value.c}) != 0) return -1;")
-                return Value(name, "string")
+                return Value(name, "string", local=True)
             if callee.op == "member" and callee.value == "arg" and len(args) == 1:
                 text, value = self.expression(callee.args[0]), self.as_string(self.expression(args[0]))
                 if text.type != "string":
@@ -686,7 +694,7 @@ class Emitter:
                 self.temp += 1
                 self.lines.append(f"\tchar {name}[EQML_STRING_CAP];")
                 self.lines.append(f"\tif (eqml_string_arg({name}, {text.c}, {value.c}) != 0) return -1;")
-                return Value(name, "string")
+                return Value(name, "string", local=True)
             if callee.op == "member" and callee.args[0].op == "name" and callee.args[0].value == "Math":
                 return self.math_call(callee.value, args)
             if callee.op == "member" and callee.value == "log" and self.member_path(callee) == "console.log" and len(args) == 1:
@@ -709,18 +717,39 @@ class Emitter:
         kind = yes[0].type
         if not yes[1] and not no[1]:
             return Value(f"(({condition.c}) ? ({yes[0].c}) : ({no[0].c}))", kind, yes[0].static and no[0].static)
+        if kind == "string":
+            return self.choose_text(condition, yes, no)
         ctype = {"int": "int32_t", "bool": "int", "color": "int32_t"}.get(kind)
-        if ctype is None and kind != "string":
+        if ctype is None:
             self.fail("conditional branch requires unsupported lazy evaluation")
         name = f"_eqml_choice_{self.temp}"
         self.temp += 1
-        self.lines.append(f"\tchar {name}[EQML_STRING_CAP];" if kind == "string" else f"\t{ctype} {name};")
+        self.lines.append(f"\t{ctype} {name};")
         for head, (value, lines) in ((f"\tif ({condition.c}) {{", yes), ("\t} else {", no)):
             self.lines += [head, *("\t" + line for line in lines)]
-            self.lines.append(f"\t\tif (eqml_string_copy({name}, {value.c}) != 0) return -1;" if kind == "string"
-                              else f"\t\t{name} = {value.c};")
+            self.lines.append(f"\t\t{name} = {value.c};")
         self.lines.append("\t}")
         return Value(name, kind)
+
+    def choose_text(self, condition, yes, no):
+        """Copy only the result of a computation, so that a property can be long."""
+        name = f"_eqml_choice_{self.temp}"
+        self.temp += 1
+        copied = yes[0].local or no[0].local
+        self.lines += [f"\tchar {name}_text[EQML_STRING_CAP];"] * copied + [f"\tconst char *{name};"]
+        parts = []
+        for value, lines in (yes, no):
+            # The buffers of a choice in this one live as long as its own.
+            inner = [line for line in lines if re.match(r"\t+(const char \*|char )_eqml_choice_", line)]
+            self.lines += ["\t" + line.lstrip() for line in inner]
+            parts.append((value, [line for line in lines if line not in inner]))
+        for head, (value, lines) in zip((f"\tif ({condition.c}) {{", "\t} else {"), parts):
+            self.lines += [head, *("\t" + line for line in lines)]
+            if value.local:
+                self.lines.append(f"\t\tif (eqml_string_copy({name}_text, {value.c}) != 0) return -1;")
+            self.lines.append(f"\t\t{name} = {name + '_text' if value.local else value.c};")
+        self.lines.append("\t}")
+        return Value(name, "string")
 
     def wide(self, expr):
         """An int64_t for a sum or a product of integers in a division."""
@@ -772,14 +801,14 @@ class Emitter:
             self.temp += 1
             self.lines.append(f"\tchar {name}[32];")
             self.lines.append(f"\tif (snprintf({name}, sizeof({name}), \"%g\", (double)({value.c})) < 0) return -1;")
-            return Value(name, "string")
+            return Value(name, "string", local=True)
         if value.type != "int":
             self.fail("only string, integer, and boolean values can be converted to text")
         name = f"_eqml_str_{self.temp}"
         self.temp += 1
         self.lines.append(f"\tchar {name}[32];")
         self.lines.append(f"\tif (snprintf({name}, sizeof({name}), \"%d\", (int)({value.c})) < 0) return -1;")
-        return Value(name, "string")
+        return Value(name, "string", local=True)
 
     def integer_math(self, left, operator, right):
         if not self.checked_math:
@@ -830,7 +859,7 @@ class Emitter:
                           + "".join(formats) + '", ' + ", ".join(arguments) + ");")
         self.lines.append(f"\tif ({length} < 0 || (size_t){length} >= sizeof({name})) "
                           "{ errno = E2BIG; return -1; }")
-        return Value(name, "string")
+        return Value(name, "string", local=True)
 
     def set_int(self, prefix, spec, path, value):
         if value.type != spec["type"]:
@@ -844,7 +873,21 @@ class Emitter:
         self.lines.append(prefix + f"if ({call}(ui, {spec['node']}, {spec['axis']}, {value.c}, "
                           f"{spec['duration_ms']}{last}) != 0) return -1;")
 
+    def settle_first(self, start, prefix):
+        """A question about a place computes the bindings that wait, and these can
+        change a text that the same statement reads. So compute them before it."""
+        if self.reads_text and self.uses & {"PLACE", "GEOMETRY", "SCROLL", "PRESS"}:
+            self.lines.insert(start, prefix + "if (eqml_ui_frame(ui) == NULL) return -1;")
+
     def statement(self, statement, indent=1):
+        start = len(self.lines)
+        self.reads_text = False
+        self.uses.clear()
+        self.one_statement(statement, indent, start)
+        if statement.op not in ("block", "if"):
+            self.settle_first(start, "\t" * indent)
+
+    def one_statement(self, statement, indent, start):
         prefix = "\t" * indent
         if statement.op == "block":
             outer = self.local_types.copy()
@@ -857,6 +900,7 @@ class Emitter:
             condition = self.expression(statement.args[0])
             if condition.type not in ("bool", "int"):
                 self.fail("if condition must be boolean")
+            self.settle_first(start, prefix)
             self.lines.append(prefix + f"if ({condition.c}) {{")
             self.statement(statement.args[1], indent + 1)
             if statement.args[2] is not None:

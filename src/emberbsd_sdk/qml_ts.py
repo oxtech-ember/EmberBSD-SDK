@@ -14,14 +14,21 @@ CONVERSION = re.compile(r"%[-+#0]*(?:\*|[0-9]*)(?:\.(?:\*|[0-9]*))?(?:hh|h|ll|l|
 
 # How many forms a message with a number has in a language, and the form for n, as
 # in Qt Linguist.
-ONE, TWO = (1, "0"), (2, "n != 1")
+ONE, TWO, FEW = (1, "0"), (2, "n != 1"), (2, "n > 1")
 SLAVIC = (3, "n % 10 == 1 && n % 100 != 11 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2")
-PLURALS = {**dict.fromkeys(("ja", "ko", "zh", "vi", "th", "id"), ONE),
-           **dict.fromkeys(("en", "de", "nl", "sv", "da", "nb", "nn", "fi", "et", "it", "es", "pt_PT", "el", "bg"), TWO),
-           **dict.fromkeys(("fr", "pt"), (2, "n > 1")),
+PLURALS = {**dict.fromkeys(("ja", "ko", "zh", "vi", "th", "id", "ms", "hu", "tr", "fa"), ONE),
+           **dict.fromkeys(("en", "de", "nl", "sv", "da", "nb", "nn", "fi", "et", "it", "es", "pt_PT", "el", "bg", "ca",
+                            "eu", "gl", "sq", "he", "hi", "ka"), TWO),
+           **dict.fromkeys(("fr", "pt", "hy"), FEW),
            **dict.fromkeys(("ru", "uk", "be", "sr", "hr", "bs"), SLAVIC),
            **dict.fromkeys(("cs", "sk"), (3, "n == 1 ? 0 : n >= 2 && n <= 4 ? 1 : 2")),
-           "pl": (3, "n == 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2")}
+           "pl": (3, "n == 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 1 : 2"),
+           "ro": (3, "n == 1 ? 0 : n == 0 || (n % 100 >= 1 && n % 100 <= 19) ? 1 : 2"),
+           "sl": (4, "n % 100 == 1 ? 0 : n % 100 == 2 ? 1 : n % 100 == 3 || n % 100 == 4 ? 2 : 3"),
+           "lt": (3, "n % 10 == 1 && n % 100 != 11 ? 0 : n % 10 != 0 && (n % 100 < 10 || n % 100 > 19) ? 1 : 2"),
+           "lv": (3, "n % 10 == 1 && n % 100 != 11 ? 0 : n != 0 ? 1 : 2"),
+           "is": (2, "n % 10 != 1 || n % 100 == 11"),
+           "ga": (3, "n == 1 ? 0 : n == 2 ? 1 : 2")}
 
 
 def plural(language):

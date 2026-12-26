@@ -14,7 +14,7 @@ From the SDK checkout, run the generator with the native SDK Python:
 
 Compile that file for the target with the renderer's `qml/` include directory.
 It exports `const struct eqml_scene eqml_app`; `--name dashboard` exports
-`eqml_dashboard` instead. Generated C checks scene ABI 9 at compile time. The
+`eqml_dashboard` instead. Generated C checks scene ABI 10 at compile time. The
 [weather example](https://github.com/oxtech-ember/EmberBSD-Examples/tree/main/desktop/mosaico-weather)
 exercises cross-linking, model updates and the RGB565 wsdisplay backend.
 
@@ -70,10 +70,11 @@ resolves supported parent-relative anchors and bottom-to-top/bottom dependencies
 layout cycles are rejected during compilation. A scene may contain at most 2048
 nodes and 1024 string slots. A text that a handler or the application changes is
 limited to 4095 bytes, and the result of `+`, `arg()` or a translation with a number
-to 255 bytes, also in a choice (`? :`) or a `let` variable. `MouseArea` supports a position and a size or `anchors.fill: parent`,
-`preventStealing`, `pressAndHoldInterval`, `acceptedButtons` (default left button or
-`Qt.AllButtons`), `hoverEnabled`, and `Drag` to a `Rectangle`. Drag defaults to both
-axes; each enabled axis requires constant minimum and maximum bounds.
+to 255 bytes, as a text in a `let` variable. `MouseArea` supports a position and a
+size or `anchors.fill: parent`, `preventStealing`, `pressAndHoldInterval`,
+`acceptedButtons` (default left button or `Qt.AllButtons`), `hoverEnabled`, and
+`Drag` to a `Rectangle`. Drag defaults to both axes; each enabled axis requires
+constant minimum and maximum bounds.
 
 `MouseArea` handlers support `onEntered`, `onExited`, `onPressed`,
 `onReleased`, `onClicked`, `onDoubleClicked`, `onPressAndHold`, `onCanceled` and
@@ -139,14 +140,15 @@ Rectangle {
 An expression can be the value of `text`, `visible`, `color`, `x`, `y`, `width` and
 `height` (an `Image` has the size of its file, and a `Text` can have a `width`). It
 can use the properties of the root, `pressed` and `containsPress` of an area,
-`contentY` and `visibleArea` of a flickable, `width`, `height` and `visible` of any
-object with an id, the size of the `parent`, `qsTr()`, `Qt.uiLanguage`, `arg()`, the
-usual operators, `? :`, `Math.min()` and `Math.max()`. Coordinates are full pixels,
-so write a division as `Math.round(a / b)` or `Math.floor(a / b)`. An expression
-cannot use the place of another object. As in Qt, `visible` of an object is false
-while one of its parents is hidden. The compiler refuses a size or a visibility that
-needs its own result. A handler cannot assign what has a binding. An expression can
-continue on the next line after or before an operator.
+`contentY` and `visibleArea` of a flickable, `x`, `y`, `width`, `height` and
+`visible` of any object with an id, the size of the `parent`, `qsTr()`,
+`Qt.uiLanguage`, `arg()`, the usual operators, `? :`, `Math.min()` and `Math.max()`.
+Coordinates are full pixels, so write a division as `Math.round(a / b)` or
+`Math.floor(a / b)`. As in Qt, `visible` of an object is false while one of its
+parents is hidden. The compiler refuses a place, a size or a visibility that needs
+its own result. A binding with a place also follows an animation. A handler cannot
+assign what has a binding. An expression can continue on the next line after or
+before an operator.
 
 A `readonly property` of the root is a constant, which costs nothing on the
 target. Use it for colors and for the numbers of pages.
