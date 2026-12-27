@@ -19,6 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from emberbsd_sdk.bootstrap_bundle import (MANIFEST, _producer_tokens, bundle_paths, initialize, make_relative, prepare, unpack_package,
                                            relocate_text, text_references, write_archive)
+from emberbsd_sdk.bootstrap_bundle import configure_package_trust
 from emberbsd_sdk.errors import SDKError
 from emberbsd_sdk.jsonio import read_json, write_json
 
@@ -662,8 +663,8 @@ class BootstrapTests(unittest.TestCase):
         (self.root / MANIFEST).parent.mkdir(parents=True)
         write_json(self.root / MANIFEST, dict(schema='emberbsd.bootstrap.v1', prefix=old,
             packages=['python-1'], text_files=['module.py']))
-        def same_second(path, content):
-            _replace_file(path, content)
+        def same_second(path, content, **options):
+            _replace_file(path, content, **options)
             if path == source:
                 os.utime(path, (original_mtime, original_mtime))
         with patch('emberbsd_sdk.bootstrap_bundle._replace_file', side_effect=same_second), \
@@ -768,6 +769,71 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                              ['PRE-INSTALL', 'POST-INSTALL', 'rebuild', 'rebuild-tree'])
 
+    def assert_package_trust(self, prefix):
+        pem = prefix / 'etc/emberbsd-release-root.pem'
+        expected = Path(__file__).resolve().parents[1] / 'trust' / pem.name
+        self.assertEqual(pem.read_bytes(), expected.read_bytes())
+        self.assertIn(f'CERTIFICATE_ANCHOR_PKGS={pem}',
+                      (prefix / 'etc/pkg_install.conf').read_text().splitlines())
+
+    def test_add_package_trust_to_existing_sdk_once(self):
+        unpack_package(self.package(), self.root)
+        (self.root / MANIFEST).parent.mkdir(parents=True)
+        write_json(self.root / MANIFEST, dict(schema='emberbsd.bootstrap.v1', prefix=str(self.root),
+            initialized=True, packages=['example-1'], text_files=[]))
+        config = self.root / 'etc/pkg_install.conf'
+        config.parent.mkdir()
+        config.write_bytes(b'# local setting\nVERIFIED_INSTALLATION=always')
+        config.chmod(0o600)
+        with patch('emberbsd_sdk.bootstrap_bundle._bind') as bind:
+            initialize(self.root)
+            bind.assert_not_called()
+        self.assert_package_trust(self.root)
+        self.assertEqual(read_json(self.root / MANIFEST)['package_trust'], 'sdk')
+        self.assertTrue(config.read_bytes().startswith(b'# local setting\nVERIFIED_INSTALLATION=always\n'))
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        with patch('emberbsd_sdk.bootstrap_bundle.configure_package_trust') as configure:
+            initialize(self.root)
+            configure.assert_not_called()
+
+    def test_read_only_bound_prefix_defers_trust_setup(self):
+        (self.root / MANIFEST).parent.mkdir(parents=True)
+        metadata = dict(schema='emberbsd.bootstrap.v1', prefix=str(self.root), initialized=True)
+        write_json(self.root / MANIFEST, metadata)
+        with patch('emberbsd_sdk.client_entry.os.access', return_value=False):
+            self.assertEqual(initialize(self.root), metadata)
+        self.assertFalse((self.root / 'var').exists())
+        self.assertFalse((self.root / 'etc').exists())
+
+    def test_package_trust_preserves_explicit_policy(self):
+        config = self.root / 'etc/pkg_install.conf'
+        config.parent.mkdir()
+        policy = b'CERTIFICATE_ANCHOR_PKGS=/custom/packages.pem\n'
+        config.write_bytes(policy)
+        self.assertEqual(configure_package_trust(self.root), 'owner')
+        self.assertEqual(config.read_bytes(), policy)
+        self.assertFalse((config.parent / 'emberbsd-release-root.pem').exists())
+
+    def test_package_trust_refuses_links_and_unexpected_certificate(self):
+        external = self.work / 'other'
+        external.write_bytes(b'keep')
+        (self.root / 'etc').mkdir()
+        for name in ('pkg_install.conf', 'emberbsd-release-root.pem'):
+            link = self.root / 'etc' / name
+            link.symlink_to(external)
+            with self.assertRaisesRegex(SDKError, 'unsafe SDK package trust'):
+                configure_package_trust(self.root)
+            link.unlink()
+            os.mkfifo(link)
+            with self.assertRaisesRegex(SDKError, 'unsafe SDK package trust'):
+                configure_package_trust(self.root)
+            link.unlink()
+        self.assertEqual(external.read_bytes(), b'keep')
+        (self.root / 'etc/emberbsd-release-root.pem').write_bytes(b'wrong')
+        with self.assertRaisesRegex(SDKError, 'trust root differs'):
+            configure_package_trust(self.root)
+        self.assertFalse((self.root / 'etc/pkg_install.conf').exists())
+
     def test_same_prefix_fresh_bundle_and_second_move_use_one_manifest(self):
         unpack_package(self.package(), self.root)
         (self.root / MANIFEST).parent.mkdir(parents=True)
@@ -777,6 +843,7 @@ class BootstrapTests(unittest.TestCase):
             run.return_value.returncode = 0
             initialize(self.root)
             self.assertEqual(run.call_count, 2)
+        self.assert_package_trust(self.root)
         moved = self.work / 'moved'
         self.root.rename(moved)
         with patch('emberbsd_sdk.bootstrap_bundle.register_packages') as register, \
@@ -786,6 +853,7 @@ class BootstrapTests(unittest.TestCase):
             register.assert_called_once_with(moved)
             hooks.assert_not_called()
         self.assertEqual(read_json(moved / MANIFEST)['prefix'], str(moved))
+        self.assert_package_trust(moved)
 
 
 if __name__ == '__main__':

@@ -4,6 +4,8 @@
 """Real OpenSSL/pkg_tools interoperability, selected explicitly from Ports."""
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -234,6 +236,30 @@ class ReleaseSigningTests(unittest.TestCase):
         self.crypto.run_package('pkg_create', ['-c', '-fixture comment', '-d', '-fixture description',
             '-f', str(plist), '-p', str(prefix), str(unsigned)])
         return work, unsigned
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin pkg_info locates its own prefix')
+    def test_pkg_info_uses_the_bound_package_trust_root(self):
+        from emberbsd_sdk.bootstrap_bundle import configure_package_trust
+        work, unsigned = self._package('package-info')
+        signed = work / 'signed.tgz'
+        self.crypto.sign_package(unsigned, signed, self.leaf, self.ca.certificate)
+        host = Path(os.environ['EMBERBSD_TEST_HOST_PREFIX'])
+        for name, authority in [('trusted', self.ca), ('untrusted', self.other)]:
+            prefix = work / name
+            tool = prefix / 'sbin/pkg_info'
+            tool.parent.mkdir(parents=True)
+            shutil.copy2(host / 'sbin/pkg_info', tool)
+            (prefix / 'lib').symlink_to(host / 'lib', target_is_directory=True)
+            with patch('emberbsd_sdk.client_bundle.release_root', return_value=authority.certificate.read_bytes()):
+                configure_package_trust(prefix)
+            result = subprocess.run([tool, '-q', '-f', signed], capture_output=True)
+            if name == 'trusted':
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b'@name ember-signature-test-1.0', result.stdout)
+                self.assertEqual(result.stderr, b'')
+            else:
+                # pkg_info can print a manifest even if it reports an invalid signature.
+                self.assertIn(b'Failed to verify signature', result.stderr)
 
     def test_pkg_tools_signed_package(self):
         work, unsigned = self._package('package')

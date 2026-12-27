@@ -15,6 +15,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
+from emberbsd_sdk.errors import SDKError
+
 
 def absolute_file(value, role, executable=False):
     path = Path(value)
@@ -155,9 +157,11 @@ def main(argv=None):
                 if option not in help_text:
                     raise ValueError(f'exported pkgsrc bootstrap does not support {option}')
             subprocess.run(command, check=True, env=env)
+        from emberbsd_sdk.bootstrap_bundle import configure_package_trust
+        configure_package_trust(prefix)
         print('pkgsrc bootstrap completed. Continue with the shared native Ports recipes.')
         return 0
-    except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyError, SDKError) as error:
         print(f'linux-bootstrap: {error}', file=sys.stderr)
         return 1
 

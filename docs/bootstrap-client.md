@@ -49,3 +49,7 @@ It binds indexed paths and the package database at the new location.
 Only a fresh installation runs package hooks.
 See [relocation checks](distribution.md#qualify-relocation-and-host-platforms)
 and [recovery for a client bound to one path](bootstrap-client-maintainers.md).
+
+The SDK sets the package signing certificate for its own `pkg_info`.
+For an existing SDK, run the updated client once with write access to the prefix.
+It keeps an explicit `CERTIFICATE_ANCHOR_PKGS` setting from the owner.

@@ -21,6 +21,32 @@ PAYLOAD = b'EmberBSD bootstrap retry\x00payload\n'
 
 class BootstrapDownloadTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'the first installer uses macOS tools')
+    def test_seed_pkg_info_from_the_verified_certificate(self):
+        source = INSTALLER.read_text()
+        helper = source[source.index('field() {'):source.index('bootstrap_index() {')]
+        command = ['sh', '-ec', 'fail() { exit 1; }\n' + helper + 'seed_package_trust "$1" "$2"', 'sh']
+        certificate = INSTALLER.parents[1] / 'trust/emberbsd-release-root.pem'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'sdk'
+            metadata = root / 'share/emberbsd/bootstrap.json'
+            metadata.parent.mkdir(parents=True)
+            metadata.write_text(json.dumps(dict(prefix='/usr/pkg', text_files=['bin/tool'])))
+            config = root / 'etc/pkg_install.conf'
+            config.parent.mkdir()
+            anchor = root / 'etc' / certificate.name
+            outside = root.parent / 'outside'
+            for link in (config, anchor):
+                link.symlink_to(outside)
+                result = subprocess.run([*command, root, certificate], capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(outside.exists())
+                link.unlink()
+            subprocess.run([*command, root, certificate], check=True)
+            self.assertEqual(anchor.read_bytes(), certificate.read_bytes())
+            self.assertEqual(config.read_text(), f'CERTIFICATE_ANCHOR_PKGS=/usr/pkg/etc/{anchor.name}\n')
+            self.assertEqual(json.loads(metadata.read_text())['text_files'], ['etc/pkg_install.conf', 'bin/tool'])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the first installer uses macOS tools')
     def test_select_one_bootstrap_from_the_verified_manifest(self):
         source = INSTALLER.read_text()
         helper = source[source.index('bootstrap_index() {'):source.index('verify() {')]

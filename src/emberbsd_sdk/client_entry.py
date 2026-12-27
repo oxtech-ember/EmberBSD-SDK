@@ -2,6 +2,7 @@
 # Copyright (c) 2026 EmberBSD contributors.
 """Route local application commands before importing network and release modules."""
 
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -19,6 +20,13 @@ def check_prefix(root):
         raise SDKError('SDK path must contain only letters, digits, _, ., / and - (Ports path contract)')
 
 
+def _ready(root, metadata):
+    if not metadata.get('initialized') or metadata.get('prefix') != str(root):
+        return False
+    # A writable installation can migrate once. Keep read-only clients usable.
+    return metadata.get('package_trust') in ('sdk', 'owner') or not os.access(root, os.W_OK)
+
+
 def initialize(root):
     root = root.resolve()
     check_prefix(root)
@@ -28,8 +36,7 @@ def initialize(root):
     # The manifest is replaced atomically after binding. An initialized
     # installation also works when the SDK volume is mounted read-only.
     metadata = read_json(root / MANIFEST)
-    if (metadata.get('schema') == 'emberbsd.bootstrap.v1' and
-            metadata.get('initialized') and metadata.get('prefix') == str(root)):
+    if metadata.get('schema') == 'emberbsd.bootstrap.v1' and _ready(root, metadata):
         return metadata
     from .package_cache import directory_lock
     state.mkdir(parents=True, exist_ok=True)
@@ -37,13 +44,18 @@ def initialize(root):
         metadata = read_json(root / MANIFEST)
         if metadata['schema'] != 'emberbsd.bootstrap.v1':
             raise SDKError('unsupported SDK bootstrap')
-        if metadata.get('initialized') and metadata['prefix'] == str(root):
+        if _ready(root, metadata):
             return metadata
         if (root / 'pkgdb').is_symlink() or not (root / 'pkgdb').is_dir():
             raise SDKError('unsafe SDK package database')
-        from .bootstrap_bundle import _bind
+        from .bootstrap_bundle import _bind, configure_package_trust
         from .prefix_lock import writing
         with writing(root / 'pkgdb', allow_own_readers=False):
+            if metadata.get('initialized') and metadata['prefix'] == str(root):
+                from .jsonio import write_json
+                metadata['package_trust'] = configure_package_trust(root)
+                write_json(root / MANIFEST, metadata, exclusive=False)
+                return metadata
             return _bind(root, metadata)
 
 

@@ -153,6 +153,10 @@ class LinuxBootstrapTests(unittest.TestCase):
             self.assertEqual(events, ['python-probe', 'export', 'lock', 'help', 'bootstrap', 'unlock'])
             self.assertEqual(bootstrap_commands[-1][0],
                              str((stages / FINGERPRINT / 'pkgsrc/bootstrap/bootstrap').resolve()))
+            anchor = prefix / 'etc/emberbsd-release-root.pem'
+            self.assertEqual(anchor.read_bytes(), (SCRIPT.parents[1] / 'trust' / anchor.name).read_bytes())
+            self.assertEqual((prefix / 'etc/pkg_install.conf').read_text(),
+                             f'CERTIFICATE_ANCHOR_PKGS={anchor}\n')
             self.assertTrue(workdir.parent.is_dir())
             self.assertTrue(pkgdb.parent.is_dir())
 

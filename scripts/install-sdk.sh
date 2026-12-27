@@ -72,6 +72,22 @@ get_archive() {
     return "$status"
 }
 field() { /usr/bin/plutil -extract "$2" raw -o - "$1"; }
+# A signed bootstrap can predate client-side package trust setup.
+# Bind the setting with the other indexed files, including on later moves.
+seed_package_trust() {
+    for item in etc etc/pkg_install.conf etc/emberbsd-release-root.pem; do
+        [ ! -L "$1/$item" ] || fail "unsafe bootstrap path: $item"
+        [ "$item" = etc ] || [ ! -e "$1/$item" ] || [ -f "$1/$item" ] || fail "unsafe bootstrap path: $item"
+    done
+    [ ! -f "$1/etc/pkg_install.conf" ] || return 0
+    /bin/mkdir -p "$1/etc"
+    manifest=$1/share/emberbsd/bootstrap.json
+    old_prefix=$(field "$manifest" prefix)
+    (set -C
+     /usr/bin/openssl x509 -in "$2" -outform PEM > "$1/etc/emberbsd-release-root.pem"
+     printf 'CERTIFICATE_ANCHOR_PKGS=%s/etc/emberbsd-release-root.pem\n' "$old_prefix" > "$1/etc/pkg_install.conf")
+    /usr/bin/plutil -insert text_files.0 -string etc/pkg_install.conf "$manifest"
+}
 bootstrap_index() {
     /usr/bin/osascript -l JavaScript - "$1" <<'JAVASCRIPT'
 ObjC.import('Foundation');
@@ -148,8 +164,9 @@ check_file "$temporary/sdk.tar.gz" "$archive_size" "$(field "$temporary/release.
 /bin/mkdir "$temporary/unpack"
 /usr/bin/tar -xzf "$temporary/sdk.tar.gz" -C "$temporary/unpack"
 [ -x "$temporary/unpack/ember-sdk/bin/ember-sdk" ] || fail "bootstrap has no SDK launcher"
+payload=$temporary/unpack/ember-sdk
+seed_package_trust "$payload" "$temporary/root.pem"
 if [ "$destination_precreated" = yes ]; then
-    payload=$temporary/unpack/ember-sdk
     for item in "$payload"/* "$payload"/.[!.]* "$payload"/..?*; do
         [ -e "$item" ] || [ -L "$item" ] || continue
         /bin/mv -n "$item" "$destination/"

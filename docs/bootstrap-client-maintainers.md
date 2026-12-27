@@ -69,6 +69,25 @@ component updates; see the [client update boundary](sdk-client.md#cache-and-inte
 Coordinated ABI transitions and additional host platforms remain separate work.
 
 
+## Native package signatures
+
+The bootstrap sets `CERTIFICATE_ANCHOR_PKGS` in `etc/pkg_install.conf` under the SDK prefix.
+It points to the public release root in `etc/emberbsd-release-root.pem`.
+The Darwin installer also sets this path for signed bundles with an older client.
+The client updates SDK paths after a move and preserves an explicit owner policy.
+This setting applies to package signatures only. HTTPS uses a separate CA store.
+
+Test a signed package with the native tools after installation and after a move.
+Set `sdk` to the prefix and `archive` to a signed package path.
+
+```sh
+"$sdk/sbin/pkg_admin" check-signature "$archive" &&
+  "$sdk/sbin/pkg_info" -q -f "$archive"
+```
+
+Check the manifest and standard error. `pkg_info` can report a signature failure
+and still return zero. Keep the signature check in the installation transaction.
+
 ## Select the native catalog in an existing Darwin 0.27 prefix
 
 An early Darwin 0.27 archive stored the server URL in the `repository` field of

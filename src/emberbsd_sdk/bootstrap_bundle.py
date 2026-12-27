@@ -495,8 +495,9 @@ def refresh_checksums(root, packages, *, database=None, selected=None):
             _replace_file(path, updated.encode())
 
 
-def _replace_file(path, content):
-    mode = stat.S_IMODE(path.stat().st_mode)
+def _replace_file(path, content, *, mode=None):
+    if mode is None:
+        mode = stat.S_IMODE(path.stat().st_mode)
     descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '-', dir=path.parent)
     try:
         with os.fdopen(descriptor, 'wb') as output:
@@ -758,6 +759,48 @@ def _live_text(root, packages):
     return files
 
 
+def configure_package_trust(root, previous=None):
+    """Give native pkg_info the SDK release root through its default configuration."""
+    from .client_bundle import release_root
+
+    directory = root / 'etc'
+    config = directory / 'pkg_install.conf'
+    anchor = directory / 'emberbsd-release-root.pem'
+    for path in (directory, config, anchor):
+        if path.is_symlink() or (path != directory and path.exists() and not path.is_file()):
+            raise SDKError('unsafe SDK package trust path: ' + str(path))
+    directory.mkdir(exist_ok=True)
+    key = b'CERTIFICATE_ANCHOR_PKGS='
+    setting = key + os.fsencode(anchor)
+    original = config.read_bytes() if config.exists() else b''
+    lines = original.splitlines(keepends=True)
+    settings = [i for i, line in enumerate(lines) if line.startswith(key)]
+    if len(settings) > 1:
+        raise SDKError('multiple CERTIFICATE_ANCHOR_PKGS entries in ' + str(config))
+    if settings:
+        index = settings[0]
+        current = lines[index].rstrip(b'\r\n')
+        old = key + os.fsencode(Path(previous or root) / 'etc' / anchor.name)
+        if current not in (setting, old):
+            return 'owner'  # Preserve an explicit package trust policy.
+        lines[index] = setting + lines[index][len(current):]
+    else:
+        if original and not original.endswith(b'\n'):
+            lines.append(b'\n')
+        lines.append(setting + b'\n')
+
+    certificate = release_root()
+    if anchor.exists():
+        if anchor.read_bytes() != certificate:
+            raise SDKError('SDK package trust root differs: ' + str(anchor))
+    else:
+        _replace_file(anchor, certificate, mode=0o644)
+    updated = b''.join(lines)
+    if updated != original:
+        _replace_file(config, updated, mode=None if config.exists() else 0o644)
+    return 'sdk'
+
+
 def _bind(root, metadata):
     """Bind the same manifest for installation and for every subsequent move."""
     previous, here = metadata['prefix'], str(root)
@@ -817,6 +860,7 @@ def _bind(root, metadata):
         for name in packages:
             run_install_hooks(root, root / 'pkgdb', name)
             complete_bootstrap(root, root / 'pkgdb', name)
+    metadata['package_trust'] = configure_package_trust(root, previous)
     register_packages(root)
     metadata.update(prefix=here, initialized=True, text_files=sorted(files), packages=packages)
     write_json(root / MANIFEST, metadata, exclusive=False)
