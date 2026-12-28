@@ -14,6 +14,7 @@ aarch64--netbsd-cc hello.c -o hello
 
 `--target` adds one signed `sysroot` artifact to the selection.
 For `plan` and `install`, it also limits target packages to this architecture.
+The default bootstrap also selects the [matching package catalog](sdk-client-target-packages.md#target-packages).
 Native tools stay in the shared host prefix. Without `--target`, package
 selection includes all configured target repositories.
 The client uses the

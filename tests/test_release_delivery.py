@@ -535,6 +535,18 @@ class DeliveryTests(unittest.TestCase):
         self.assertFalse(any(path.endswith('/target/pkg_summary.gz') for path in requested))
         self.assertEqual(len(requested), 3)  # current pointer, release envelope, selected index
 
+    def test_repository_selector_reads_only_the_selected_signed_index(self):
+        self.publish(self.release(extra_indexes=(('target', b'target index'),)))
+
+        def select(release):
+            self.assertTrue(any(a['path'] == 'target/pkg_summary.gz' for a in release['artifacts']))
+            return ('target',)
+
+        with release_snapshot(self.crypto, self.public, self.ca.certificate, self.work,
+                              repositories=select) as (_, snapshot):
+            self.assertEqual((snapshot / 'target/pkg_summary.gz').read_bytes(), b'target index')
+            self.assertFalse((snapshot / 'host/pkg_summary.gz').exists())
+
     def test_partial_snapshot_keeps_neighbor_index_cache_and_strict_selection(self):
         self.publish(self.release(extra_indexes=(('target', b'target index'),)))
         cache = release_delivery.MetadataCache(self.work / 'cache' / 'metadata')

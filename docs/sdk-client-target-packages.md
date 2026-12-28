@@ -2,11 +2,31 @@
 
 ## Target packages
 
-A target repository configuration has `target` instead of `host`, plus the
-absolute `sysroot` and pkg_tools `os_version`. For example:
+With a Darwin bootstrap, use `--target` to select the signed target catalog.
+The client matches the architecture, triplet and package ABI in the signed
+release. It keeps the native tools in the host prefix. For example, to add
+the optional home automation set to the AArch64 sysroot, run
+
+```sh
+ember-sdk show --target aarch64 --set smart-home
+ember-sdk plan --target aarch64 --set smart-home
+ember-sdk install --target aarch64 --set smart-home
+```
+
+An empty selection installs nothing. See the
+[set definition and guest check](https://github.com/oxtech-ember/EmberBSD-Ports/tree/main/probes/smart-home).
+Without `--target`, the default bootstrap only selects the host repository.
+
+Use `--config` to select a separate sysroot or to resolve an ambiguous
+catalog. The client keeps the repositories from that configuration.
+If the configuration already selects a prepared target sysroot, omit
+`--target` to install packages without requesting another base.
+
+A target repository has a `target`, an absolute `sysroot` and a pkg_tools
+`os_version`. Use the repository name from the signed release.
 
 ```json
-"aarch64": {
+"netbsd-aarch64": {
   "target": {"arch": "aarch64", "triplet": "aarch64--netbsd", "abi": "netbsd-11", "runtime": "libc++"},
   "sysroot": "/work/aarch64/sysroot",
   "prefix": "/usr/pkg",
@@ -15,7 +35,7 @@ absolute `sysroot` and pkg_tools `os_version`. For example:
 }
 ```
 
-These identity values illustrate configuration, not an available target release.
+The package ABI uses `11.0` for pkg_tools. The supported base is EmberBSD 11.2.
 pkg_add receives `-P SYSROOT -I` and the explicit foreign platform. Its package
 database lives inside that root; scripts, packing-list commands and replacement
 deinstallation scripts are not run on the host. The client does not unpack

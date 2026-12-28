@@ -43,6 +43,24 @@ class SysrootPackageTests(TemporaryCase):
     def select(self):
         return sysroot_package.selection(self.release, self.config, self.cache, 'aarch64')
 
+    def test_bootstrap_selects_only_the_signed_target_catalog(self):
+        host = {'host': {'arch': 'arm64'}}
+        self.config['repositories'] = {'host': host}
+        platform = dict(self.target, abi='netbsd-11', runtime='libc++')
+        index = dict(kind='package-index', path='packages/catalog.json', target=platform)
+        artifacts = [index, dict(index, path='host/catalog.json', target=None),
+                     dict(index, path='other/catalog.json', target=dict(platform, arch='x86_64')),
+                     dict(index, path='old/catalog.json', target=dict(platform, abi='netbsd-10'))]
+        result = sysroot_package.bootstrap_repositories(dict(artifacts=artifacts), self.config, 'aarch64')
+        self.assertEqual(set(result), {'host', 'packages'})
+        self.assertEqual(result['packages']['target'], platform)
+        self.assertEqual(result['packages']['os_version'], '11.0')
+        self.assertEqual(Path(result['packages']['sysroot']), self.root.resolve() / 'installed/sysroots/aarch64')
+        self.assertEqual(self.config['repositories'], {'host': host})
+        artifacts.append(dict(index, path='extra/catalog.json'))
+        with self.assertRaisesRegex(SDKError, 'ambiguous target package repository'):
+            sysroot_package.bootstrap_repositories(dict(artifacts=artifacts), self.config, 'aarch64')
+
     def test_default_abi_follows_one_published_package_target(self):
         other = dict(self.target, abi='other')
         older = dict(self.artifact, id='other', target=other)

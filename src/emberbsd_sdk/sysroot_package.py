@@ -61,6 +61,38 @@ def open_bundle(archive_path, *, target, max_bytes):
         yield bundle, pin, manifest
 
 
+def _default_root(config, target):
+    root = Path(config['host_prefix']).resolve() / 'sysroots'
+    if root.is_symlink():
+        raise SDKError('SDK sysroot parent must not be a symlink')
+    return root / target
+
+
+def bootstrap_repositories(release, config, target):
+    """Select a matching signed package catalog for the bootstrap sysroot."""
+    from .release_abi import PACKAGE_RELEASE
+    definition = target_definition(target)
+    major = PACKAGE_RELEASE.split('.', 1)[0]
+    matches = {}
+    for item in release['artifacts']:
+        if item['kind'] != 'package-index' or not item['path'].endswith('/catalog.json'):
+            continue
+        platform = item.get('target')
+        if (platform and platform['triplet'] == definition['triplet'] and
+                platform['arch'] == definition['arch'] and platform['abi'] == 'netbsd-' + major):
+            matches[item['path'].split('/')[0]] = platform
+    repositories = config['repositories']
+    if not matches:
+        return repositories
+    if len(matches) != 1 or matches.keys() & repositories.keys():
+        raise SDKError('ambiguous target package repository; select one with --config')
+    name, platform = next(iter(matches.items()))
+    # pkg_tools uses the major ABI version even on later point releases.
+    repo = dict(target=platform, sysroot=str(_default_root(config, target)),
+                prefix='/usr/pkg', pkgdb='/usr/pkg/pkgdb', os_version=major + '.0')
+    return {**repositories, name: repo}
+
+
 def selection(release, config, cache, target, *, update=False):
     """Select exactly one published target/ABI, independently of the host."""
     definition = target_definition(target)
@@ -90,10 +122,7 @@ def selection(release, config, cache, target, *, update=False):
     if matching:
         destination = Path(matching.pop())
     else:
-        root = Path(config['host_prefix']).resolve() / 'sysroots'
-        if root.is_symlink():
-            raise SDKError('SDK sysroot parent must not be a symlink')
-        destination = root / target
+        destination = _default_root(config, target)
     receipt = destination / RECEIPT
     identity = dict(sha256=artifact['sha256'], target=artifact['target'])
     if destination.is_symlink():

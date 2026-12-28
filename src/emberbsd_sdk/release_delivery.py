@@ -622,6 +622,9 @@ def _fetch_snapshot(crypto, public, trust, snapshot, prefix, repositories, chann
     write_new(snapshot / 'release.p7m', envelope)
     if repositories is None:
         return release  # A named OS update needs no package indexes.
+    # A bootstrap can select target indexes only after it knows the signed platforms.
+    if callable(repositories):
+        repositories = repositories(release)
     requested, found = set(repositories), set()
     cached = [reference]
     for artifact in release['artifacts']:

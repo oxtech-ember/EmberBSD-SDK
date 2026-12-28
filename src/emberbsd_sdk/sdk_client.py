@@ -1367,10 +1367,23 @@ def execute(args, *, default_config=None):
             # A configured platform can have source recipes before its first publication.
             if args.command in ('plan', 'install') and not updating:
                 config = _install_config(config, args.target)
-            repositories = tuple(config['repositories'])
+            select_repositories = tuple(config['repositories'])
+            if args.config is None and args.target and not any(
+                    repo.get('target') for repo in config['repositories'].values()):
+                from .sysroot_package import bootstrap_repositories
+                bootstrap = config
+
+                def select_repositories(release):
+                    nonlocal config
+                    selected = bootstrap_repositories(release, bootstrap, args.target)
+                    config = dict(bootstrap, repositories=selected)
+                    return selected
+
             for attempt in range(2):
                 with release_snapshot(crypto, store, trust, state, prefix=config.get('url_prefix', ''),
-                                      cache=metadata, repositories=repositories, require_all=False) as (release, snapshot):
+                                      cache=metadata, repositories=select_repositories,
+                                      require_all=False) as (release, snapshot):
+                    repositories = tuple(config['repositories'])
                     identity = hashlib.sha256((snapshot / 'release.p7m').read_bytes()).hexdigest()
                     if archive_error is not None and archive_error.release_digest == identity:
                         raise archive_error
