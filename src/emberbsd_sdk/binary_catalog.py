@@ -21,6 +21,8 @@ from .release_catalog import local_artifact
 from .release_signing import read_bytes
 
 CATALOG_SCHEMA = 'emberbsd.packages.v1'
+# Bound +CONTENTS consistently in the producer, installer and update readers.
+MAX_PACKING_LIST = 16 * 1024 * 1024
 _REPEATED = {'DEPENDS', 'CONFLICTS', 'REQUIRES', 'PROVIDES', 'DESCRIPTION', 'SUPERSEDES'}
 
 

@@ -7,7 +7,7 @@ import re
 import tarfile
 import tempfile
 
-from .binary_catalog import REUSE_FIELD
+from .binary_catalog import MAX_PACKING_LIST, REUSE_FIELD
 from .binary_release import _package_payload, _source_reuse_key
 from .errors import SDKError
 from .paths import open_regular, verify_stable
@@ -29,7 +29,8 @@ def _manifest(stream):
                 continue
             data = archive.extractfile(member)
             if name in ('+BUILD_INFO', '+CONTENTS'):
-                if member.size > 16 * 1024 * 1024:
+                limit = MAX_PACKING_LIST if name == '+CONTENTS' else 16 * 1024 * 1024
+                if member.size > limit:
                     raise SDKError('package metadata too large for reuse comparison')
                 if name == '+CONTENTS':
                     contents = data.read().splitlines(keepends=True)

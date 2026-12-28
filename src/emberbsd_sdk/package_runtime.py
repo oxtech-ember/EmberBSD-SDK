@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import unicodedata
 
+from .binary_catalog import MAX_PACKING_LIST
 from . import application_toolchain, llvm_runtime, llvm_runtime_install
 from .errors import SDKError
 from .package_install import inspect_install_paths, install_paths, target_sysroot
@@ -125,7 +126,7 @@ class RuntimeOverlay:
         directory = database / old
         if not directory.exists() and not directory.is_symlink():
             return  # A previous transaction already removed this conflict.
-        lines = read_bytes(directory / '+CONTENTS', 8 * 1024 * 1024).decode().splitlines()
+        lines = read_bytes(directory / '+CONTENTS', MAX_PACKING_LIST).decode().splitlines()
         prefix = PurePosixPath(self.config['prefix'].lstrip('/'))
         ignore = False
         for line in lines:

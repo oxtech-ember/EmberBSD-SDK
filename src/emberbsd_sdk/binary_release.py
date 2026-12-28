@@ -18,7 +18,7 @@ import sys
 import tarfile
 import tempfile
 
-from .binary_catalog import (CATALOG_SCHEMA, EXACT_PREFIX_FIELD, REUSE_FIELD, load_release_catalogs, node_root,
+from .binary_catalog import (CATALOG_SCHEMA, EXACT_PREFIX_FIELD, MAX_PACKING_LIST, REUSE_FIELD, load_release_catalogs, node_root,
                              parse_catalog, parse_exact_prefix, parse_summary, runtime_projection, scalar)
 from .elf import MAX_HEADERS, parse_elf_header
 from .cpu_capacity import resolve_jobs
@@ -453,10 +453,11 @@ def inspect_package(path, target, *, require_native_relocation=False, forbidden_
                 name = member.name.removeprefix('./')
                 if scanner.text(os.fsencode(name + '\0' + member.linkname)):
                     raise SDKError(f'package header contains a producer path: {name}')
-                if require_native_relocation and name == '+CONTENTS':
-                    if contents_seen or not member.isfile() or member.size > 8 * 1024 * 1024:
-                        raise SDKError('invalid or duplicate native package packing list')
+                if name == '+CONTENTS':
+                    if contents_seen or not member.isfile() or member.size > MAX_PACKING_LIST:
+                        raise SDKError('invalid or duplicate package packing list')
                     contents_seen = True
+                if require_native_relocation and name == '+CONTENTS':
                     from . import package_relocation
                     stream = archive.extractfile(member)
                     data = stream.read()

@@ -51,7 +51,9 @@ Pass the source commits for the release and its graph, and an explicit package-f
 }
 ```
 
-These versions illustrate producer output; package sets do not pin versions.
+Package sets use versionless roots. The graph supplies the versions.
+The producer and the SDK client accept a `+CONTENTS` packing list of up to
+16 MiB per archive. This limit also applies to installed lists during updates.
 Graph `provenance.revision` must match `sources.ports`. These `sources` identify
 the release inputs and graph, not the compile commit of each package. Compatible
 previously built artifacts can be reused; the release-level fields do not prove

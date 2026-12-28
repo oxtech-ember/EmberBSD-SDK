@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 
+from .binary_catalog import MAX_PACKING_LIST
 from . import application_toolchain, inventory, jsonio, prefix_lock, publication, sysroot_package, sysroot_transfer
 from .errors import SDKError
 from .release_delivery import _key, artifact_key
@@ -132,7 +133,7 @@ def _package_files(config, packages):
         if directory.resolve() != directory:
             raise SDKError(f'{name}: unexpected package database link')
         cwd, ignored, member = prefix.relative_to(root), False, None
-        lines = read_bytes(directory / '+CONTENTS', 8 * 1024 * 1024).decode().splitlines()
+        lines = read_bytes(directory / '+CONTENTS', MAX_PACKING_LIST).decode().splitlines()
         for line in lines:
             if line.startswith('@cwd '):
                 path = PurePosixPath(line[5:])

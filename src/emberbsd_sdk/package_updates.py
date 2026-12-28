@@ -6,6 +6,7 @@ from functools import cache
 from pathlib import Path
 import tarfile
 
+from .binary_catalog import MAX_PACKING_LIST
 from .binary_release import _matches, _package_payload
 from .errors import SDKError
 from .package_install import install_paths
@@ -31,7 +32,7 @@ def _installed(database, name):
     if Path(name).name != name or name in ('.', '..'):
         raise SDKError('invalid installed package name')
     directory = database / name
-    return _metadata(read_bytes(directory / '+CONTENTS', 8 * 1024 * 1024),
+    return _metadata(read_bytes(directory / '+CONTENTS', MAX_PACKING_LIST),
                      read_bytes(directory / '+BUILD_INFO', 1024 * 1024))
 
 
@@ -42,7 +43,8 @@ def _archive(path):
             name = member.name.removeprefix('./')
             if name not in ('+CONTENTS', '+BUILD_INFO'):
                 continue
-            if name in fields or not member.isfile() or member.size > 8 * 1024 * 1024:
+            limit = MAX_PACKING_LIST if name == '+CONTENTS' else 8 * 1024 * 1024
+            if name in fields or not member.isfile() or member.size > limit:
                 raise SDKError('invalid package update metadata')
             fields[name] = archive.extractfile(member).read()
             if len(fields) == 2:

@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 
+from .binary_catalog import MAX_PACKING_LIST
 from .binary_release import _package_payload
 from .client_config import _arch, install_mode, install_paths, installation_root, target_sysroot
 from .errors import SDKError
@@ -79,7 +80,7 @@ def inspect_install_paths(package, config, *, visit=None):
                 if name == package_relocation.READY:
                     raise SDKError('package contains client-owned relocation state')
                 if name == '+CONTENTS':
-                    if member.size > 8 * 1024 * 1024:
+                    if member.size > MAX_PACKING_LIST:
                         raise SDKError('oversized package packing list')
                     lines = package_relocation.packing_lines(archive.extractfile(member).read().decode('utf-8'))
                     relocation = package_relocation.declaration(lines)

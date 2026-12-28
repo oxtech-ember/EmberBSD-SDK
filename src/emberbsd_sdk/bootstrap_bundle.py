@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 
+from .binary_catalog import MAX_PACKING_LIST
 from .binary_release import _package_payload, prefix_pattern, scan_prefix_paths
 from .darwin_runtime import read_macho_runtime
 from .errors import SDKError
@@ -168,7 +169,8 @@ def unpack_package(archive_path, root):
             name = member.name.removeprefix('./')
             relative_path(name)
             if name.startswith('+'):
-                if '/' in name or not member.isfile() or member.size > 8 * 1024 * 1024:
+                limit = MAX_PACKING_LIST if name == '+CONTENTS' else 8 * 1024 * 1024
+                if '/' in name or not member.isfile() or member.size > limit:
                     raise SDKError('invalid package metadata member: ' + name)
                 content = archive.extractfile(member).read()
                 metadata[name] = (content, member.mode & 0o777)

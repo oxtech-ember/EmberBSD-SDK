@@ -56,6 +56,19 @@ class PackageUpdateTests(unittest.TestCase):
         return check_updates(self.crypto, self.cfg, packages,
             {'replacement': self.archive}, installed)
 
+    def test_large_installed_and_incoming_packing_lists(self):
+        from emberbsd_sdk.package_updates import _archive, _installed
+        self.installed('app-1')
+        directory = self.database / 'app-1'
+        with (directory / '+CONTENTS').open('a') as contents:
+            contents.write(('@comment ' + 'x' * 1014 + '\n') * 8193 + '@pkgdep lib-1\n')
+        with tarfile.open(self.archive, 'w:gz') as archive:
+            for name in ('+CONTENTS', '+BUILD_INFO'):
+                archive.add(directory / name, arcname=name)
+        installed = _installed(self.database, 'app-1')
+        self.assertEqual(installed['depends'], ['lib-1'])
+        self.assertEqual(_archive(self.archive), installed)
+
     def test_prefix_relocation_normalizes_provider_paths(self):
         self.installed('lib-1', providers=('lib/libexample.so.1',), dependents=('consumer-1',))
         self.installed('consumer-1', depends=('lib>=1',))

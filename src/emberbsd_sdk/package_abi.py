@@ -18,6 +18,7 @@ import struct
 import tarfile
 import tempfile
 
+from .binary_catalog import MAX_PACKING_LIST
 from .elf import read_elf_dynamic
 from .darwin_runtime import read_macho_object_loads, read_macho_runtime
 from .errors import SDKError
@@ -298,7 +299,7 @@ def consumers_unbound(config, database, consumers, removed):
         for consumer in consumers:
             if Path(consumer).name != consumer or consumer in ('.', '..'):
                 return False
-            contents = read_bytes(Path(database) / consumer / '+CONTENTS', 8 * 1024 * 1024)
+            contents = read_bytes(Path(database) / consumer / '+CONTENTS', MAX_PACKING_LIST)
             directory, images, ignore = None, 0, False
             for line in contents.decode('utf-8').splitlines():
                 if line.startswith('@cwd '):
